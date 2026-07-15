@@ -4,17 +4,17 @@ using UnityEngine;
 /// 관측자 전용 카메라. Walker(가상 보행자)와 완전히 독립적으로 움직인다.
 /// WASD+마우스로 자유 비행, Tab으로 탑뷰 전환.
 /// </summary>
-public class FreeLookCamera : MonoBehaviour
+public class povCamera : MonoBehaviour
 {
     [Header("이동")]
     [SerializeField] private float moveSpeed = 5f;
-    [SerializeField] private float fastMoveMultiplier = 3f; // Shift 누르면 빨라짐
+    [SerializeField] private float fastMoveMultiplier = 30f; // Shift 누르면 빨라짐
 
     [Header("시점 회전 (우클릭 드래그)")]
-    [SerializeField] private float lookSensitivity = 2f;
+    [SerializeField] private float lookSensitivity = 5f;
 
     [Header("탑뷰")]
-    [SerializeField] private float topDownHeight = 30f;
+    [SerializeField] private float topDownHeight = 500f;
 
     private float yaw;
     private float pitch;
