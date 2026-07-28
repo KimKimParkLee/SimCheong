@@ -12,29 +12,16 @@ public enum TrackState
 public class ObjectManager : MonoBehaviour
 {
     [SerializeField] private PrefabManager prefabManager;
-    [SerializeField] private VirtualWalker virtualWalker;
+    [SerializeField] private Transform playerTransform; // VirtualWalker 대신 그냥 Transform
 
-    [Tooltip("동적 객체가 이 시간(초) 동안 안 보이면 Frozen 상태로 전환한다.")]
     [SerializeField] private float freezeTimeout = 0.3f;
-
-    [Tooltip("Frozen 상태의 오브젝트에 적용할 반투명도 (1=원래 그대로)")]
     [SerializeField] private float frozenAlpha = 0.5f;
-
     [SerializeField] private float movementThreshold = 0.15f;
     [SerializeField] private float autoFreezeAfterStableTime = 2.0f;
-
-    [Header("영상 동기화 자동 전진")]
-    [SerializeField] private float assumedWalkSpeedMps = 1.2f;
-    [SerializeField] private float videoFps = 30f;
-    [SerializeField] private int frameSkip = 10;  // Python의 FRAME_SKIP과 반드시 일치시켜야 함
 
     [Header("중복 스폰 방지 (Merge)")]
     [SerializeField] private float mergeDistanceThreshold = 2.0f;
 
-    [Header("공간음향")]
-[SerializeField] private Transform audioListenerTarget; // 비워두면 virtualWalker 사용
-
-    private float DistancePerFrame => (assumedWalkSpeedMps / videoFps) * frameSkip;
     private DetectionManager detectionManager;
     private int groundLayerMask;
 
@@ -51,26 +38,17 @@ public class ObjectManager : MonoBehaviour
     }
 
     private readonly Dictionary<int, Track> tracks = new Dictionary<int, Track>();
-    private DetectionData[] lastProcessedDetections;
 
     void Awake()
     {
         detectionManager = GetComponent<DetectionManager>();
         int hazardLayer = LayerMask.NameToLayer("HazardObjects");
-        Debug.Log($"[ObjectManager] hazardLayer index: {hazardLayer}");  // 이 줄 추가
         groundLayerMask = ~(1 << hazardLayer);
     }
 
     void Update()
     {
         DetectionData[] detections = detectionManager.LatestDetections;
-        Debug.Log($"[ObjectManager] LatestDetections: {(detections == null ? "null" : detections.Length.ToString())}");
-
-        if (detections != null && detections != lastProcessedDetections)
-        {
-            virtualWalker.AdvanceOneFrame(DistancePerFrame);
-            lastProcessedDetections = detections;
-        }
 
         if (detections != null)
         {
@@ -87,11 +65,7 @@ public class ObjectManager : MonoBehaviour
     {
         if (tracks.TryGetValue(detection.id, out Track track))
         {
-            if (track.isStatic)
-            {
-                return;
-            }
-
+            if (track.isStatic) return;
             track.lastSeenTime = Time.time;
             UpdateTransform(track, detection);
         }
@@ -105,10 +79,8 @@ public class ObjectManager : MonoBehaviour
     {
         Vector3 worldPos = ComputeWorldPos(detection);
 
-        // 정적 객체는 위치 기반으로 기존 물체와 병합 시도
         if (detection.is_static && TryFindNearbyStaticObject(detection.label, worldPos, out int existingId))
         {
-            // 새로 만들지 않고, 기존 track에 이 새 id를 매핑만 해줌 (다음부터 이 id로 들어와도 무시되게)
             tracks[detection.id] = tracks[existingId];
             return;
         }
@@ -120,15 +92,13 @@ public class ObjectManager : MonoBehaviour
             return;
         }
 
-        GameObject instance = Instantiate(prefab, worldPos, virtualWalker.transform.rotation);
+        GameObject instance = Instantiate(prefab, worldPos, playerTransform.rotation);
         HighlightAsAIDetected(instance);
         SetLayerRecursively(instance, LayerMask.NameToLayer("HazardObjects"));
         instance.name = $"{detection.label}_{detection.id}";
 
-        // 공간음향 경고 부착
         ProximityAlert alert = instance.AddComponent<ProximityAlert>();
-        Transform earPosition = audioListenerTarget != null ? audioListenerTarget : virtualWalker.transform;
-        alert.Initialize(earPosition);
+        alert.Initialize(playerTransform);
 
         Vector3 originalScale = instance.transform.localScale;
 
@@ -147,6 +117,11 @@ public class ObjectManager : MonoBehaviour
         track.label = CreateLabel(instance, BuildDebugLabelText(detection));
 
         tracks[detection.id] = track;
+    }
+
+    private string BuildDebugLabelText(DetectionData detection)
+    {
+        return $"{detection.label} #{detection.id}\nz={detection.z:F1}m conf={detection.confidence:F2}";
     }
 
     private bool TryFindNearbyStaticObject(string label, Vector3 worldPos, out int existingId)
@@ -182,10 +157,7 @@ public class ObjectManager : MonoBehaviour
 
     private void UpdateTransform(Track track, DetectionData detection)
     {
-        if (track.state == TrackState.Frozen)
-        {
-            return;
-        }
+        if (track.state == TrackState.Frozen) return;
 
         Vector3 worldPos = ComputeWorldPos(detection);
         float movedDistance = Vector3.Distance(worldPos, track.lastPosition);
@@ -214,9 +186,9 @@ public class ObjectManager : MonoBehaviour
 
     private Vector3 ComputeWorldPos(DetectionData detection)
     {
-        return virtualWalker.transform.position
-             + virtualWalker.transform.right * detection.x
-             + virtualWalker.transform.forward * detection.z;
+        return playerTransform.position
+             + playerTransform.right * detection.x
+             + playerTransform.forward * detection.z;
     }
 
     private float FindGroundHeight(float worldX, float worldZ, float searchStartHeight)
@@ -224,40 +196,12 @@ public class ObjectManager : MonoBehaviour
         Vector3 rayStart = new Vector3(worldX, searchStartHeight, worldZ);
         if (Physics.Raycast(rayStart, Vector3.down, out RaycastHit hit, searchStartHeight * 2f, groundLayerMask))
         {
-            Debug.Log($"[FindGroundHeight] hit={hit.collider.gameObject.name}, layer={hit.collider.gameObject.layer}");  // 여기, if 블록 안
             float candidateY = hit.point.y;
-            float playerY = virtualWalker.transform.position.y;
-
-            // Player 지면 기준 ±3m 넘게 차이나면, 건물 옥상 등에 잘못 맞은 것으로 간주
-            if (Mathf.Abs(candidateY - playerY) > 3f)
-            {
-                return playerY; // 신뢰 못 하니 Player 지면 높이로 폴백
-            }
-
+            float playerY = playerTransform.position.y;
+            if (Mathf.Abs(candidateY - playerY) > 3f) return playerY;
             return candidateY;
         }
-        return virtualWalker.transform.position.y;
-    }
-
-    private void ApplyScaleAndGrounding(Track track, DetectionData detection, string label)
-    {
-        track.instance.transform.localScale = track.originalScale;
-
-        Renderer renderer = track.instance.GetComponentInChildren<Renderer>();
-        float halfHeight = renderer != null ? renderer.bounds.extents.y : 0f;
-
-        Vector3 pos = track.instance.transform.position;
-        float searchStart = virtualWalker.transform.position.y + 200f;
-        float groundY = FindGroundHeight(pos.x, pos.z, searchStart);
-
-        pos.y = groundY + halfHeight;
-        track.instance.transform.position = pos;
-    }
-
-    private string BuildDebugLabelText(DetectionData detection)
-    {
-        return $"{detection.label} #{detection.id}\n" +
-            $"z={detection.z:F1}m conf={detection.confidence:F2}";
+        return playerTransform.position.y;
     }
 
     private Bounds GetCombinedBounds(GameObject obj)
@@ -266,11 +210,23 @@ public class ObjectManager : MonoBehaviour
         if (renderers.Length == 0) return new Bounds(obj.transform.position, Vector3.zero);
 
         Bounds combined = renderers[0].bounds;
-        for (int i = 1; i < renderers.Length; i++)
-        {
-            combined.Encapsulate(renderers[i].bounds);
-        }
+        for (int i = 1; i < renderers.Length; i++) combined.Encapsulate(renderers[i].bounds);
         return combined;
+    }
+
+    private void ApplyScaleAndGrounding(Track track, DetectionData detection, string label)
+    {
+        track.instance.transform.localScale = track.originalScale;
+
+        Bounds combinedBounds = GetCombinedBounds(track.instance);
+        float halfHeight = combinedBounds.extents.y;
+
+        Vector3 pos = track.instance.transform.position;
+        float searchStart = playerTransform.position.y + 200f;
+        float groundY = FindGroundHeight(pos.x, pos.z, searchStart);
+
+        pos.y = groundY + halfHeight;
+        track.instance.transform.position = pos;
     }
 
     private TextMesh CreateLabel(GameObject parent, string text)
@@ -284,14 +240,13 @@ public class ObjectManager : MonoBehaviour
 
         TextMesh textMesh = labelObj.AddComponent<TextMesh>();
         textMesh.text = text;
-        textMesh.fontSize = 38;
+        textMesh.fontSize = 48;
         textMesh.characterSize = 0.08f;
         textMesh.anchor = TextAnchor.LowerCenter;
         textMesh.alignment = TextAlignment.Center;
         textMesh.color = Color.white;
 
         labelObj.AddComponent<BillboardLabel>();
-
         return textMesh;
     }
 
@@ -300,11 +255,7 @@ public class ObjectManager : MonoBehaviour
         foreach (var pair in tracks)
         {
             Track track = pair.Value;
-
-            if (track.isStatic || track.state == TrackState.Frozen)
-            {
-                continue;
-            }
+            if (track.isStatic || track.state == TrackState.Frozen) continue;
 
             if (Time.time - track.lastSeenTime > freezeTimeout)
             {
@@ -320,15 +271,8 @@ public class ObjectManager : MonoBehaviour
         if (renderer == null) return;
 
         Material material = renderer.material;
-
-        if (alpha < 1f)
-        {
-            SetMaterialTransparent(material);
-        }
-        else
-        {
-            SetMaterialOpaque(material);
-        }
+        if (alpha < 1f) SetMaterialTransparent(material);
+        else SetMaterialOpaque(material);
 
         Color color = material.color;
         color.a = alpha;
@@ -358,9 +302,6 @@ public class ObjectManager : MonoBehaviour
     private void SetLayerRecursively(GameObject obj, int layer)
     {
         obj.layer = layer;
-        foreach (Transform child in obj.transform)
-        {
-            SetLayerRecursively(child.gameObject, layer);
-        }
+        foreach (Transform child in obj.transform) SetLayerRecursively(child.gameObject, layer);
     }
 }

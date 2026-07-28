@@ -9,4 +9,9 @@ EditorBuildSettings:
     path: Assets/Scenes/ArcGISIntegration.unity
     guid: 7ddb235edc83e43cf90c8e3954f96e7b
   m_configObjects:
+    UnityEditor.XR.ARKit.ARKitSettings: {fileID: 11400000, guid: 60bf5c7dd48b1438ab48fa8f319a7d10, type: 2}
+    com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
+    com.unity.xr.arfoundation.simulation_settings: {fileID: 11400000, guid: ab4536cdf1694477097901ee2ce8c809, type: 2}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 76f69ef18c5af45a1b733f59bc86cb48, type: 2}
+  m_UseUCBPForAssetBundles: 0
