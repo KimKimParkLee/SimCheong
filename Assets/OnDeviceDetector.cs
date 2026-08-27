@@ -5,9 +5,22 @@ using UnityEngine.XR.ARSubsystems;
 using System.Collections.Generic;
 using System.Linq;
 
+/// <summary>
+/// 이 프로젝트의 메인 탐지 파이프라인.
+///
+/// 매 프레임(inferInterval 간격으로) 다음 순서로 동작한다:
+///   1. 카메라 프레임 캡처 (CaptureAndPreprocess)
+///   2. 90도 회전 + 레터박스 전처리
+///   3. CoreML 이중 모델(Stock+Custom) 추론
+///   4. 각 bbox를 화면 좌표로 변환 후 Raycast로 3D 위치 산출 (SpawnAtRaycastHit)
+///   5. WorldTracker에 위치를 반영 -> 상태(Confirmed 등) 판단은 WorldTracker의 몫
+///   6. ObstaclePlacer로 실제 시각화 -> "어떻게 보여줄지"는 ObstaclePlacer의 몫
+/// </summary>
 public class OnDeviceDetector : MonoBehaviour
 {
     [Header("Stock 모델 (COCO 클래스)")]
+    // COCO 데이터셋 학습 시의 클래스 인덱스 순서 그대로. 모델 출력의 classId가 이 배열의
+    // 인덱스와 1:1 대응되므로, 순서를 임의로 바꾸면 라벨이 완전히 틀어진다.
     private readonly string[] stockLabels = {
         "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
         "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
@@ -20,110 +33,85 @@ public class OnDeviceDetector : MonoBehaviour
         "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator",
         "book", "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush"
     };
+
+    // 모델이 잡아내는 80/9개 클래스 전체 중, 보행 안전과 실제로 관련된 라벨만 필터링해서
+    // 그 이후 파이프라인(스폰, 경고 등)에 흘려보낸다. 여기 없는 라벨은 감지는 되어도 무시된다.
     private static readonly HashSet<string> relevantStockLabels = new HashSet<string>
     {
-        "person", "bicycle", "car", "motorcycle", "bus", "truck",
-        "traffic light", "stop sign", "parking meter",
-        "bench",
+        "person", "bicycle", "car", "motorcycle",
     };
-
     private static readonly HashSet<string> relevantCustomLabels = new HashSet<string>
     {
-        "Bollard", "Kickboard", "Stairs"
+        "Bollard", "Stairs"
     };
 
     [Header("Custom 모델 (9클래스)")]
+    // 보행로 특화 장애물(볼라드, 계단 등) - 공개 데이터셋에 없어서 직접 라벨링해서 학습시킨 모델.
+    // stockLabels와 마찬가지로, classId가 이 배열 인덱스와 대응되니 순서 변경 금지.
     private readonly string[] customLabels = {
         "Bike", "Bollard", "Car", "Curb", "Hole",
         "Kickboard", "Person", "Pillar", "Stairs"
     };
 
-    // recording to replay
-    [Header("Pose 녹화")]
-    [SerializeField] private bool isRecording = false;
-    private List<string> poseLogLines = new List<string>();
-    private float recordStartTime;
-
     [SerializeField] private ARCameraManager cameraManager;
-    [SerializeField] private ARRaycastManager raycastManager;
-    [SerializeField] private GameObject cylinderPrefab;
-    [SerializeField] private float safetyMargin = 1.2f;
-    [SerializeField] private float inferInterval = 0.3f;
+    [SerializeField] private GameObject cylinderPrefab; // 스폰될 장애물의 기본 3D 모델 (원기둥)
+    [SerializeField] private float inferInterval = 0.3f; // 추론 주기 - 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림
     [SerializeField] private float stockConfThreshold = 0.7f;
     [SerializeField] private float customConfThreshold = 0.5f;
     [SerializeField] private GeoAnchorController geoAnchorController;
-    [SerializeField] private PrefabManager prefabManager;
-    [SerializeField] private UnityEngine.UI.RawImage previewImage;
-    [SerializeField] private LayerMask terrainLayerMask = ~0;
-    [SerializeField] private float removalDistance = 30f;
-    [SerializeField] private float bearingCorrectionDegrees = 24f;
-    [SerializeField] private float staleTimeout = 10f;
-    [SerializeField] private bool useTestPhoto = false;
-    [SerializeField] private string testPhotoFileName = "bollard4.png";
-    [SerializeField] private float simulatedPitchDegrees = 7f; // Python에서 찾은 값
-    [SerializeField] private float maxAllowedMovementDuringCapture = 0.5f; // 이 이상 움직이면 프레임 폐기
+    [SerializeField] private UnityEngine.UI.RawImage previewImage; // YOLO가 실제로 보는 640x640 화면을 그대로 보여주는 디버그용 미리보기
+    [SerializeField] private LayerMask terrainLayerMask = ~0; // Raycast가 "지면"으로 인식할 레이어 (ArcGIS 지형)
 
+    [SerializeField] private float removalDistance = 30f; // 이보다 멀어진 트랙은 WorldTracker가 완전히 삭제
+
+    // 카메라 캡처 시작 시점과 추론 완료 시점 사이에 사용자가 이 거리 이상 움직였다면,
+    // 그 프레임의 위치 정보는 더 이상 정확하지 않다고 보고 통째로 폐기한다.
+    [SerializeField] private float maxAllowedMovementDuringCapture = 0.5f;
+
+    // 물리적으로 위치가 절대 안 바뀌는 라벨 목록. ObstaclePlacer.IsStaticClass와 내용은 같지만,
+    // 이 클래스에서는 SpawnAtRaycastHit의 게이팅/거리 판단에 쓰인다.
     private static readonly HashSet<string> staticClasses = new HashSet<string>
     {
         "Bollard", "Curb", "Pillar", "Stairs", "Hole",
         "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "potted plant"
     };
-    private bool IsStaticClass(string label) => staticClasses.Contains(label);
-
-    private const int staticConfirmHitCount = 3;
 
     private float nextInferTime;
-    private static readonly List<ARRaycastHit> hits = new List<ARRaycastHit>();
     private float letterboxScale;
     private int letterboxPadX, letterboxPadY;
-    private int rotatedWidth, rotatedHeight;
+    private int rotatedWidth, rotatedHeight; // 90도 회전 후 텍스처 크기 (세로가 긴 원본 -> 회전 후 가로가 긴 형태)
     private WorldTracker worldTracker = new WorldTracker();
+    private Texture2D captureTex;   // 카메라에서 받은 원본 그대로 (회전 전)
+    private Texture2D rotatedTex;   // 90도 회전 완료된, 실제로 CoreML에 들어가는 텍스처
+    private NativeArray<byte> convertBuffer;   // XRCpuImage -> RGBA32 변환용 임시 버퍼 (재사용으로 GC 부담 줄임)
+    private NativeArray<Color32> rotateDstBuffer; // RotateInto 픽셀 재배치용 임시 버퍼
 
-    private Texture2D captureTex;
-    private Texture2D rotatedTex;
-    private NativeArray<byte> convertBuffer;
-    private NativeArray<Color32> rotateDstBuffer;
+    public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
+    public Texture2D GetLatestRotatedTex() => rotatedTex;   // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
 
-    private Vector3 capturedCameraPosition;
-    private Quaternion capturedCameraRotation;
-    private GeoAnchorController.AnchorSnapshot capturedAnchorSnapshot;
-    private readonly List<Rect> debugBoxes = new List<Rect>();
-    private Texture2D testPhotoTex;
-    private Vector3 capturedPlayerPos;
-    private Quaternion capturedPlayerRot;
-    private TextMesh shadowLabelRef; // CreateOutlinedLabel 안에서 임시로 쓰는 참조
-    private int recordFrameIndex = 0;
-    private string recordFolderPath = "";
-        
     void Start()
     {
         CoreMLBridge.EnsureModelsLoaded();
         captureTex = new Texture2D(640, 640, TextureFormat.RGBA32, false);
         rotatedTex = new Texture2D(640, 640, TextureFormat.RGBA32, false);
         if (previewImage != null) previewImage.texture = rotatedTex;
-        if (useTestPhoto)
-        {
-            string path = System.IO.Path.Combine(Application.streamingAssetsPath, "TestPhotos", testPhotoFileName);
-            byte[] fileData = System.IO.File.ReadAllBytes(path);
-            testPhotoTex = new Texture2D(2, 2);
-            testPhotoTex.LoadImage(fileData);
-        }
     }
 
     void Update()
     {
-        if (!geoAnchorController.IsAnchored) return; // 초기화 전 작동 x
+        if (!geoAnchorController.IsAnchored) return; // GPS/방향 정렬이 끝나기 전엔 return
 
-        UpdateAllDistances(); // 거리 갱신
-        
+        // 라벨에 표시되는 거리 숫자는, 추론 주기(0.3초)와 무관하게 매 프레임 갱신해서
+        // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
+        UpdateAllDistances();
+        worldTracker.ExtrapolateLostTracks(Time.deltaTime); // 매 프레임, Lost 상태 동적 트랙 위치 예측
+
         if (Time.time < nextInferTime) return;
         nextInferTime = Time.time + inferInterval;
 
-        Vector3 playerPos = geoAnchorController.PlayerTransform.position;
-        Ray straightDown = new Ray(playerPos, Vector3.down);
-
         RunBothModels();
 
+        // 매 추론 사이클마다, 오래되거나 너무 멀어진 트랙을 정리한다.
         worldTracker.UpdateStatesAndRemove(
             removalDistance: removalDistance,
             playerPos: geoAnchorController.PlayerTransform.position,
@@ -135,36 +123,34 @@ public class OnDeviceDetector : MonoBehaviour
         );
     }
 
-    private float GetMaxDistanceForLabel(string label, bool isStatic)
+    // 라벨별 최소 bbox 대각선 길이 - 이보다 작게(=너무 멀리서) 잡힌 탐지는 신뢰하지 않고 버린다.
+    // 차량류는 물리적으로 커서 멀어도 화면에 크게 잡히므로 기준을 낮게, 작은 정적 물체는
+    // 기존 기준(30)을 그대로 유지한다.
+    private float GetMinBboxDiagonal(string label)
     {
-        if (isStatic) return 4f;   // 정적: 4m부터
-        return 15f;                 // 동적: 15m부터
-    }
-
-    public void StartRecording()
-    {
-        isRecording = true;
-        poseLogLines.Clear();
-        Debug.Log("[PoseRecorder] 녹화 시작");
-    }
-
-    public void StopRecording()
-    {
-        isRecording = false;
-        if (!string.IsNullOrEmpty(recordFolderPath))
-        {
-            string csvPath = System.IO.Path.Combine(recordFolderPath, "pose_log.csv");
-            System.IO.File.WriteAllLines(csvPath, poseLogLines);
-            Debug.Log($"[PoseRecorder] 저장됨: {recordFolderPath}, 프레임 {recordFrameIndex}장");
-        }
+        if (label == "car" || label == "truck" || label == "bus") return 15f;
+        if (label == "person" || label == "bicycle") return 20f;
+        return 30f;
     }
 
     private void UpdateAllDistances()
     {
         Vector3 playerPos = geoAnchorController.PlayerTransform.position;
-        foreach (var track in worldTracker.GetAllTracks()) // WorldTracker에 이 접근자 추가 필요
+        foreach (var track in worldTracker.GetAllTracks())
         {
             if (track.instance == null) continue;
+
+            // Lost 상태의 동적 트랙은, 예측된 위치로 오브젝트 자체를 매 프레임 이동시킨다
+            if (track.state == WorldTrackState.Lost && !track.isStatic)
+            {
+                float height = ObstaclePlacer.GetFixedHeightForLabel(track.label);
+                float diameter = ObstaclePlacer.GetFixedDiameterForLabel(track.label);
+                Vector3 rayDir = (track.position - playerPos).normalized;
+                float pushDist = ObstaclePlacer.GetPushDistance(track.label, diameter);
+                Vector3 adjustedCenter = track.position + rayDir * pushDist;
+                track.instance.transform.position = adjustedCenter + Vector3.up * (height / 2f);
+            }
+
             float dist = Vector3.Distance(track.instance.transform.position, playerPos);
             string text = $"{track.label}\nid: {track.id}, {dist:F1}m";
             track.labelText.text = text;
@@ -172,213 +158,51 @@ public class OnDeviceDetector : MonoBehaviour
         }
     }
 
-    private float GetFixedDiameterForLabel(string label)
-    {
-        switch (label)
-        {
-            case "person": return 0.6f;
-            case "car": return 1.0f;   // 1.8 -> 1.0
-            case "truck": return 1.3f; // 2.2 -> 1.3
-            case "bus": return 1.5f;   // 2.5 -> 1.5
-            case "motorcycle": return 0.7f;
-            case "bicycle": case "Bike": return 0.7f;
-            case "Bollard": return 0.4f;
-            case "Kickboard": return 0.5f;
-            case "Pillar": return 0.5f;
-            case "Stairs": return 1.2f;
-            case "Curb": return 0.3f;
-            default: return 0.6f;
-        }
-    }
-
-    private Color GetColorForLabel(string label)
-    {
-        switch (label)
-        {
-            case "person": return Color.yellow;
-            case "car": case "truck": case "bus": return Color.blue;
-            case "Bollard": return Color.black;
-            case "Curb": return Color.gray;
-            case "Kickboard": return Color.green;
-            case "Pillar": return Color.gray;
-            case "Stairs": return Color.red;
-            case "bicycle": case "Bike": case "motorcycle": return new Color(1f, 0.5f, 0f); // orange
-            case "traffic light": return Color.gray;
-            case "fire hydrant": return Color.red;
-            case "stop sign": return Color.red;
-            case "parking meter": return Color.gray;
-            case "bench": return Color.gray;
-            default: return Color.gray;
-        }
-    }
-
-    private float GetFixedHeightForLabel(string label)
-    {
-        switch (label)
-        {
-            case "person": return 1.7f;
-            case "car": return 1.8f;
-            case "truck": return 2.2f;
-            case "bus": return 2.5f;
-            case "Bollard": return 0.8f;
-            case "Pillar": return 1.8f;
-            case "Stairs": return 0.5f; // 0.3 -> 0.5로 상향, 눈에 더 잘 띄게
-            case "Curb": return 0.15f;
-            case "Kickboard": return 1.0f;
-            case "bicycle": case "Bike": case "motorcycle": return 1.1f;
-            case "fire hydrant": return 0.7f;
-            case "traffic light": return 2.5f;
-            case "stop sign": return 2.0f;
-            case "parking meter": return 1.2f;
-            case "bench": return 0.8f;
-            default: return 1.0f;
-        }
-    }
-
-    private float GetPushDistance(string label, float diameter)
-    {
-        if (label == "car" || label == "truck" || label == "bus")
-        {
-            return 2.5f; // 차량류는 diameter 절반이 아니라, 고정된 넉넉한 값으로
-        }
-        return diameter / 2f; // 나머지는 기존 방식 그대로
-    }
-
-    private void VerifyIntrinsicsAlignment(int origWidth, int origHeight)
-    {
-        Vector2 sensorCenter = new Vector2(origWidth / 2f, origHeight / 2f);
-
-        if (!cameraManager.TryGetIntrinsics(out XRCameraIntrinsics intrinsics)) return;
-
-        float rawY = origHeight - sensorCenter.y;
-        float x = (sensorCenter.x - intrinsics.principalPoint.x) / intrinsics.focalLength.x;
-        float y = (rawY - intrinsics.principalPoint.y) / intrinsics.focalLength.y;
-
-        Vector3 rayDirCameraSpace = new Vector3(x, -y, 1f).normalized;
-        Vector3 rayDirArLocal = capturedCameraRotation * rayDirCameraSpace;
-        Vector3 rayDirWorld = GeoAnchorController.ConvertArLocalDirectionToWorld(capturedAnchorSnapshot, rayDirArLocal);
-
-        Vector3 cameraForwardWorld = GeoAnchorController.ConvertArLocalDirectionToWorld(capturedAnchorSnapshot, capturedCameraRotation * Vector3.forward);
-
-        float angleDiff = Vector3.Angle(rayDirWorld, cameraForwardWorld);
-        Debug.Log($"[IntrinsicsCheck] 센터픽셀 계산방향 vs 카메라 정면방향, 각도차={angleDiff:F2}도 (0도에 가까워야 정상)");
-    }
-    
+    /// <summary>
+    /// 한 프레임의 전체 탐지 사이클: 캡처 -> Stock/Custom 추론 -> 결과 처리.
+    /// 캡처 시작~추론 완료 사이에 사용자가 너무 많이 움직였으면(maxAllowedMovementDuringCapture),
+    /// 그 프레임 전체를 폐기한다 - 위치가 부정확한 채로 스폰을 시도하는 것보다,
+    /// 그냥 이번 사이클을 건너뛰는 게 안전하다는 판단.
+    /// </summary>
     private void RunBothModels()
     {
         float t0 = Time.realtimeSinceStartup;
-
         Vector3 posBeforeCapture = geoAnchorController.PlayerTransform.position;
+
         var (bytes, origWidth, origHeight, success) = CaptureAndPreprocess();
         if (!success) return;
 
         Vector3 posAfterCapture = geoAnchorController.PlayerTransform.position;
-        float movedDuringCapture = Vector3.Distance(posBeforeCapture, posAfterCapture);
-        if (movedDuringCapture > maxAllowedMovementDuringCapture) return;
+        if (Vector3.Distance(posBeforeCapture, posAfterCapture) > maxAllowedMovementDuringCapture) return;
 
         float t1 = Time.realtimeSinceStartup;
 
-        debugBoxes.Clear();
-
+        // Stock과 Custom, 두 모델을 순차적으로 돌린다. 같은 전처리된 이미지(bytes)를 공유해서
+        // 캡처/전처리를 두 번 반복하지 않는다.
         float[] stockOutput = CoreMLBridge.RunInference(bytes, 640, 640, isCustom: false);
-        float t2 = Time.realtimeSinceStartup; // stock 끝난 시점, 다시 분리
-
+        float t2 = Time.realtimeSinceStartup;
         float[] customOutput = CoreMLBridge.RunInference(bytes, 640, 640, isCustom: true);
         float t3 = Time.realtimeSinceStartup;
 
         Vector3 posAfterInference = geoAnchorController.PlayerTransform.position;
-        float movedDuringInference = Vector3.Distance(posAfterCapture, posAfterInference);
-        if (movedDuringInference > maxAllowedMovementDuringCapture) return;
+        if (Vector3.Distance(posAfterCapture, posAfterInference) > maxAllowedMovementDuringCapture) return;
 
         if (stockOutput != null)
             ProcessOutput(stockOutput, origWidth, origHeight, stockLabels, "stock");
         if (customOutput != null)
             ProcessOutput(customOutput, origWidth, origHeight, customLabels, "custom");
 
-        DrawDebugMarkers();
-
         float t4 = Time.realtimeSinceStartup;
+        // 각 단계별 소요 시간을 HUD에 보고 - 캡처/Stock추론/Custom추론/후처리 구간별로 병목을 확인할 수 있음
         PerformanceHUD.Instance?.ReportTiming((t1 - t0) * 1000f, (t2 - t1) * 1000f, (t3 - t2) * 1000f, (t4 - t3) * 1000f, (t4 - t0) * 1000f);
     }
 
-    private void DrawDebugMarkers()
-    {
-        if (debugBoxes.Count == 0) return;
-
-        Color32[] pixels = rotatedTex.GetPixels32();
-        int w = rotatedTex.width;
-        int h = rotatedTex.height;
-        int thickness = Mathf.Max(w, h) / 150;
-
-        foreach (var box in debugBoxes)
-        {
-            int x1 = Mathf.Clamp(Mathf.RoundToInt(box.x), 0, w - 1);
-            int y1 = Mathf.Clamp(Mathf.RoundToInt(h - 1 - box.y), 0, h - 1);
-            int x2 = Mathf.Clamp(Mathf.RoundToInt(box.x + box.width), 0, w - 1);
-            int y2 = Mathf.Clamp(Mathf.RoundToInt(h - 1 - (box.y + box.height)), 0, h - 1);
-
-            DrawThickLine(pixels, w, h, x1, y1, x2, y1, thickness);
-            DrawThickLine(pixels, w, h, x1, y2, x2, y2, thickness);
-            DrawThickLine(pixels, w, h, x1, y1, x1, y2, thickness);
-            DrawThickLine(pixels, w, h, x2, y1, x2, y2, thickness);
-        }
-
-        rotatedTex.SetPixels32(pixels);
-        rotatedTex.Apply();
-    }
-
-    private void DrawThickLine(Color32[] pixels, int w, int h, int x1, int y1, int x2, int y2, int thickness)
-    {
-        int minX = Mathf.Max(0, Mathf.Min(x1, x2) - thickness);
-        int maxX = Mathf.Min(w - 1, Mathf.Max(x1, x2) + thickness);
-        int minY = Mathf.Max(0, Mathf.Min(y1, y2) - thickness);
-        int maxY = Mathf.Min(h - 1, Mathf.Max(y1, y2) + thickness);
-
-        for (int y = minY; y <= maxY; y++)
-        {
-            for (int x = minX; x <= maxX; x++)
-            {
-                pixels[y * w + x] = new Color32(255, 0, 255, 255);
-            }
-        }
-    }
-
+    /// <summary>
+    /// 카메라 프레임 하나를 가져와서, 90도 회전 + 레터박스 전처리까지 마친 바이트 배열을 반환한다.
+    /// 이 함수가 반환하는 bytes가 그대로 CoreML 입력이 된다.
+    /// </summary>
     private (byte[] bytes, int origWidth, int origHeight, bool success) CaptureAndPreprocess()
     {
-        if (useTestPhoto)
-        {
-            return CaptureFromTestPhoto();
-        }
-
-        capturedCameraPosition = cameraManager.transform.position;
-        capturedCameraRotation = cameraManager.transform.rotation;
-        capturedAnchorSnapshot = geoAnchorController.CaptureSnapshot();
-
-        capturedPlayerRot = geoAnchorController.CurrentPlayerRotation;   
-        capturedPlayerPos = geoAnchorController.PlayerTransform.position; 
-        
-        // for recording to replay
-        if (isRecording)
-        {
-            if (poseLogLines.Count == 0)
-            {
-                recordStartTime = Time.time;
-                recordFrameIndex = 0;
-                recordFolderPath = System.IO.Path.Combine(Application.persistentDataPath, $"Session_{System.DateTime.Now:yyyyMMdd_HHmmss}");
-                System.IO.Directory.CreateDirectory(recordFolderPath);
-            }
-
-            float t = Time.time - recordStartTime;
-            poseLogLines.Add($"{recordFrameIndex},{t:F3},{capturedPlayerPos.x:F4},{capturedPlayerPos.y:F4},{capturedPlayerPos.z:F4},{capturedPlayerRot.eulerAngles.x:F2},{capturedPlayerRot.eulerAngles.y:F2},{capturedPlayerRot.eulerAngles.z:F2}");
-
-            // 실제 YOLO 입력 프레임을 그대로 저장
-            byte[] jpgBytes = rotatedTex.EncodeToJPG(85);
-            string framePath = System.IO.Path.Combine(recordFolderPath, $"frame_{recordFrameIndex:D5}.jpg");
-            System.IO.File.WriteAllBytes(framePath, jpgBytes);
-
-            recordFrameIndex++;
-        }
-
         if (!cameraManager.TryAcquireLatestCpuImage(out XRCpuImage image))
             return (null, 0, 0, false);
 
@@ -409,6 +233,7 @@ public class OnDeviceDetector : MonoBehaviour
         captureTex.LoadRawTextureData(convertBuffer);
         captureTex.Apply();
 
+        // 폰이 세로로 들려있으므로, 가로로 찍히는 카메라 센서 원본을 세로 화면에 맞게 90도 회전
         rotatedWidth = origHeight;
         rotatedHeight = origWidth;
         if (rotatedTex.width != rotatedWidth || rotatedTex.height != rotatedHeight)
@@ -418,40 +243,12 @@ public class OnDeviceDetector : MonoBehaviour
         RotateInto(captureTex, rotatedTex);
 
         byte[] letterboxed = LetterboxUtil.ToLetterboxedBytes(rotatedTex, 640, out letterboxScale, out letterboxPadX, out letterboxPadY);
-
         return (letterboxed, origWidth, origHeight, true);
     }
 
-    private (byte[] bytes, int origWidth, int origHeight, bool success) CaptureFromTestPhoto()
-    {
-        int origWidth = testPhotoTex.width;
-        int origHeight = testPhotoTex.height;
-
-        if (captureTex.width != origWidth || captureTex.height != origHeight)
-            captureTex.Reinitialize(origWidth, origHeight);
-        captureTex.SetPixels32(testPhotoTex.GetPixels32());
-        captureTex.Apply();
-
-        rotatedWidth = origHeight;
-        rotatedHeight = origWidth;
-        if (rotatedTex.width != rotatedWidth || rotatedTex.height != rotatedHeight)
-            rotatedTex.Reinitialize(rotatedWidth, rotatedHeight);
-        RotateInto(captureTex, rotatedTex);
-
-        byte[] letterboxed = LetterboxUtil.ToLetterboxedBytes(rotatedTex, 640, out letterboxScale, out letterboxPadX, out letterboxPadY);
-
-        // 진짜 AR 대신, 고정된 가짜 카메라 상태를 만들어서 사용
-        capturedCameraPosition = Vector3.zero;
-        capturedCameraRotation = Quaternion.Euler(simulatedPitchDegrees, 0f, 0f);
-        capturedAnchorSnapshot = new GeoAnchorController.AnchorSnapshot
-        {
-            arTrackerPos = Vector3.zero,
-            playerWorldPos = geoAnchorController.PlayerTransform.position, // 실제 GeoPlayer 위치는 그대로 사용
-            yawOffsetDegrees = 0f
-        };
-
-        return (letterboxed, origWidth, origHeight, true);
-    }
+    // Unity Texture2D의 픽셀 데이터가 "아래에서 위로" 저장되는 특성 때문에, 단순히 회전
+    // API를 쓰는 대신 픽셀 하나하나를 직접 재배치해서 90도 회전을 구현한다.
+    // source의 (x, y) 픽셀이 destination의 (h-1-x, y) 자리로 옮겨간다.
     private void RotateInto(Texture2D source, Texture2D destination)
     {
         int w = source.width;
@@ -478,10 +275,14 @@ public class OnDeviceDetector : MonoBehaviour
         destination.Apply();
     }
 
+    /// <summary>
+    /// 모델 출력(개수 x 6, 각 행은 x1,y1,x2,y2,conf,classId)을 순회하며,
+    /// confidence -> 관련 라벨 여부 -> bbox 크기, 세 단계 필터를 통과한 탐지만
+    /// 실제 3D 배치 시도(SpawnAtRaycastHit)로 넘긴다.
+    /// </summary>
     private void ProcessOutput(float[] data, int origWidth, int origHeight, string[] labels, string source)
     {
         int numDetections = data.Length / 6;
-
         float maxConf = 0f;
         int maxConfClassId = -1;
 
@@ -495,6 +296,8 @@ public class OnDeviceDetector : MonoBehaviour
             float conf = data[baseIdx + 4];
             int classId = Mathf.RoundToInt(data[baseIdx + 5]);
 
+            // 필터를 통과하지 못해도, "이 프레임에서 가장 자신 있었던 탐지가 뭐였는지"는 항상 기록
+            // (로그로 확인용 - 임계값을 어느 정도로 잡아야 할지 판단하는 데 도움)
             if (conf > maxConf)
             {
                 maxConf = conf;
@@ -508,26 +311,18 @@ public class OnDeviceDetector : MonoBehaviour
             if (source == "stock" && !relevantStockLabels.Contains(label)) continue;
             if (source == "custom" && !relevantCustomLabels.Contains(label)) continue;
 
+            // 레터박스로 인해 생긴 여백(pad)과 축소 비율(scale)을 되돌려서,
+            // 회전된 텍스처(rotatedTex) 좌표계로 bbox를 복원한다.
             float rotX1 = (x1 - letterboxPadX) / letterboxScale;
             float rotY1 = (y1 - letterboxPadY) / letterboxScale;
             float rotX2 = (x2 - letterboxPadX) / letterboxScale;
             float rotY2 = (y2 - letterboxPadY) / letterboxScale;
-
             Rect box = new Rect(rotX1, rotY1, rotX2 - rotX1, rotY2 - rotY1);
 
-            debugBoxes.Add(box); // 이 줄 추가 - 크기 필터보다 먼저, 무조건 기록
-
-            if (label == "truck" || label == "car")
-            {
-                Debug.Log($"[BBoxRaw] YOLO원본=({x1:F0},{y1:F0})-({x2:F0},{y2:F0}), letterboxPad=({letterboxPadX},{letterboxPadY}), scale={letterboxScale:F3}, 역변환후=({rotX1:F0},{rotY1:F0})-({rotX2:F0},{rotY2:F0}), rotatedTex크기=({rotatedWidth}x{rotatedHeight})");
-            }
-
             float bboxDiagonal = Mathf.Sqrt(box.width * box.width + box.height * box.height);
+            if (bboxDiagonal < GetMinBboxDiagonal(label) || bboxDiagonal > 900f) continue;
 
-            if (bboxDiagonal < 30f || bboxDiagonal > 900f) continue; // 상한선 추가 검토
-
-            SpawnAtRaycastHit(box, origWidth, origHeight, label, conf, source); // source 추가
-            
+            SpawnAtRaycastHit(box, origWidth, origHeight, label, conf, source);
         }
 
         string maxLabel = maxConfClassId >= 0 && maxConfClassId < labels.Length ? labels[maxConfClassId] : $"class_{maxConfClassId}";
@@ -535,219 +330,84 @@ public class OnDeviceDetector : MonoBehaviour
         Debug.Log($"[{source}] 프레임 최고conf: {maxLabel}={maxConf:F3} (threshold={threshold})");
     }
 
-    private bool TryRaycastAtPoint(Vector2 unrotatedImagePoint, int origWidth, int origHeight, out Vector3 hitPosition, out float distance, out string hitJudgement)
+    // 회전된 텍스처 좌표 하나를, 화면(Screen) 좌표로 변환한 뒤 TouchPlacer(Unity 엔진의
+    // 검증된 카메라 투영 + Physics.Raycast)로 지형에 실제로 광선을 쏜다.
+    // "직접 방향을 계산"하지 않고 "이미 검증된 Touch 배치 경로를 그대로 재사용"하는 게
+    // 이 함수의 핵심 설계 원칙이다 (회전 버그 이후 확립됨).
+    private bool TryRaycastAtPoint(Vector2 unrotatedImagePoint, int origWidth, int origHeight, out Vector3 hitPosition, out float distance)
     {
         hitPosition = Vector3.zero;
         distance = 0f;
-        hitJudgement = "?";
 
         float screenX = (unrotatedImagePoint.y / origHeight) * Screen.width;
         float screenY = Screen.height - (unrotatedImagePoint.x / origWidth) * Screen.height;
 
-        if (TouchPlacer.TryPlaceAtScreenPoint(new Vector2(screenX, screenY), terrainLayerMask, 17f, out Vector3 hitPos, out float dist))
-        {
-            hitJudgement = "땅";
-            hitPosition = hitPos;
-            distance = dist;
-            return true;
-        }
-        return false;
+        return TouchPlacer.TryPlaceAtScreenPoint(new Vector2(screenX, screenY), terrainLayerMask, 17f, out hitPosition, out distance);
     }
 
+    /// <summary>
+    /// bbox 하단을, 좌/중/우 세 지점과 살짝 더 아래로 연장된 지점 하나까지 총 4곳에서
+    /// 샘플링해 각각 Raycast하고, 그 결과들의 중앙값을 최종 위치로 채택한다.
+    /// 단일 지점만 쓰면 지형 경계나 물체 가장자리에서 결과가 튀는 경우가 있어서,
+    /// 여러 지점 median으로 이를 완화한다. 편차(spreadRatio)가 너무 크면 아예 버린다 -
+    /// 샘플들끼리 거리가 크게 엇갈린다는 건, 이 관측 자체를 신뢰할 수 없다는 신호이기 때문.
+    /// </summary>
     private void SpawnAtRaycastHit(Rect box, int origWidth, int origHeight, string label, float conf, string source)
     {
         float extendedPixels = Mathf.Min(box.height * 0.08f, 20f);
         float[] sampleFractionsX = { 0.2f, 0.5f, 0.8f };
         List<Vector3> successfulHits = new List<Vector3>();
         List<float> successfulDistances = new List<float>();
-        List<string> successfulJudgements = new List<string>(); // 새로 추가
 
         foreach (float frac in sampleFractionsX)
         {
             Vector2 rotPoint = new Vector2(box.x + box.width * frac, box.y + box.height);
             float unrotatedX = rotPoint.y;
             float unrotatedY = rotatedWidth - rotPoint.x;
-            if (TryRaycastAtPoint(new Vector2(unrotatedX, unrotatedY), origWidth, origHeight, out Vector3 hitPos, out float dist, out string judgement))
+            if (TryRaycastAtPoint(new Vector2(unrotatedX, unrotatedY), origWidth, origHeight, out Vector3 hitPos, out float dist))
             {
                 successfulHits.Add(hitPos);
                 successfulDistances.Add(dist);
-                successfulJudgements.Add(judgement); // 새로 추가
             }
         }
 
+        // bbox 하단보다 살짝 더 아래(연장)까지 한 번 더 확인 - 물체 발밑을 더 안정적으로 잡기 위함
         Vector2 extendedRotPoint = new Vector2(box.x + box.width * 0.5f, box.y + box.height + extendedPixels);
         float extUnrotatedX = extendedRotPoint.y;
         float extUnrotatedY = rotatedWidth - extendedRotPoint.x;
-        if (TryRaycastAtPoint(new Vector2(extUnrotatedX, extUnrotatedY), origWidth, origHeight, out Vector3 extHitPos, out float extDist, out string extJudgement))
+        if (TryRaycastAtPoint(new Vector2(extUnrotatedX, extUnrotatedY), origWidth, origHeight, out Vector3 extHitPos, out float extDist))
         {
             successfulHits.Add(extHitPos);
             successfulDistances.Add(extDist);
-            successfulJudgements.Add(extJudgement); // 새로 추가
         }
 
-        if (successfulHits.Count == 0) return;
+        if (successfulHits.Count == 0) return; // 4곳 모두 지형에 안 맞았으면(허공 등) 이번 탐지는 포기
 
         var sortedIndices = Enumerable.Range(0, successfulDistances.Count).OrderBy(i => successfulDistances[i]).ToList();
         int medianIdx = sortedIndices[sortedIndices.Count / 2];
         Vector3 chosenHit = successfulHits[medianIdx];
         float chosenDistance = successfulDistances[medianIdx];
-        string chosenJudgement = successfulJudgements[medianIdx]; // 새로 추가
 
         if (successfulDistances.Count >= 2)
         {
             float maxSpread = successfulDistances.Max() - successfulDistances.Min();
             float spreadRatio = maxSpread / Mathf.Max(chosenDistance, 0.5f);
-            if (spreadRatio > 1.5f) // source 구분 없이 통일, 훨씬 느슨하게
-            {
-                return;
-            }
+            if (spreadRatio > 1.5f) return; // 샘플 지점 간 거리 편차가 지나치게 크면 신뢰 못 함
         }
 
-        bool isStatic = IsStaticClass(label);
-        float effectiveMaxDist = GetMaxDistanceForLabel(label, isStatic);
-
-        if (chosenDistance > effectiveMaxDist) return;   
-        if (chosenDistance < 1.5f) return;
+        // 라벨 성격(정적/동적)에 따라 최대 인식 거리가 다르다 - ObstaclePlacer.GetMaxDistanceForLabel 참고.
+        bool isStatic = ObstaclePlacer.IsStaticClass(label);
+        float effectiveMaxDist = ObstaclePlacer.GetMaxDistanceForLabel(label, isStatic);
+        if (chosenDistance > effectiveMaxDist) return;
+        if (chosenDistance < 1.5f) return; // 안전 마진보다 가까우면, 계산 오류일 가능성이 더 높다고 보고 버림
 
         var (track, isNew) = worldTracker.Update(label, chosenHit, isStatic, geoAnchorController.PlayerTransform.position);
-
-        float realWidth = (box.width / GetFocalLengthX()) * chosenDistance;
-        float realHeight = (box.height / GetFocalLengthY()) * chosenDistance;
-        ApplyTrackVisuals(track, isNew, label, conf, realWidth, chosenJudgement); // 마지막 인자 추가
-    }
-
-    private void ApplyTrackVisuals(WorldTrack track, bool isNew, string label, float conf, float realWidth, string hitJudgement)
-    {
-        float height = GetFixedHeightForLabel(label);
-        float diameter = GetFixedDiameterForLabel(label);
-
-        if (track.state != WorldTrackState.Confirmed)
-        {
-            return;
-        }
-
-        // 핵심: 아직 한 번도 스폰 안 됐다면, "충분히 가까워졌는지"까지 확인 (확신 후 배치)
-        if (!track.visualsSpawned)
-        {
-            float distToPlayerNow = Vector3.Distance(track.position, geoAnchorController.PlayerTransform.position);
-            float spawnDistanceThreshold = IsStaticClass(label) ? 5f : 10f;
-
-            if (distToPlayerNow > spawnDistanceThreshold)
-            {
-                return; // 아직 멀어서, 계속 조용히 관찰만 함
-            }
-
-            track.visualsSpawned = true;
-            if (cylinderPrefab == null) return;
-
-            Vector3 rayDirNormalized = (track.position - geoAnchorController.PlayerTransform.position).normalized;
-            float pushDist = GetPushDistance(label, diameter);
-            Vector3 adjustedCenter = track.position + rayDirNormalized * pushDist;
-
-            GameObject instance = Instantiate(cylinderPrefab, adjustedCenter + Vector3.up * (height / 2f), Quaternion.identity);
-            foreach (Transform child in instance.GetComponentsInChildren<Transform>(true))
-            {
-                child.gameObject.layer = LayerMask.NameToLayer("SpawnedHazards");
-            }
-            instance.transform.localScale = new Vector3(diameter, height, diameter);
-            instance.name = $"{label}_{track.id}";
-
-            Renderer renderer = instance.GetComponentInChildren<Renderer>();
-            if (renderer != null) renderer.material.color = GetColorForLabel(label);
-
-            GameObject labelObj = new GameObject("Label");
-            labelObj.transform.position = adjustedCenter + Vector3.up * (height / 2f + 0.3f);
-
-            float distToPlayer = Vector3.Distance(adjustedCenter, geoAnchorController.PlayerTransform.position);
-            string labelText = $"{label}\nid: {track.id}, {distToPlayer:F1}m";
-
-            TextMesh mainText = CreateOutlinedLabel(labelObj.transform, Vector3.zero);
-            mainText.text = labelText;
-            shadowLabelRef.text = labelText;
-
-            track.instance = instance;
-            track.labelObj = labelObj;
-            track.labelText = mainText;
-            track.shadowLabelText = shadowLabelRef;
-            return;
-        }
-
-        // 이미 만들어진 것 - 위치만 갱신 (크기는 절대 안 바뀜)
-        if (!(track.isStatic && track.positionConfirmed) && !track.BehavesStatic)
-        {
-            Vector3 rayDirNormalized = (track.position - geoAnchorController.PlayerTransform.position).normalized;
-            float pushDist = GetPushDistance(label, diameter);
-            Vector3 adjustedCenter = track.position + rayDirNormalized * pushDist;
-            track.instance.transform.position = adjustedCenter + Vector3.up * (height / 2f);
-        }
-
-        if (track.isStatic && track.hitCount >= staticConfirmHitCount)
-        {
-            track.positionConfirmed = true;
-        }
-
-        track.labelObj.transform.position = track.instance.transform.position + Vector3.up * (height / 2f + 0.3f);
-
-        float distToPlayerUpdate = Vector3.Distance(track.instance.transform.position, geoAnchorController.PlayerTransform.position);
-        string updatedText = $"{label}\nid: {track.id}, {distToPlayerUpdate:F1}m";
-        track.labelText.text = updatedText;
-        if (track.shadowLabelText != null) track.shadowLabelText.text = updatedText;
-    }
-
-    private float Median(IEnumerable<float> values)
-    {
-        var sorted = values.OrderBy(v => v).ToList();
-        int mid = sorted.Count / 2;
-        return sorted.Count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2f : sorted[mid];
-    }
-
-    private TextMesh CreateOutlinedLabel(Transform parent, Vector3 localPos)
-    {
-        // 그림자(테두리 역할) - 살짝 어긋난 위치에 검은색으로 먼저
-        GameObject shadowObj = new GameObject("LabelShadow");
-        shadowObj.transform.SetParent(parent, false);
-        shadowObj.transform.localPosition = localPos + new Vector3(0.02f, -0.02f, 0f);
-        TextMesh shadowMesh = shadowObj.AddComponent<TextMesh>();
-        shadowMesh.fontSize = 24;
-        shadowMesh.characterSize = 0.05f;
-        shadowMesh.anchor = TextAnchor.LowerCenter;
-        shadowMesh.alignment = TextAlignment.Center;
-        shadowMesh.color = Color.black;
-        shadowObj.AddComponent<BillboardLabel>();
-
-        // 실제 글씨 - 흰색, 그림자보다 앞에
-        GameObject mainObj = new GameObject("LabelMain");
-        mainObj.transform.SetParent(parent, false);
-        mainObj.transform.localPosition = localPos;
-        TextMesh mainMesh = mainObj.AddComponent<TextMesh>();
-        mainMesh.fontSize = 24;
-        mainMesh.characterSize = 0.05f;
-        mainMesh.anchor = TextAnchor.LowerCenter;
-        mainMesh.alignment = TextAlignment.Center;
-        mainMesh.color = Color.white;
-        mainObj.AddComponent<BillboardLabel>();
-
-        // 렌더링 순서 보정 - 그림자가 먼저, 글씨가 나중에 그려지게
-        shadowMesh.GetComponent<Renderer>().sortingOrder = 0;
-        mainMesh.GetComponent<Renderer>().sortingOrder = 1;
-
-        shadowLabelRef = shadowMesh; // 갱신할 때 같이 움직이려고 참조 저장
-        return mainMesh;
-    }
-
-    private float GetFocalLengthX()
-    {
-        cameraManager.TryGetIntrinsics(out XRCameraIntrinsics intrinsics);
-        return intrinsics.focalLength.x;
-    }
-    private float GetFocalLengthY()
-    {
-        cameraManager.TryGetIntrinsics(out XRCameraIntrinsics intrinsics);
-        return intrinsics.focalLength.y;
+        ObstaclePlacer.ApplyTrackVisuals(track, label, cylinderPrefab, geoAnchorController.PlayerTransform);
     }
 
     void OnDestroy()
     {
+        // NativeArray는 GC가 관리 안 하는 언매니지드 메모리라, 명시적으로 해제해야 메모리 누수가 없다.
         if (convertBuffer.IsCreated) convertBuffer.Dispose();
         if (rotateDstBuffer.IsCreated) rotateDstBuffer.Dispose();
         if (captureTex != null) Destroy(captureTex);

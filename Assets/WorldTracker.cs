@@ -2,95 +2,124 @@ using UnityEngine;
 using System.Collections.Generic;
 using System.Linq;
 
+// 트랙 하나가 거쳐가는 생명주기.
+// Tentative(막 발견) -> Confirmed(화면에 배치할 만큼 확신) -> Lost(한동안 안 보임) -> 삭제
 public enum WorldTrackState { Tentative, Confirmed, Lost, Deleted }
 
+/// <summary>
+/// 실제 3D 월드에 배치된(또는 배치 후보인) 장애물 하나를 나타내는 데이터.
+/// 이 클래스는 상태만 들고 있고, 판단/갱신 로직은 전부 WorldTracker가 담당한다.
+/// </summary>
 public class WorldTrack
 {
     public int id;
     public string label;
     public Vector3 position;
     public float lastUpdateTime;
-    public bool isStatic; // 라벨 자체가 "절대 안 움직임"으로 확정된 것만 (볼라드 등)
+
+    // 라벨 자체로 "절대 안 움직임"이 보장된 것만 true (볼라드, 계단 등).
+    // 실제로 움직이는 물체(차 등)가 잠깐 멈춰있는 경우는 이걸로 안 잡고, 아래 BehavesStatic이 대신 잡는다.
+    public bool isStatic;
+
+    // 정적 물체가 한 번 확정된 위치를 가지면, 그 이후로는 관측이 흔들려도 위치를 갱신하지 않는다.
     public bool positionConfirmed;
+
     public int hitCount;
+
+    // 화면에 실제로 스폰된 원기둥/라벨 오브젝트들 (스폰 전엔 전부 null)
     public GameObject instance;
     public GameObject labelObj;
     public TextMesh labelText;
-    public TextMesh shadowLabelText;
-    public bool sizeStabilized;
+    public TextMesh shadowLabelText; // 라벨 뒤에 살짝 겹쳐 그리는 그림자 텍스트 (가독성용)
+
     public WorldTrackState state = WorldTrackState.Tentative;
     public float lostSince = -1f;
+
+    // "확신 후 배치" 조건(거리 등)을 통과해서, 실제로 화면에 원기둥이 생성됐는지.
+    // 이게 true가 되기 전까지는, 트랙은 내부적으로만 존재하고 화면엔 안 보인다(스폰되지 않아도 내부 추적이 이루어짐).
     public bool visualsSpawned = false;
+
+    // 정적 물체 위치 스무딩용: 최근 3개 관측치의 중앙값을 씀 (노이즈 튐 방지)
     public List<Vector3> recentPositions = new List<Vector3>();
 
-    // 새로 추가 - "행동으로 판단하는 정적 여부"
+    // 동적 물체 전용: 최근 위치 이력. HazardWarningManager가 "이 물체가 나에게 다가오는지",
+    // "복도 쪽으로 다가오는 궤적인지"를 판단할 때 이 이력을 사용함.
+    public List<Vector3> positionHistory = new List<Vector3>();
+
+    // 관측된 위치가 몇 프레임 연속으로 거의 안 움직였는지 세는 카운터.
+    // 라벨과 무관하게, "실제 관측 결과"로 정적 여부를 판단하기 위한 것.
     public int stillFrameCount = 0;
+
+    // 라벨상 정적이거나, 혹은 충분히 오래 안 움직였으면 "정적처럼 행동한다"고 간주.
+    // 예: 원래는 동적 라벨(차)인데 계속 정차해있으면, 이 시점부터 정적 취급(위치 고정, 삭제 유예)된다.
     public bool BehavesStatic => isStatic || stillFrameCount >= 3;
-    public bool everSpawned = false; // "확신 통과해서 스폰된 적 있는지"
-    public List<float> observedDistances = new List<float>(); // 관측된 거리들 기록
+    // 최근 관측 기반으로 추정한 속도(m/s). 탐지가 끊겼을 때(Lost), 이 속도로
+    // 계속 이동한다고 가정하고 위치를 예측하는 데 쓰인다.
+    public Vector3 velocity = Vector3.zero;
 }
 
+/// <summary>
+/// 매 프레임 들어오는 원시 탐지 결과(라벨 + 3D 위치)를, 시간에 걸쳐 안정된 "트랙" 목록으로
+/// 관리하는 클래스. 핵심 책임은 세 가지:
+///   1. 같은 물체의 반복 관측을 하나의 트랙으로 병합 (게이팅)
+///   2. 노이즈를 스무딩해서 위치를 안정시킴
+///   3. 충분히 안 보인 트랙을 정리(삭제)함
+/// "이 트랙을 화면에 그릴지 말지"는 이 클래스의 책임이 아니고 ObstaclePlacer가 담당한다.
+/// </summary>
 public class WorldTracker
 {
     private readonly List<WorldTrack> tracks = new List<WorldTrack>();
     private int nextId = 1;
 
-    private const float staticGating = 2.0f;
+    // 같은 라벨의 새 관측이 기존 트랙과 이 거리 이내면 "같은 물체"로 병합한다.
+    // 동적 물체는 조금 더 좁게 잡아도 되는데(빠르게 갱신되니까), 정적 물체는
+    // 관측 위치가 미세하게 흔들려도 같은 물체로 계속 인식되어야 해서 더 넓게 잡는다.
+    private const float staticGating = 1.5f;
     private const float dynamicGating = 1.2f;
-    private const int confirmHitCount = 2;
-    private const float stillThreshold = 0.3f; // 이 이하로 움직이면 "가만히 있었다"로 판정
 
+    private const int confirmHitCount = 2; // 몇 번 연속 관측돼야 Confirmed로 승격할지 (탈것류는 예외, 아래 참고)
+    private const float stillThreshold = 0.3f; // 이 거리 이하로 움직이면 "가만히 있었다"로 판정
+
+    /// <summary>
+    /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
+    /// 매칭 안 되면 새 트랙을 만든다.
+    /// </summary>
     public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos)
     {
         float now = Time.time;
         float gate = isStatic ? staticGating : dynamicGating;
 
+        // 같은 라벨의 트랙들 중, 게이팅 거리 안에서 가장 가까운 걸 찾는다
         WorldTrack best = null;
         float bestDist = float.MaxValue;
-
         foreach (var t in tracks)
         {
             if (t.label != label) continue;
-
             float dist = Vector3.Distance(t.position, measuredPos);
-
-            // 이미 확정되어 얼어붙은 트랙은, 방향 일치 보너스 없이 순수 거리로만 비교
-            bool alreadyLocked = t.isStatic && t.positionConfirmed;
-
-            bool withinGate = dist < gate;
-            bool sameDirection = false;
-
-            if (!alreadyLocked)
-            {
-                Vector3 dirToExisting = (t.position - playerPos).normalized;
-                Vector3 dirToMeasured = (measuredPos - playerPos).normalized;
-                float angleDiff = Vector3.Angle(dirToExisting, dirToMeasured);
-                sameDirection = angleDiff < 5f;
-            }
-
-            if ((withinGate || sameDirection) && dist < bestDist)
-            {
-                bestDist = dist;
-                best = t;
-            }
+            if (dist < gate && dist < bestDist) { bestDist = dist; best = t; }
         }
+
+        // 차/오토바이 등은 관측 빈도 자체가 낮을 수 있어서(빠르게 지나가니까),
+        // 여러 번 확인할 여유 없이 1번만 봐도 바로 확정시킨다.
+        bool isFastVehicle = IsFastVehicle(label);
+        int requiredHits = isFastVehicle ? 1 : confirmHitCount;
 
         if (best != null)
         {
+            // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀
             float movedSinceLastUpdate = Vector3.Distance(best.position, measuredPos);
             if (movedSinceLastUpdate < stillThreshold)
-            {
                 best.stillFrameCount++;
-            }
             else
-            {
                 best.stillFrameCount = 0;
-            }
 
+            // 위치가 이미 확정(정적+confirmed, 또는 행동상 정적)됐으면 더 이상 흔들지 않는다.
+            // 그 외에는 라벨 성격에 맞게 스무딩해서 위치를 갱신한다.
             if (!(best.isStatic && best.positionConfirmed) && !best.BehavesStatic)
             {
                 if (isStatic)
                 {
+                    // 정적 물체: 최근 3개 관측의 중앙값으로 - 순간 튐에 강함
                     best.recentPositions.Add(measuredPos);
                     if (best.recentPositions.Count > 3) best.recentPositions.RemoveAt(0);
                     best.position = new Vector3(
@@ -101,16 +130,34 @@ public class WorldTracker
                 }
                 else
                 {
-                    best.position = Vector3.Lerp(best.position, measuredPos, 0.5f);
+                    float dt = now - best.lastUpdateTime;
+                    if (dt > 0.001f)
+                    {
+                        Vector3 rawVelocity = (measuredPos - best.position) / dt;
+                        // 순간 노이즈로 속도가 크게 튀는 걸 막기 위해 부드럽게 갱신
+                        best.velocity = Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
+                    }
+
+                    float lerpFactor = isFastVehicle ? 0.8f : 0.5f;
+                    best.position = Vector3.Lerp(best.position, measuredPos, lerpFactor);
                 }
             }
-            // BehavesStatic이면 위치를 안 건드림 - 자동으로 얼어붙음
+
+            // 동적 물체만 이동 이력을 쌓는다 (정적은 안 움직이니 의미 없음).
+            // HazardWarningManager가 "다가오는 방향인지" 판단할 때 이 이력을 사용.
+            if (!isStatic)
+            {
+                best.positionHistory.Add(best.position);
+                if (best.positionHistory.Count > 5) best.positionHistory.RemoveAt(0);
+            }
 
             best.lastUpdateTime = now;
             best.hitCount++;
 
-            if (best.state == WorldTrackState.Tentative && best.hitCount >= confirmHitCount)
+            if (best.state == WorldTrackState.Tentative && best.hitCount >= requiredHits)
                 best.state = WorldTrackState.Confirmed;
+
+            // 한동안 안 보이다가 다시 관측되면, Lost 상태에서 복귀
             if (best.state == WorldTrackState.Lost)
             {
                 best.state = WorldTrackState.Confirmed;
@@ -120,6 +167,7 @@ public class WorldTracker
             return (best, false);
         }
 
+        // 매칭되는 기존 트랙이 없으면 새로 생성
         var newTrack = new WorldTrack
         {
             id = nextId++,
@@ -134,6 +182,19 @@ public class WorldTracker
         return (newTrack, true);
     }
 
+    // 위험도가 높아 짧은 관측만으로도 신뢰하고, 위치도 빠르게 따라가야 하는 라벨들.
+    private bool IsFastVehicle(string label)
+    {
+        switch (label)
+        {
+            case "car": case "truck": case "bus":
+            case "motorcycle": case "bicycle": case "Bike":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private float MedianOf(List<Vector3> list, System.Func<Vector3, float> selector)
     {
         var sorted = list.Select(selector).OrderBy(v => v).ToList();
@@ -141,15 +202,21 @@ public class WorldTracker
         return sorted.Count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2f : sorted[mid];
     }
 
+    /// <summary>
+    /// 매 프레임 호출: 한동안 안 보인 트랙을 Lost로 전환하고, 그보다 더 오래 안 보이거나
+    /// 너무 멀어진 트랙은 완전히 삭제한다.
+    /// 정적 물체(라벨상 확정 정적)는 시간으로는 지우지 않는다. - 한 번 확정되면 계속 존재한다고 가정.
+    /// </summary>
     public void UpdateStatesAndRemove(float removalDistance, Vector3 playerPos, System.Action<WorldTrack> onRemove)
     {
         foreach (var t in tracks)
         {
-            if (t.isStatic) continue; // 라벨 자체가 확정 정적인 건 시간으로 절대 안 지움
+            if (t.isStatic) continue;
 
-            // 행동상 정적으로 판정된 것들은 여유 있게, 진짜 움직이는 건 빠르게
-            float lostTimeout = t.BehavesStatic ? 3.0f : 0.5f;
-            float deleteTimeout = t.BehavesStatic ? 5.0f : 1.0f;
+            // 행동상 정적으로 판정된 트랙(예: 정차한 차)은 여유 있게, 진짜 움직이는 건 빠르게 포기한다.
+            // "동적 물체는 눈에 안 보이면 바로 정리한다" - 스폰 목적이 '경고 한 번'이지
+            // 화면에 오래 남겨두는 게 아니기 때문.
+            float lostTimeout = t.BehavesStatic ? 3.0f : 0.3f;
 
             float sinceLastSeen = Time.time - t.lastUpdateTime;
             if (t.state == WorldTrackState.Confirmed && sinceLastSeen > lostTimeout)
@@ -163,8 +230,8 @@ public class WorldTracker
         {
             var t = tracks[i];
             bool tooFar = Vector3.Distance(t.position, playerPos) > removalDistance;
-
-            float deleteTimeout = t.BehavesStatic ? 5.0f : 1.0f;
+            
+            float deleteTimeout = t.BehavesStatic ? 5.0f : 1.5f; // 기존 0.6f → 1.5f, 예측하며 버틸 시간 확보
             bool timedOut = !t.isStatic && t.state == WorldTrackState.Lost && Time.time - t.lostSince > deleteTimeout;
 
             if (timedOut || tooFar)
@@ -180,5 +247,22 @@ public class WorldTracker
     public void RemoveTrack(WorldTrack track)
     {
         tracks.Remove(track);
+    }
+
+    /// <summary>
+    /// 매 프레임 호출: 탐지가 끊겨 Lost 상태인 동적 트랙을, 마지막으로 추정된 속도로
+    /// 계속 이동시킨다. "이 사람/차는 하던 대로 계속 움직이고 있을 것"이라는 가정 -
+    /// 그 자리에 얼려두는 대신, 실제로 있을 법한 위치를 계속 추정해서 화면에 반영한다.
+    /// 이렇게 하면 탐지가 다시 잡혔을 때도, 예측 위치가 실제 위치와 가까워
+    /// 자연스럽게 같은 트랙으로 이어진다.
+    /// </summary>
+    public void ExtrapolateLostTracks(float deltaTime)
+    {
+        foreach (var t in tracks)
+        {
+            if (t.isStatic) continue;
+            if (t.state != WorldTrackState.Lost) continue;
+            t.position += t.velocity * deltaTime;
+        }
     }
 }
