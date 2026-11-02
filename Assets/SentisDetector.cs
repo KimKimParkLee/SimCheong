@@ -57,7 +57,14 @@ public static class SentisDetector
         if (!LoadModels()) return null;
         Worker worker = isCustom ? customWorker : stockWorker;
         if (worker == null) return null;
+        return Run(worker, rgba640);
+    }
 
+    /// <summary>
+    /// 주어진 Worker로 같은 전처리를 거쳐 추론한다. 양자화 비교(A-10)처럼 모델을 바꿔 끼워 볼 때 쓴다.
+    /// </summary>
+    public static float[] Run(Worker worker, byte[] rgba640)
+    {
         FillInput(rgba640);
         using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize), inputBuffer))
         {
