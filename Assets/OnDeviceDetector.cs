@@ -38,7 +38,7 @@ public class OnDeviceDetector : MonoBehaviour
     // 그 이후 파이프라인(스폰, 경고 등)에 흘려보낸다. 여기 없는 라벨은 감지는 되어도 무시된다.
     private static readonly HashSet<string> relevantStockLabels = new HashSet<string>
     {
-        "person", "bicycle", "car", "motorcycle",
+        "person", "bicycle", "car", "motorcycle", "truck", "bus",
     };
     private static readonly HashSet<string> relevantCustomLabels = new HashSet<string>
     {
