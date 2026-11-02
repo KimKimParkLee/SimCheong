@@ -1,0 +1,94 @@
+using Unity.InferenceEngine;
+using UnityEngine;
+
+/// <summary>
+/// Unity Inference Engine(구 Sentis)으로 YOLO26n ONNX 모델을 돌리는 추론기.
+/// iOS가 아닌 플랫폼(안드로이드, 에디터)에서 CoreMLBridge가 이쪽으로 넘겨준다.
+///
+/// 입출력은 CoreML 경로와 똑같이 맞췄다:
+///   - 입력: LetterboxUtil이 만든 640x640 RGBA 바이트 (첫 줄 = 이미지 맨 윗줄로 해석)
+///   - 출력: (N, 6) 행렬을 1차원으로 펼친 배열, 각 행은 x1,y1,x2,y2,conf,classId (640 좌표계)
+/// 모델은 nms=False로 내보낸 end2end 버전이라 출력이 이미 300개 후보로 정리되어 있다.
+///
+/// 모델 파일은 Assets/Resources/Models/에 둔다. StreamingAssets는 안드로이드에서 APK 안에
+/// 압축되어 있어 바로 읽을 수 없어서, Resources로 ModelAsset을 불러온다.
+/// </summary>
+public static class SentisDetector
+{
+    const string StockModelPath = "Models/yolo26n";
+    const string CustomModelPath = "Models/yolo26n_custom"; // 커스텀 모델은 아직 미확보 - 없으면 건너뜀
+    const int InputSize = 640;
+
+    static Worker stockWorker;
+    static Worker customWorker;
+    static bool loadAttempted;
+    static float[] inputBuffer;
+
+    public static bool IsStockLoaded => stockWorker != null;
+    public static bool IsCustomLoaded => customWorker != null;
+
+    /// <summary>모델을 한 번만 불러온다. 기본(COCO) 모델이 있으면 true.</summary>
+    public static bool LoadModels()
+    {
+        if (loadAttempted) return stockWorker != null;
+        loadAttempted = true;
+
+        stockWorker = CreateWorker(StockModelPath);
+        customWorker = CreateWorker(CustomModelPath);
+        if (stockWorker == null) Debug.LogError($"[SentisDetector] 기본 모델을 찾지 못함: Resources/{StockModelPath}");
+        if (customWorker == null) Debug.Log("[SentisDetector] 커스텀 모델 없음 - 기본 모델만 사용");
+        return stockWorker != null;
+    }
+
+    static Worker CreateWorker(string resourcePath)
+    {
+        var asset = Resources.Load<ModelAsset>(resourcePath);
+        if (asset == null) return null;
+        // GPU 컴퓨트가 안 되는 기기(일부 구형 안드로이드)는 CPU로 돌린다
+        var backend = SystemInfo.supportsComputeShaders ? BackendType.GPUCompute : BackendType.CPU;
+        return new Worker(ModelLoader.Load(asset), backend);
+    }
+
+    /// <summary>
+    /// rgba640: 640*640*4 바이트. 반환값: 6개씩 묶인 탐지 결과(최대 300개), 모델이 없으면 null.
+    /// </summary>
+    public static float[] RunInference(byte[] rgba640, bool isCustom)
+    {
+        if (!LoadModels()) return null;
+        Worker worker = isCustom ? customWorker : stockWorker;
+        if (worker == null) return null;
+
+        FillInput(rgba640);
+        using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize), inputBuffer))
+        {
+            worker.Schedule(input);
+            // 결과를 CPU로 가져온다 (동기). 비동기 전환은 B-11 최적화에서 다룬다.
+            var output = worker.PeekOutput() as Tensor<float>;
+            return output.DownloadToArray();
+        }
+    }
+
+    // RGBA 바이트(HWC, 0~255) → 모델 입력(CHW, 0~1). 채널 순서는 R, G, B.
+    static void FillInput(byte[] rgba)
+    {
+        const int plane = InputSize * InputSize;
+        if (inputBuffer == null) inputBuffer = new float[3 * plane];
+
+        const float inv255 = 1f / 255f;
+        for (int i = 0; i < plane; i++)
+        {
+            int p = i * 4;
+            inputBuffer[i] = rgba[p] * inv255;
+            inputBuffer[plane + i] = rgba[p + 1] * inv255;
+            inputBuffer[2 * plane + i] = rgba[p + 2] * inv255;
+        }
+    }
+
+    public static void Dispose()
+    {
+        stockWorker?.Dispose();
+        customWorker?.Dispose();
+        stockWorker = customWorker = null;
+        loadAttempted = false;
+    }
+}

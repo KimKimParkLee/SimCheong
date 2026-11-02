@@ -22,12 +22,19 @@ public static class CoreMLBridge
     [DllImport("__Internal")]
     private static extern int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity);
 #else
-    // CoreML 네이티브 코드는 iOS에만 있다. 다른 플랫폼에서 __Internal을 그대로 두면
-    // 안드로이드 빌드가 링크 단계에서 실패하므로, 항상 "로드 실패"로 응답하는 대체 구현을 둔다.
-    // (안드로이드 추론은 A-3의 Sentis 구현체가 담당)
-    private static bool _YoloCoreML_LoadModels(string stockPath, string customPath) => false;
+    // CoreML 네이티브 코드는 iOS에만 있다. 다른 플랫폼(안드로이드, 에디터)에서는 같은 입출력 형식의
+    // Sentis 추론기(SentisDetector)로 넘긴다. 호출하는 쪽(OnDeviceDetector)은 플랫폼을 몰라도 된다.
+    // B-1 계약(IObjectDetector)이 생기면 이 분기는 그쪽 구현체로 옮길 예정.
+    private static bool _YoloCoreML_LoadModels(string stockPath, string customPath) => SentisDetector.LoadModels();
 
-    private static int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity) => 0;
+    private static int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity)
+    {
+        float[] result = SentisDetector.RunInference(pixelData, isCustom);
+        if (result == null) return 0;
+        int count = Math.Min(result.Length, resultCapacity);
+        Array.Copy(result, resultOut, count);
+        return count;
+    }
 #endif
 
     private static bool modelsLoaded = false;
