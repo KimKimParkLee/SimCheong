@@ -1,0 +1,82 @@
+using UnityEngine;
+
+/// <summary>
+/// A-8: 카메라 영상 속 한 점을 월드 광선으로 바꾸는, 캡처 시점의 카메라 투영 스냅샷.
+///
+/// 지금 OnDeviceDetector는 영상 좌표를 화면 전체에 그대로 늘려서(화면 비율 무시) 광선을 쏜다.
+/// AR 배경은 영상 가장자리를 잘라서 화면을 채우므로, 화면 가장자리 물체일수록 방향이 틀어진다.
+/// 또 광선을 추론이 끝난 시점의 카메라로 쏴서, 그 사이 폰이 돌면 어긋난다.
+///
+/// 이 구조체는 캡처할 때의 카메라 포즈·투영 행렬·디스플레이 행렬을 같이 저장해 두고,
+///   1) 영상 좌표 → 화면(viewport) 좌표: AR 배경 셰이더가 쓰는 displayMatrix를 거꾸로 풀어서 (잘림 반영)
+///   2) 화면 좌표 → 월드 광선: 저장해 둔 투영 행렬과 포즈로 (캡처 시점 기준)
+/// 계산한다.
+///
+/// 영상 좌표 규약은 카메라 텍스처 UV 그대로다 (0~1). ARCore CPU 이미지는 첫 줄이 맨 윗줄이라
+/// "왼쪽 위 (0,0)"로 보면 되지만, 실제 기기에서 위아래가 맞는지는 폰으로 확인해야 한다 (A-8 검증 항목).
+/// </summary>
+public readonly struct CameraProjection
+{
+    public readonly Vector3 position;
+    public readonly Quaternion rotation;
+    public readonly Matrix4x4 projection;
+    public readonly Matrix4x4 display;
+    public readonly bool hasDisplay;
+
+    public CameraProjection(Vector3 position, Quaternion rotation, Matrix4x4 projection, Matrix4x4? display)
+    {
+        this.position = position;
+        this.rotation = rotation;
+        this.projection = projection;
+        this.display = display ?? Matrix4x4.identity;
+        hasDisplay = display.HasValue;
+    }
+
+    /// <summary>지금 카메라 상태를 저장한다. 프레임 정보가 없으면 카메라의 투영 행렬을 쓴다.</summary>
+    public static CameraProjection Capture(Camera camera, Matrix4x4? frameProjection, Matrix4x4? frameDisplay)
+    {
+        Transform t = camera.transform;
+        return new CameraProjection(t.position, t.rotation, frameProjection ?? camera.projectionMatrix, frameDisplay);
+    }
+
+    /// <summary>
+    /// 카메라 텍스처 UV → 화면 viewport 좌표 (왼쪽 아래 0,0 ~ 오른쪽 위 1,1).
+    /// AR 배경 셰이더는 textureUV = (u, v, 1, 0) * display (행벡터) 로 화면 → 텍스처를 계산하므로, 그 식을 거꾸로 푼다.
+    /// 화면 밖(잘려서 안 보이는 부분)이어도 값은 돌려준다. 행렬이 뒤집을 수 없는 모양이면 false.
+    /// </summary>
+    public bool TryTextureToViewport(Vector2 textureUv, out Vector2 viewport)
+    {
+        viewport = textureUv;
+        if (!hasDisplay) return true;
+
+        // tx = u*m00 + v*m10 + m20,  ty = u*m01 + v*m11 + m21
+        float a = display.m00, b = display.m10, c = display.m01, d = display.m11;
+        float det = a * d - b * c;
+        if (Mathf.Abs(det) < 1e-6f) return false;
+
+        float rx = textureUv.x - display.m20;
+        float ry = textureUv.y - display.m21;
+        viewport = new Vector2((d * rx - b * ry) / det, (a * ry - c * rx) / det);
+        return true;
+    }
+
+    /// <summary>화면 viewport 좌표 → 캡처 시점 카메라에서 나가는 월드 광선. Camera.ViewportPointToRay와 같은 계산.</summary>
+    public Ray ViewportToWorldRay(Vector2 viewport)
+    {
+        // viewport → NDC(-1~1) → 투영 행렬을 되돌려 카메라 공간 방향. 카메라 공간은 -Z가 앞이다.
+        Matrix4x4 inverse = projection.inverse;
+        Vector4 far = inverse * new Vector4(viewport.x * 2f - 1f, viewport.y * 2f - 1f, 1f, 1f);
+        Vector3 viewDir = new Vector3(far.x, far.y, far.z) / far.w;
+        Vector3 cameraSpace = new Vector3(viewDir.x, viewDir.y, -viewDir.z).normalized;
+        return new Ray(position, rotation * cameraSpace);
+    }
+
+    /// <summary>카메라 텍스처 UV → 캡처 시점 월드 광선.</summary>
+    public bool TryTextureToWorldRay(Vector2 textureUv, out Ray ray)
+    {
+        ray = default;
+        if (!TryTextureToViewport(textureUv, out Vector2 viewport)) return false;
+        ray = ViewportToWorldRay(viewport);
+        return true;
+    }
+}
