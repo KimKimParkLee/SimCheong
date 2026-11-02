@@ -52,7 +52,7 @@ public class GeoAnchorController : MonoBehaviour
     private float headingWaitStartTime;
 
     private const double MetersPerDegreeLat = 111320.0; // 위도 1도당 거리(m), 지구를 구로 근사한 상수
-    private Vector3 arStartPosition;
+    private Vector3 arStartPosition; // tracking 기준 좌표(외부 트래커는 기존 world 좌표). 기준점과 현재 위치의 좌표계를 통일한다.
     private double startLon, startLat;
     private float yawOffsetDegrees; // AR 좌표계 yaw와 실제 나침반 방향 사이의 고정 오프셋
     private bool anchored = false;
@@ -215,13 +215,13 @@ public class GeoAnchorController : MonoBehaviour
         // 고정 오프셋(yawOffsetDegrees)으로 저장. 이후 모든 AR 이동/회전은 이 오프셋을 거쳐
         // 실제 나침반 방향 기준으로 변환된다.
         xrOrigin.position = playerLocation.transform.position;
-        float arStartYaw = arTracker.eulerAngles.y;
+        float arStartYaw = GetArTrackingRotation().eulerAngles.y;
         yawOffsetDegrees = Mathf.DeltaAngle(arStartYaw, (float)heading);
         xrOrigin.rotation = Quaternion.Euler(0f, yawOffsetDegrees, 0f);
 
-        arStartPosition = arTracker.position;
+        arStartPosition = GetArTrackingPosition();
         anchored = true;
-        initialArPositionForHeadingCheck = arTracker.position;
+        initialArPositionForHeadingCheck = arStartPosition;
         headingWaitStartTime = Time.time;
 
         Debug.Log($"[GeoAnchor] XR Origin 앵커링 완료: pos={xrOrigin.position}, rot={xrOrigin.eulerAngles}, yawOffset={yawOffsetDegrees:F1}");
@@ -245,13 +245,11 @@ public class GeoAnchorController : MonoBehaviour
             return;
         }
 
-        float movedSinceAnchor = Vector3.Distance(arTracker.position, initialArPositionForHeadingCheck);
+        float movedSinceAnchor = Vector3.Distance(GetArTrackingPosition(), initialArPositionForHeadingCheck);
         if (movedSinceAnchor < headingRecalcMinDistance) return;
 
         // 지금까지의 나침반 기반 yawOffset으로 계산한 "AR이 생각하는 이동 방향"
-        Quaternion yawOnlyOffset = Quaternion.Euler(0f, yawOffsetDegrees, 0f);
-        Vector3 arDelta = arTracker.position - arStartPosition;
-        Vector3 worldDelta = yawOnlyOffset * arDelta;
+        Vector3 worldDelta = GetMappedArDisplacement();
 
         if (Input.location.status != LocationServiceStatus.Running)
         {
@@ -307,9 +305,7 @@ public class GeoAnchorController : MonoBehaviour
 
         TryRecalculateHeadingFromMovement();
 
-        Quaternion yawOnlyOffset = Quaternion.Euler(0f, yawOffsetDegrees, 0f);
-        Vector3 arDelta = arTracker.position - arStartPosition;
-        Vector3 worldDelta = yawOnlyOffset * arDelta;
+        Vector3 worldDelta = GetMappedArDisplacement();
 
         double metersPerDegreeLon = MetersPerDegreeLat * System.Math.Cos(startLat * System.Math.PI / 180.0);
         if (System.Math.Abs(metersPerDegreeLon) < 0.0001) return;
@@ -321,10 +317,37 @@ public class GeoAnchorController : MonoBehaviour
         playerLocation.Position = new ArcGISPoint(newLon, newLat, eyeHeight, ArcGISSpatialReference.WGS84());
 
         // ArcGIS의 pitch 표현 방식(0=바닥, 90=수평)에 맞추기 위해 변환
-        Quaternion currentRotation = yawOnlyOffset * arTracker.rotation;
+        Quaternion currentRotation = GetMappedArRotation();
         float rawPitch = currentRotation.eulerAngles.x;
         float signedPitch = rawPitch > 180f ? rawPitch - 360f : rawPitch;
         playerLocation.Rotation = new ArcGISRotation(currentRotation.eulerAngles.y, 90f - signedPitch, 0);
+    }
+
+    // 자식 카메라의 world pose에는 xrOrigin의 회전이 이미 포함되어 있다.
+    // 먼저 tracking 좌표로 되돌려야 아래 지도 방향 보정이 한 번만 적용된다.
+    // Camera Offset 등 중간 부모도 포함하기 위해 localPosition/localRotation 대신 origin 기준으로 읽는다.
+    private Vector3 GetArTrackingPosition()
+    {
+        return xrOrigin != null && arTracker.IsChildOf(xrOrigin)
+            ? xrOrigin.InverseTransformPoint(arTracker.position)
+            : arTracker.position;
+    }
+
+    private Quaternion GetArTrackingRotation()
+    {
+        return xrOrigin != null && arTracker.IsChildOf(xrOrigin)
+            ? Quaternion.Inverse(xrOrigin.rotation) * arTracker.rotation
+            : arTracker.rotation;
+    }
+
+    private Vector3 GetMappedArDisplacement()
+    {
+        return Quaternion.Euler(0f, yawOffsetDegrees, 0f) * (GetArTrackingPosition() - arStartPosition);
+    }
+
+    private Quaternion GetMappedArRotation()
+    {
+        return Quaternion.Euler(0f, yawOffsetDegrees, 0f) * GetArTrackingRotation();
     }
 
     // 특정 시점의 AR/월드 상태를 스냅샷으로 저장. OnDeviceDetector가 카메라 캡처 시점의
@@ -358,10 +381,14 @@ public class GeoAnchorController : MonoBehaviour
         return Quaternion.Euler(0f, snap.yawOffsetDegrees, 0f) * arLocalDirection;
     }
 
-    // 수동 gps 초기화(시연용) - 현재 보는 방향을 기준으로 yawOffsetDegrees를 확정한다.
+    // 수동 방향 확정(시연용): Origin에 반영된 방향은 유지하고 추가 방향 보정을 해제한다.
     public void ManualConfirmHeadingToCurrentDirection()
     {
-        yawOffsetDegrees = 0f;
+        // 기존 구현의 offset=0은 카메라 world pose를 그대로 쓰는 의미였다.
+        // tracking 좌표를 쓰는 자식 카메라는 Origin의 yaw를 한 번 적용해야 같은 방향을 유지한다.
+        yawOffsetDegrees = xrOrigin != null && arTracker != null && arTracker.IsChildOf(xrOrigin)
+            ? Mathf.DeltaAngle(0f, xrOrigin.eulerAngles.y)
+            : 0f;
         headingRecalculated = true; // 자동 보정 로직(TryRecalculateHeadingFromMovement)이 이후 다시 안 건드리게 잠금
 
         Debug.Log("[GeoAnchor] 수동 방향 확정: 현재 보는 방향을 기준으로 확정");
