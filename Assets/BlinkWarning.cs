@@ -8,6 +8,11 @@ using UnityEngine;
 /// 부드러운 색 보간(Lerp) 대신 Sin 값의 부호만으로 뚝뚝 끊기게 전환하는 이유:
 /// 실제 경광등/사이렌처럼 "순간적으로 확 바뀌는" 느낌이 더 긴박하게 느껴지고,
 /// 눈에도 훨씬 잘 띈다.
+///
+/// 원래 색은 "깜빡이지 않던 상태에서 처음 깜빡임을 시작할 때" 한 번만 기억한다.
+/// HazardWarningManager는 낮은 톤 상태에서 StartBlinking을 매 프레임, 정지 상태에서
+/// StopBlinking을 매 프레임 호출하는데, 예전처럼 호출될 때마다 원래 색을 다시 읽으면
+/// 깜빡임 도중의 경고색(주황/빨강)을 원래 색으로 착각해서 그 색으로 굳어버리는 버그가 있었다.
 /// </summary>
 public class BlinkWarning : MonoBehaviour
 {
@@ -20,8 +25,9 @@ public class BlinkWarning : MonoBehaviour
 
     void Awake()
     {
-        targetRenderer = GetComponent<Renderer>();
-        if (targetRenderer != null) originalColor = targetRenderer.material.color;
+        // ObstaclePlacer는 AddComponent 직후에 라벨 색을 칠하므로, 여기서는 색을 읽지 않는다
+        // (여기서 읽으면 라벨 색이 아니라 프리팹 기본색이 원래 색으로 저장됨)
+        targetRenderer = GetComponentInChildren<Renderer>();
     }
 
     void Update()
@@ -34,9 +40,10 @@ public class BlinkWarning : MonoBehaviour
     }
 
     // 깜빡일 색을 직접 지정 (예: 낮은 톤 상태의 주황색)
+    // 이미 깜빡이는 중이면 색만 바꾼다 (원래 색을 다시 읽지 않음 - 경고색으로 굳는 버그 방지)
     public void StartBlinking(Color color)
     {
-        if (targetRenderer != null) originalColor = targetRenderer.material.color; // 시작 시점 원래 색 다시 기억
+        if (!isBlinking && targetRenderer != null) originalColor = targetRenderer.material.color;
         blinkColor = color;
         isBlinking = true;
     }
@@ -47,8 +54,11 @@ public class BlinkWarning : MonoBehaviour
         StartBlinking(Color.red);
     }
 
+    // 깜빡이는 중이 아니면 아무것도 안 한다 - StopAll이 매 프레임 호출하므로,
+    // 한 번도 깜빡인 적 없는 물체의 색을 덮어쓰지 않게 하기 위함
     public void StopBlinking()
     {
+        if (!isBlinking) return;
         isBlinking = false;
         if (targetRenderer != null) targetRenderer.material.color = originalColor;
     }
