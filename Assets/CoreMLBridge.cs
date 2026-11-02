@@ -15,11 +15,20 @@ using UnityEngine;
 /// </summary>
 public static class CoreMLBridge
 {
+#if UNITY_IOS && !UNITY_EDITOR
     [DllImport("__Internal")]
     private static extern bool _YoloCoreML_LoadModels(string stockPath, string customPath);
 
     [DllImport("__Internal")]
     private static extern int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity);
+#else
+    // CoreML 네이티브 코드는 iOS에만 있다. 다른 플랫폼에서 __Internal을 그대로 두면
+    // 안드로이드 빌드가 링크 단계에서 실패하므로, 항상 "로드 실패"로 응답하는 대체 구현을 둔다.
+    // (안드로이드 추론은 A-3의 Sentis 구현체가 담당)
+    private static bool _YoloCoreML_LoadModels(string stockPath, string customPath) => false;
+
+    private static int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity) => 0;
+#endif
 
     private static bool modelsLoaded = false;
 
