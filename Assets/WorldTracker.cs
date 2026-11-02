@@ -56,6 +56,9 @@ public class WorldTrack
     // 최근 관측 기반으로 추정한 속도(m/s). 탐지가 끊겼을 때(Lost), 이 속도로
     // 계속 이동한다고 가정하고 위치를 예측하는 데 쓰인다.
     public Vector3 velocity = Vector3.zero;
+
+    // 스무딩이나 예측이 섞이지 않은 직전 관측 위치. 차량의 속도 추정과 다음 위치 예측에 쓴다.
+    public Vector3 lastMeasuredPosition;
 }
 
 /// <summary>
@@ -70,6 +73,12 @@ public class WorldTracker
 {
     private readonly List<WorldTrack> tracks = new List<WorldTrack>();
     private int nextId = 1;
+    private readonly System.Func<float> clock; // 테스트에서 시간을 직접 넣을 수 있게 분리. 기본값은 Time.time
+
+    public WorldTracker(System.Func<float> clock = null)
+    {
+        this.clock = clock ?? (() => Time.time);
+    }
 
     // 같은 라벨의 새 관측이 기존 트랙과 이 거리 이내면 "같은 물체"로 병합한다.
     // 동적 물체는 조금 더 좁게 잡아도 되는데(빠르게 갱신되니까), 정적 물체는
@@ -80,14 +89,21 @@ public class WorldTracker
     private const int confirmHitCount = 2; // 몇 번 연속 관측돼야 Confirmed로 승격할지 (탈것류는 예외, 아래 참고)
     private const float stillThreshold = 0.3f; // 이 거리 이하로 움직이면 "가만히 있었다"로 판정
 
+    // 차량은 추론 한 주기에도 고정 게이팅(1.2m)보다 멀리 움직이므로 속도를 반영해 판단한다.
+    private const float maxVehicleSpeed = 17f; // 물리적으로 같은 차로 볼 수 있는 최고 속도(m/s, 약 60km/h)
+    private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
+    private const float vehicleGateMaxElapsed = 0.6f; // 오래 놓친 트랙의 게이트가 끝없이 넓어지지 않게 하는 상한(초)
+    private const float vehicleSingleSightingMaxAge = 1f; // 한 번만 본 차량을 같은 차 후보로 넓게 보는 시간(초). 한두 주기를 놓쳐도 이어지게 한다
+
     /// <summary>
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
     /// 매칭 안 되면 새 트랙을 만든다.
     /// </summary>
     public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos)
     {
-        float now = Time.time;
+        float now = clock();
         float gate = isStatic ? staticGating : dynamicGating;
+        bool isFastVehicle = IsFastVehicle(label);
 
         // 같은 라벨의 트랙들 중, 게이팅 거리 안에서 가장 가까운 걸 찾는다
         WorldTrack best = null;
@@ -95,19 +111,24 @@ public class WorldTracker
         foreach (var t in tracks)
         {
             if (t.label != label) continue;
-            float dist = Vector3.Distance(t.position, measuredPos);
-            if (dist < gate && dist < bestDist) { bestDist = dist; best = t; }
+            Vector3 expected = t.position;
+            float trackGate = gate;
+            if (isFastVehicle) GetVehicleGate(t, now, out expected, out trackGate);
+            float dist = Vector3.Distance(expected, measuredPos);
+            if (dist < trackGate && dist < bestDist) { bestDist = dist; best = t; }
         }
 
         // 차/오토바이 등은 관측 빈도 자체가 낮을 수 있어서(빠르게 지나가니까),
         // 여러 번 확인할 여유 없이 1번만 봐도 바로 확정시킨다.
-        bool isFastVehicle = IsFastVehicle(label);
         int requiredHits = isFastVehicle ? 1 : confirmHitCount;
 
         if (best != null)
         {
-            // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀
-            float movedSinceLastUpdate = Vector3.Distance(best.position, measuredPos);
+            // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
+            // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
+            // 예측이 정확할수록 "가만히 있었다"로 잘못 판정된다.
+            Vector3 stillReference = isFastVehicle && !best.BehavesStatic ? best.lastMeasuredPosition : best.position;
+            float movedSinceLastUpdate = Vector3.Distance(stillReference, measuredPos);
             if (movedSinceLastUpdate < stillThreshold)
                 best.stillFrameCount++;
             else
@@ -131,7 +152,14 @@ public class WorldTracker
                 else
                 {
                     float dt = now - best.lastUpdateTime;
-                    if (dt > 0.001f)
+                    if (dt > 0.001f && isFastVehicle)
+                    {
+                        // 차량은 관측끼리 비교한다. 스무딩이나 Lost 예측으로 옮겨진 position과 비교하면 속도가 틀어진다.
+                        Vector3 rawVelocity = Vector3.ClampMagnitude((measuredPos - best.lastMeasuredPosition) / dt, maxVehicleSpeed);
+                        // 첫 매칭에는 이전 속도가 없으므로 측정값을 그대로 쓴다.
+                        best.velocity = best.hitCount == 1 ? rawVelocity : Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
+                    }
+                    else if (dt > 0.001f)
                     {
                         Vector3 rawVelocity = (measuredPos - best.position) / dt;
                         // 순간 노이즈로 속도가 크게 튀는 걸 막기 위해 부드럽게 갱신
@@ -152,6 +180,7 @@ public class WorldTracker
             }
 
             best.lastUpdateTime = now;
+            best.lastMeasuredPosition = measuredPos;
             best.hitCount++;
 
             if (best.state == WorldTrackState.Tentative && best.hitCount >= requiredHits)
@@ -173,13 +202,43 @@ public class WorldTracker
             id = nextId++,
             label = label,
             position = measuredPos,
+            lastMeasuredPosition = measuredPos,
             lastUpdateTime = now,
             isStatic = isStatic,
             hitCount = 1,
-            state = WorldTrackState.Tentative
+            state = requiredHits <= 1 ? WorldTrackState.Confirmed : WorldTrackState.Tentative
         };
+        // 차량은 두 번째 관측부터 "다가오는지" 판단할 수 있게 첫 위치도 이력에 남긴다.
+        if (isFastVehicle) newTrack.positionHistory.Add(measuredPos);
         tracks.Add(newTrack);
         return (newTrack, true);
+    }
+
+    // 차량 트랙 하나가 이번 관측 시점에 있을 법한 위치와, 같은 차로 인정할 거리를 계산한다.
+    // 같은 프레임에 이미 갱신된 트랙은 경과 시간이 0이라 게이트가 기본값으로 좁아지므로,
+    // 나란히 있는 다른 차의 관측이 같은 트랙으로 합쳐지지 않는다.
+    private void GetVehicleGate(WorldTrack t, float now, out Vector3 expected, out float trackGate)
+    {
+        // 정차 중인 차는 위치가 고정돼 있으니 근처 관측만 같은 차로 본다.
+        if (t.BehavesStatic)
+        {
+            expected = t.position;
+            trackGate = dynamicGating;
+            return;
+        }
+
+        float elapsed = now - t.lastUpdateTime;
+        float cappedElapsed = Mathf.Min(elapsed, vehicleGateMaxElapsed);
+        expected = t.lastMeasuredPosition + t.velocity * elapsed;
+
+        if (t.hitCount < 2)
+        {
+            // 한 번만 본 트랙은 속도를 모르니 최고 속도 기준으로 넓게 보되, 오래된 관측은 같은 차로 보지 않는다.
+            trackGate = elapsed > vehicleSingleSightingMaxAge ? dynamicGating : dynamicGating + maxVehicleSpeed * cappedElapsed;
+            return;
+        }
+
+        trackGate = dynamicGating + t.velocity.magnitude * vehicleGateSpeedMargin * cappedElapsed;
     }
 
     // 위험도가 높아 짧은 관측만으로도 신뢰하고, 위치도 빠르게 따라가야 하는 라벨들.
@@ -209,6 +268,8 @@ public class WorldTracker
     /// </summary>
     public void UpdateStatesAndRemove(float removalDistance, Vector3 playerPos, System.Action<WorldTrack> onRemove)
     {
+        float now = clock();
+
         foreach (var t in tracks)
         {
             if (t.isStatic) continue;
@@ -218,11 +279,11 @@ public class WorldTracker
             // 화면에 오래 남겨두는 게 아니기 때문.
             float lostTimeout = t.BehavesStatic ? 3.0f : 0.3f;
 
-            float sinceLastSeen = Time.time - t.lastUpdateTime;
+            float sinceLastSeen = now - t.lastUpdateTime;
             if (t.state == WorldTrackState.Confirmed && sinceLastSeen > lostTimeout)
             {
                 t.state = WorldTrackState.Lost;
-                t.lostSince = Time.time;
+                t.lostSince = now;
             }
         }
 
@@ -232,7 +293,7 @@ public class WorldTracker
             bool tooFar = Vector3.Distance(t.position, playerPos) > removalDistance;
             
             float deleteTimeout = t.BehavesStatic ? 5.0f : 1.5f; // 기존 0.6f → 1.5f, 예측하며 버틸 시간 확보
-            bool timedOut = !t.isStatic && t.state == WorldTrackState.Lost && Time.time - t.lostSince > deleteTimeout;
+            bool timedOut = !t.isStatic && t.state == WorldTrackState.Lost && now - t.lostSince > deleteTimeout;
 
             if (timedOut || tooFar)
             {
