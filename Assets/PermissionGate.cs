@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 #if UNITY_ANDROID
 using UnityEngine.Android;
@@ -43,10 +44,20 @@ public static class PermissionGate
 
         TTSBridge.Speak(AskText, TTSBridge.Priority.Info);
 
+        var permissions = new[] { Permission.Camera, Permission.FineLocation };
+        var waiting = new AnswerTracker(permissions);
         var callbacks = new PermissionCallbacks();
-        callbacks.PermissionGranted += _ => CheckAfterAnswer();
-        callbacks.PermissionDenied += _ => CheckAfterAnswer();
-        Permission.RequestUserPermissions(new[] { Permission.Camera, Permission.FineLocation }, callbacks);
+        // 허용·거부 말고도 답이 오는 길이 두 개 더 있다. 이걸 안 받으면 State가 Pending에 머물러 로딩에서 멈춘다 (#24).
+        //  - PermissionRequestDismissed: 권한 창이 바깥 터치 등으로 그냥 닫힘
+        //  - PermissionDeniedAndDontAskAgain: "다시 묻지 않음". Unity 6에서는 obsolete이고 PermissionDenied로 오지만,
+        //    구독자가 있으면 이쪽으로만 오는 버전도 있어서 같이 받는다. 같은 권한이 두 번 와도 한 번으로 센다.
+        callbacks.PermissionGranted += name => CheckAfterAnswer(waiting, name);
+        callbacks.PermissionDenied += name => CheckAfterAnswer(waiting, name);
+        callbacks.PermissionRequestDismissed += name => CheckAfterAnswer(waiting, name);
+#pragma warning disable CS0618
+        callbacks.PermissionDeniedAndDontAskAgain += name => CheckAfterAnswer(waiting, name);
+#pragma warning restore CS0618
+        Permission.RequestUserPermissions(permissions, callbacks);
 #else
         Resolve(Result.Granted);
 #endif
@@ -54,31 +65,46 @@ public static class PermissionGate
 
 #if UNITY_ANDROID && !UNITY_EDITOR
     // 두 권한을 한 번에 요청하면 콜백이 권한마다 따로 온다.
-    // 둘 다 답이 나온 뒤(허용이든 거부든) 최종 결과를 한 번만 정한다.
-    static int answered;
-
-    static void CheckAfterAnswer()
+    // 둘 다 답이 나온 뒤(허용이든 거부든 창 닫힘이든) 실제 권한 상태로 최종 결과를 한 번만 정한다.
+    static void CheckAfterAnswer(AnswerTracker waiting, string permission)
     {
-        if (++answered < 2) return;
+        if (IsResolved || !waiting.Answer(permission)) return;
 
-        if (!Permission.HasUserAuthorizedPermission(Permission.Camera))
+        Result result = Decide(Permission.HasUserAuthorizedPermission(Permission.Camera),
+                               Permission.HasUserAuthorizedPermission(Permission.FineLocation));
+        if (result == Result.CameraDenied || result == Result.LocationDenied)
         {
-            TTSBridge.Speak(CameraDeniedText, TTSBridge.Priority.Warning);
+            TTSBridge.Speak(result == Result.CameraDenied ? CameraDeniedText : LocationDeniedText, TTSBridge.Priority.Warning);
             HapticsBridge.Vibrate(HapticsBridge.Error);
-            Resolve(Result.CameraDenied);
         }
-        else if (!Permission.HasUserAuthorizedPermission(Permission.FineLocation))
-        {
-            TTSBridge.Speak(LocationDeniedText, TTSBridge.Priority.Warning);
-            HapticsBridge.Vibrate(HapticsBridge.Error);
-            Resolve(Result.LocationDenied);
-        }
-        else
-        {
-            Resolve(Result.Granted);
-        }
+        Resolve(result);
     }
 #endif
+
+    /// <summary>실제 권한 상태로 결과를 정한다. 카메라가 없으면 위치보다 먼저 알린다.</summary>
+    public static Result Decide(bool hasCamera, bool hasLocation)
+    {
+        if (!hasCamera) return Result.CameraDenied;
+        if (!hasLocation) return Result.LocationDenied;
+        return Result.Granted;
+    }
+
+    /// <summary>요청한 권한마다 답이 왔는지 센다. 모든 권한에 답이 오면 Answer가 true를 돌려준다.</summary>
+    public sealed class AnswerTracker
+    {
+        readonly HashSet<string> pending;
+
+        public AnswerTracker(IEnumerable<string> permissions) { pending = new HashSet<string>(permissions); }
+
+        public bool IsDone => pending.Count == 0;
+
+        /// <summary>요청하지 않은 권한이나 이미 답한 권한은 무시한다.</summary>
+        public bool Answer(string permission)
+        {
+            pending.Remove(permission);
+            return IsDone;
+        }
+    }
 
     static void Resolve(Result result)
     {
