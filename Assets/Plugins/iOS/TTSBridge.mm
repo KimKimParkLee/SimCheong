@@ -1,10 +1,37 @@
 #import <AVFoundation/AVFoundation.h>
 
+typedef void (*TTSFinishedCallback)(const char* text);
+
 static AVSpeechSynthesizer *synthesizer = nil;
+static TTSFinishedCallback finishedCallback = NULL;
+
+static void NotifyFinished(AVSpeechUtterance *utterance) {
+    if (finishedCallback != NULL) {
+        finishedCallback([utterance.speechString UTF8String]);
+    }
+}
+
+// 안내 한 건이 끝나거나 끊기면 C# 쪽(TTSBridge.OnSpeechFinished)에 알린다
+@interface TTSBridgeDelegate : NSObject <AVSpeechSynthesizerDelegate>
+@end
+
+@implementation TTSBridgeDelegate
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
+    NotifyFinished(utterance);
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didCancelSpeechUtterance:(AVSpeechUtterance *)utterance {
+    NotifyFinished(utterance);
+}
+@end
+
+// synthesizer.delegate는 약한 참조라서 따로 붙잡아둔다
+static TTSBridgeDelegate *synthesizerDelegate = nil;
 
 static AVSpeechSynthesizer *GetSynthesizer() {
     if (synthesizer == nil) {
         synthesizer = [[AVSpeechSynthesizer alloc] init];
+        synthesizerDelegate = [[TTSBridgeDelegate alloc] init];
+        synthesizer.delegate = synthesizerDelegate;
     }
     return synthesizer;
 }
@@ -40,5 +67,9 @@ extern "C" {
 
     bool _TTS_IsSpeaking() {
         return GetSynthesizer().isSpeaking;
+    }
+
+    void _TTS_SetFinishedCallback(TTSFinishedCallback callback) {
+        finishedCallback = callback;
     }
 }
