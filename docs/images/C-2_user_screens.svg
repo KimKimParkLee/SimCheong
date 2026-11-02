@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 530" width="1000" height="530" font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif">
+  <rect width="1000" height="530" fill="#ffffff"/>
+
+  <!-- ① 로딩 -->
+  <g transform="translate(40,50)">
+    <text x="100" y="-15" text-anchor="middle" font-size="14" font-weight="700" fill="#212121">① 로딩 (S2~S4)</text>
+    <rect width="200" height="420" rx="24" fill="#212121"/>
+    <rect x="10" y="30" width="180" height="370" rx="6" fill="#111111"/>
+    <text x="100" y="62" text-anchor="middle" font-size="12" fill="#9E9E9E">심청</text>
+    <text x="100" y="190" text-anchor="middle" font-size="20" font-weight="700" fill="#ffffff">앞으로 네 걸음</text>
+    <text x="100" y="218" text-anchor="middle" font-size="20" font-weight="700" fill="#ffffff">걸어 주세요</text>
+    <circle cx="70" cy="260" r="5" fill="#FFD54F"/>
+    <circle cx="90" cy="260" r="5" fill="#FFD54F"/>
+    <circle cx="110" cy="260" r="5" fill="#FFD54F"/>
+    <circle cx="130" cy="260" r="5" fill="none" stroke="#FFD54F" stroke-width="1.5"/>
+    <text x="100" y="285" text-anchor="middle" font-size="12" fill="#BDBDBD">3 / 4 단계</text>
+    <text x="100" y="375" text-anchor="middle" font-size="11" fill="#9E9E9E">♪ 음성으로도 안내 중</text>
+    <text x="100" y="445" text-anchor="middle" font-size="11" fill="#424242">큰 글씨 + 단계 표시</text>
+    <text x="100" y="462" text-anchor="middle" font-size="11" fill="#424242">음성(C-1)과 같은 문구</text>
+  </g>
+
+  <!-- ② 안내 중 · 위험 없음 -->
+  <g transform="translate(280,50)">
+    <text x="100" y="-15" text-anchor="middle" font-size="14" font-weight="700" fill="#212121">② 안내 중 · 위험 없음</text>
+    <rect width="200" height="420" rx="24" fill="#212121"/>
+    <rect x="10" y="30" width="180" height="370" rx="6" fill="#78909C"/>
+    <polygon points="60,400 140,400 115,250 85,250" fill="#FFEB3B" fill-opacity="0.35"/>
+    <text x="100" y="230" text-anchor="middle" font-size="11" fill="#ECEFF1">카메라 / 3인칭 화면</text>
+    <rect x="10" y="30" width="180" height="56" fill="#1B5E20"/>
+    <text x="100" y="56" text-anchor="middle" font-size="16" font-weight="700" fill="#ffffff">✓ 안내 중</text>
+    <text x="100" y="76" text-anchor="middle" font-size="13" fill="#C8E6C9">위험 없음</text>
+    <rect x="120" y="320" width="60" height="60" rx="4" fill="#37474F" stroke="#ffffff" stroke-dasharray="4 3"/>
+    <text x="150" y="354" text-anchor="middle" font-size="10" fill="#ffffff">미니맵</text>
+    <text x="100" y="445" text-anchor="middle" font-size="11" fill="#424242">상태 배너만 표시 (C-8)</text>
+    <text x="100" y="462" text-anchor="middle" font-size="11" fill="#424242">버튼 없음 · 미니맵은 선택 (C-11)</text>
+  </g>
+
+  <!-- ③ 안내 중 · 위험 -->
+  <g transform="translate(520,50)">
+    <text x="100" y="-15" text-anchor="middle" font-size="14" font-weight="700" fill="#212121">③ 안내 중 · 위험</text>
+    <rect width="200" height="420" rx="24" fill="#212121"/>
+    <rect x="10" y="30" width="180" height="370" rx="6" fill="#78909C"/>
+    <polygon points="60,400 140,400 115,250 85,250" fill="#FF9800" fill-opacity="0.4"/>
+    <rect x="10" y="30" width="180" height="72" fill="#B71C1C"/>
+    <text x="100" y="52" text-anchor="middle" font-size="13" fill="#FFCDD2">⚠ 위험</text>
+    <text x="100" y="82" text-anchor="middle" font-size="19" font-weight="700" fill="#ffffff">정면 5m 자동차</text>
+    <ellipse cx="100" cy="300" rx="34" ry="12" fill="#E53935" fill-opacity="0.75" stroke="#ffffff" stroke-width="1.5"/>
+    <circle cx="100" cy="262" r="14" fill="#ffffff" stroke="#B71C1C" stroke-width="2"/>
+    <text x="100" y="267" text-anchor="middle" font-size="13" font-weight="700" fill="#B71C1C">차</text>
+    <rect x="66" y="318" width="68" height="18" rx="3" fill="#000000" fill-opacity="0.6"/>
+    <text x="100" y="331" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">자동차 5m</text>
+    <text x="100" y="445" text-anchor="middle" font-size="11" fill="#424242">배너 = 음성 문구 그대로</text>
+    <text x="100" y="462" text-anchor="middle" font-size="11" fill="#424242">바닥 위험 원 + 아이콘 (C-9)</text>
+  </g>
+
+  <!-- ④ 오류 -->
+  <g transform="translate(760,50)">
+    <text x="100" y="-15" text-anchor="middle" font-size="14" font-weight="700" fill="#212121">④ 오류 (추적 끊김)</text>
+    <rect width="200" height="420" rx="24" fill="#212121"/>
+    <rect x="10" y="30" width="180" height="370" rx="6" fill="#455A64"/>
+    <rect x="10" y="30" width="180" height="56" fill="#FFB300"/>
+    <text x="100" y="64" text-anchor="middle" font-size="14" font-weight="700" fill="#000000">주변 인식이 끊겼어요</text>
+    <text x="100" y="200" text-anchor="middle" font-size="18" font-weight="700" fill="#ffffff">휴대폰을 앞으로</text>
+    <text x="100" y="226" text-anchor="middle" font-size="18" font-weight="700" fill="#ffffff">들어 주세요</text>
+    <rect x="88" y="250" width="24" height="40" rx="4" fill="none" stroke="#ffffff" stroke-width="2"/>
+    <text x="100" y="445" text-anchor="middle" font-size="11" fill="#424242">오류 배너 (C-1 E1~E3)</text>
+    <text x="100" y="462" text-anchor="middle" font-size="11" fill="#424242">해야 할 행동을 크게</text>
+  </g>
+</svg>

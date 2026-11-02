@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" width="1000" height="560" font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif">
+  <rect width="1000" height="560" fill="#ffffff"/>
+
+  <!-- 휴대폰 -->
+  <g transform="translate(60,40)">
+    <rect width="240" height="480" rx="26" fill="#212121"/>
+    <rect x="10" y="30" width="220" height="430" rx="6" fill="#78909C"/>
+    <polygon points="70,460 170,460 140,280 100,280" fill="#FFEB3B" fill-opacity="0.35"/>
+
+    <!-- 상태 배너 (사용자 모드와 같음) -->
+    <rect x="10" y="30" width="220" height="48" fill="#1B5E20"/>
+    <text x="120" y="60" text-anchor="middle" font-size="14" font-weight="700" fill="#ffffff">✓ 안내 중 · 위험 없음</text>
+
+    <!-- ① 숨은 전환 영역 -->
+    <rect x="12" y="32" width="40" height="40" fill="none" stroke="#FFEB3B" stroke-width="2" stroke-dasharray="4 3"/>
+
+    <!-- ② Record, ③ Gps -->
+    <rect x="96" y="88" width="62" height="26" rx="3" fill="#ffffff"/>
+    <text x="127" y="105" text-anchor="middle" font-size="11" fill="#212121">Record</text>
+    <rect x="164" y="88" width="62" height="26" rx="3" fill="#ffffff"/>
+    <text x="195" y="105" text-anchor="middle" font-size="11" fill="#212121">Gps</text>
+
+    <!-- ④ YOLO 미리보기 -->
+    <rect x="150" y="124" width="76" height="76" fill="#ffffff" stroke="#000000" stroke-width="2"/>
+    <text x="188" y="158" text-anchor="middle" font-size="10" fill="#212121">YOLO</text>
+    <text x="188" y="172" text-anchor="middle" font-size="9" fill="#616161">640×640</text>
+
+    <!-- ⑤ 작은 화면 -->
+    <rect x="150" y="208" width="76" height="76" fill="#37474F" stroke="#000000" stroke-width="2"/>
+    <text x="188" y="242" text-anchor="middle" font-size="10" fill="#ffffff">작은 화면</text>
+    <text x="188" y="256" text-anchor="middle" font-size="9" fill="#CFD8DC">탭: 전환</text>
+
+    <!-- ⑥ 성능 HUD -->
+    <rect x="150" y="292" width="76" height="84" fill="#000000" fill-opacity="0.65"/>
+    <g font-family="'Courier New',monospace" font-size="9" fill="#00E676">
+      <text x="155" y="306">FPS:30</text>
+      <text x="155" y="320">전처리:012ms</text>
+      <text x="155" y="334">추론:090ms</text>
+      <text x="155" y="348">합계:140ms</text>
+      <text x="155" y="362">GPS:ON</text>
+    </g>
+
+    <!-- ⑦ 3D 원기둥 + 라벨 -->
+    <rect x="58" y="230" width="52" height="28" rx="3" fill="#000000" fill-opacity="0.6"/>
+    <text x="84" y="242" text-anchor="middle" font-size="9" fill="#ffffff">car</text>
+    <text x="84" y="254" text-anchor="middle" font-size="9" fill="#ffffff">id: 3, 4.2m</text>
+    <rect x="72" y="264" width="24" height="52" fill="#E53935"/>
+
+    <!-- 플레이어 마커 -->
+    <ellipse cx="120" cy="440" rx="14" ry="6" fill="#E53935"/>
+    <polygon points="120,428 113,444 127,444" fill="#ffffff"/>
+
+    <!-- 번호 -->
+    <g font-size="10" font-weight="700" fill="#ffffff" text-anchor="middle">
+      <circle cx="58" cy="44" r="9" fill="#1565C0"/><text x="58" y="48">1</text>
+      <circle cx="96" cy="88" r="9" fill="#1565C0"/><text x="96" y="92">2</text>
+      <circle cx="226" cy="88" r="9" fill="#1565C0"/><text x="226" y="92">3</text>
+      <circle cx="150" cy="124" r="9" fill="#1565C0"/><text x="150" y="128">4</text>
+      <circle cx="150" cy="208" r="9" fill="#1565C0"/><text x="150" y="212">5</text>
+      <circle cx="150" cy="292" r="9" fill="#1565C0"/><text x="150" y="296">6</text>
+      <circle cx="58" cy="230" r="9" fill="#1565C0"/><text x="58" y="234">7</text>
+    </g>
+  </g>
+
+  <!-- 설명 -->
+  <g transform="translate(360,60)" fill="#212121">
+    <text x="0" y="0" font-size="16" font-weight="700">개발자 모드 = 사용자 화면 + ①~⑦</text>
+
+    <g transform="translate(0,40)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">1</text>
+      <text x="28" y="0" font-size="13" font-weight="700">숨은 전환 영역</text>
+      <text x="28" y="18" font-size="12" fill="#616161">왼쪽 위를 2초 안에 5번 탭 → 개발자 모드 켜기/끄기 (C-5, 화면에는 안 보임)</text>
+    </g>
+    <g transform="translate(0,95)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">2</text>
+      <text x="28" y="0" font-size="13" font-weight="700">Record 버튼</text>
+      <text x="28" y="18" font-size="12" fill="#616161">녹화 (RecordingManager, B) · C-5에서 숨김</text>
+    </g>
+    <g transform="translate(0,150)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">3</text>
+      <text x="28" y="0" font-size="13" font-weight="700">Gps 버튼</text>
+      <text x="28" y="18" font-size="12" fill="#616161">지금 보는 방향을 기준으로 확정, 시연용 (ManualHeadingButton) · C-5에서 숨김</text>
+    </g>
+    <g transform="translate(0,205)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">4</text>
+      <text x="28" y="0" font-size="13" font-weight="700">YOLO 미리보기</text>
+      <text x="28" y="18" font-size="12" fill="#616161">모델이 실제로 보는 640×640 화면 (OnDeviceDetector) · C-5에서 숨김</text>
+    </g>
+    <g transform="translate(0,260)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">5</text>
+      <text x="28" y="0" font-size="13" font-weight="700">작은 화면 (1인칭 ↔ 3인칭 전환)</text>
+      <text x="28" y="18" font-size="12" fill="#616161">TopDownView · 사용자 모드에 남길지는 C-11에서 결정 (지금은 항상 보임)</text>
+    </g>
+    <g transform="translate(0,315)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">6</text>
+      <text x="28" y="0" font-size="13" font-weight="700">성능 HUD</text>
+      <text x="28" y="18" font-size="12" fill="#616161">FPS · 단계별 처리 시간 · GPS (PerformanceHUD, B) · C-5에서 숨김</text>
+    </g>
+    <g transform="translate(0,370)">
+      <circle cx="9" cy="-5" r="9" fill="#1565C0"/><text x="9" y="-1" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">7</text>
+      <text x="28" y="0" font-size="13" font-weight="700">3D 라벨 (영어 라벨 · 트랙 id · 거리)</text>
+      <text x="28" y="18" font-size="12" fill="#616161">ObstaclePlacer · 사용자 모드는 한글 이름 + 거리만 (C-9) (지금은 항상 보임)</text>
+    </g>
+
+    <text x="0" y="440" font-size="12" fill="#424242">②③④⑥은 C-5(PR #16)에서 개발자 모드일 때만 보이게 처리됨.</text>
+    <text x="0" y="460" font-size="12" fill="#424242">⑤⑦은 아직 항상 보임 → C-9, C-11에서 처리.</text>
+  </g>
+</svg>
