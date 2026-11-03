@@ -73,7 +73,9 @@ public class OnDeviceDetector : MonoBehaviour
     // 영상 위아래 방향을 폰으로 확인하기 전에는 켜지 않는다 - 틀리면 거리·방향 경고가 전부 틀어진다.
     [SerializeField] private bool useCapturedProjection = false;
     [SerializeField] private CameraProjectionTracker projectionTracker;
-    [SerializeField] private bool flipProjectionV = false; // 폰에서 위아래가 반대로 나오면 켠다
+    [SerializeField] private bool flipProjectionV = false; // 세로 화면에서는 좌우 방향. 폰에서 물체가 좌우 반대로 잡히면 켠다
+
+    private const float maxRaycastDistance = 17f; // 두 경로 공통 - 광선이 지형을 찾는 최대 거리
 
     // 물리적으로 위치가 절대 안 바뀌는 라벨 목록. ObstaclePlacer.IsStaticClass와 내용은 같지만,
     // 이 클래스에서는 SpawnAtRaycastHit의 게이팅/거리 판단에 쓰인다.
@@ -92,7 +94,9 @@ public class OnDeviceDetector : MonoBehaviour
     private Texture2D rotatedTex;   // 90도 회전 완료된, 실제로 CoreML에 들어가는 텍스처
     private NativeArray<byte> convertBuffer;   // XRCpuImage -> RGBA32 변환용 임시 버퍼 (재사용으로 GC 부담 줄임)
     private NativeArray<Color32> rotateDstBuffer; // RotateInto 픽셀 재배치용 임시 버퍼
-    private CameraProjection? captureProjection; // 이번 프레임을 캡처할 때의 카메라 (새 경로가 꺼져 있으면 null)
+    private CameraProjection? captureProjection; // 이번 프레임을 캡처할 때의 카메라 (새 경로를 못 쓰면 null)
+    private bool warnedProjectionFallback;
+    private bool loggedCpuImageSize;
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
     public Texture2D GetLatestRotatedTex() => rotatedTex;   // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
@@ -103,8 +107,6 @@ public class OnDeviceDetector : MonoBehaviour
         captureTex = new Texture2D(640, 640, TextureFormat.RGBA32, false);
         rotatedTex = new Texture2D(640, 640, TextureFormat.RGBA32, false);
         if (previewImage != null) previewImage.texture = rotatedTex;
-        if (useCapturedProjection && projectionTracker == null)
-            Debug.LogWarning("[OnDeviceDetector] A-8 새 경로가 켜졌지만 CameraProjectionTracker가 없어서 예전 방식으로 계산한다.");
     }
 
     void Update()
@@ -213,11 +215,18 @@ public class OnDeviceDetector : MonoBehaviour
     /// </summary>
     private (byte[] bytes, int origWidth, int origHeight, bool success) CaptureAndPreprocess()
     {
+        // 영상을 받기 바로 전의 카메라를 저장해 둔다. 추론이 끝난 뒤 폰이 돌아가도 광선은 이 기준으로 쏜다.
+        // 이미지를 잡은 뒤에 하면, 여기서 예외가 났을 때 image가 해제되지 않는다.
+        captureProjection = TryCaptureProjection();
+
         if (!cameraManager.TryAcquireLatestCpuImage(out XRCpuImage image))
             return (null, 0, 0, false);
 
-        // 영상을 받은 바로 이 순간의 카메라를 저장해 둔다. 추론이 끝난 뒤 폰이 돌아가도 광선은 이 기준으로 쏜다.
-        captureProjection = useCapturedProjection && projectionTracker != null ? projectionTracker.Capture() : (CameraProjection?)null;
+        if (captureProjection.HasValue && !loggedCpuImageSize)
+        {
+            loggedCpuImageSize = true; // 폰 확인용: GPU 텍스처 크기(CameraProjectionTracker 로그)와 비율 비교
+            Debug.Log($"[OnDeviceDetector] CPU 이미지 {image.width}x{image.height}");
+        }
 
         int origWidth = image.width;
         int origHeight = image.height;
@@ -343,27 +352,46 @@ public class OnDeviceDetector : MonoBehaviour
         Debug.Log($"[{source}] 프레임 최고conf: {maxLabel}={maxConf:F3} (threshold={threshold})");
     }
 
-    // 회전된 텍스처 좌표 하나를, 화면(Screen) 좌표로 변환한 뒤 TouchPlacer(Unity 엔진의
-    // 검증된 카메라 투영 + Physics.Raycast)로 지형에 실제로 광선을 쏜다.
-    // "직접 방향을 계산"하지 않고 "이미 검증된 Touch 배치 경로를 그대로 재사용"하는 게
-    // 이 함수의 핵심 설계 원칙이다 (회전 버그 이후 확립됨).
+    // A-8 새 경로를 쓸 수 있으면 캡처 시점 카메라를 돌려준다. 꺼져 있거나 못 쓰면 null (예전 경로).
+    private CameraProjection? TryCaptureProjection()
+    {
+        if (!useCapturedProjection) return null;
+        if (projectionTracker != null && projectionTracker.TryCapture(out CameraProjection projection)) return projection;
+
+        if (!warnedProjectionFallback)
+        {
+            warnedProjectionFallback = true;
+            Debug.LogWarning("[OnDeviceDetector] A-8 새 경로를 못 써서(tracker·카메라·displayMatrix 없음 또는 iOS) 예전 방식으로 계산한다.");
+        }
+        return null;
+    }
+
+    // 회전 전 점 하나((rawX, H - rawY), CameraProjection.DetectorPointToTextureUv 참고)에서 광선을 만들어
+    // TouchPlacer(Physics.Raycast + 바닥 판정)로 지형에 쏜다. 광선을 만드는 방법은 두 가지다.
+    //  - 예전 경로 (기본): 영상 좌표를 화면 전체에 늘려 화면 좌표로 바꾸고 Camera.ScreenPointToRay.
+    //    "직접 방향을 계산하지 않고 검증된 Touch 배치 경로를 재사용"하는 원칙으로 만든 것이고, 기기에서 검증됐다.
+    //    대신 화면 비율과 영상 비율이 다르면 가장자리 쪽이 틀어지고, 추론이 끝난 시점의 카메라를 쓴다.
+    //  - A-8 새 경로 (useCapturedProjection): displayMatrix로 잘림을 되돌리고 캡처 시점 카메라로 광선을 만든다.
+    //    에디터 테스트만 통과한 상태 - 폰으로 방향을 확인하기 전까지 꺼 둔다.
     private bool TryRaycastAtPoint(Vector2 unrotatedImagePoint, int origWidth, int origHeight, out Vector3 hitPosition, out float distance)
     {
         hitPosition = Vector3.zero;
         distance = 0f;
 
-        // A-8 새 경로: 영상 잘림과 캡처 시점 포즈를 반영한 광선
+        Ray ray;
         if (captureProjection.HasValue)
         {
-            Vector2 uv = CameraProjection.ImagePixelToTextureUv(unrotatedImagePoint, origWidth, origHeight, flipProjectionV);
-            if (!captureProjection.Value.TryTextureToWorldRay(uv, out Ray ray)) return false;
-            return TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, 17f, out hitPosition, out distance);
+            Vector2 uv = CameraProjection.DetectorPointToTextureUv(unrotatedImagePoint, origWidth, origHeight, flipProjectionV);
+            if (!captureProjection.Value.TryTextureToWorldRay(uv, out ray)) return false;
+        }
+        else
+        {
+            float screenX = (unrotatedImagePoint.y / origHeight) * Screen.width;
+            float screenY = Screen.height - (unrotatedImagePoint.x / origWidth) * Screen.height;
+            ray = Camera.main.ScreenPointToRay(new Vector2(screenX, screenY));
         }
 
-        float screenX = (unrotatedImagePoint.y / origHeight) * Screen.width;
-        float screenY = Screen.height - (unrotatedImagePoint.x / origWidth) * Screen.height;
-
-        return TouchPlacer.TryPlaceAtScreenPoint(new Vector2(screenX, screenY), terrainLayerMask, 17f, out hitPosition, out distance);
+        return TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, maxRaycastDistance, out hitPosition, out distance);
     }
 
     /// <summary>

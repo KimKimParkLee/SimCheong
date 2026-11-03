@@ -79,14 +79,59 @@ public class CameraProjectionTests
         Assert.That(viewport, Is.EqualTo(new Vector2(0.25f, 0.7f)));
     }
 
-    [TestCase(0f, 0f, false, 0f, 0f)]
-    [TestCase(480f, 180f, false, 0.25f, 0.375f)]
-    [TestCase(480f, 180f, true, 0.25f, 0.625f)]
-    [TestCase(1920f, 480f, false, 1f, 1f)]
-    public void ImagePixelToTextureUv_NormalizesAndOptionallyFlips(float x, float y, bool flipV, float u, float v)
+    // 탐지기의 점은 (rawX, H - rawY)라서 v = rawY/H = 1 - y/H
+    [TestCase(0f, 0f, false, 0f, 1f)]
+    [TestCase(480f, 180f, false, 0.25f, 0.625f)]
+    [TestCase(480f, 180f, true, 0.25f, 0.375f)]
+    [TestCase(1920f, 480f, false, 1f, 0f)]
+    public void DetectorPointToTextureUv_UndoesMirrorAndRotation(float x, float y, bool flipV, float u, float v)
     {
-        Vector2 uv = CameraProjection.ImagePixelToTextureUv(new Vector2(x, y), 1920, 480, flipV);
+        Vector2 uv = CameraProjection.DetectorPointToTextureUv(new Vector2(x, y), 1920, 480, flipV);
         Assert.That(Vector2.Distance(uv, new Vector2(u, v)), Is.LessThan(1e-6f));
+    }
+
+    // 예전 경로가 쓰는 viewport: 화면 x = y/H, 화면 y = 1 - x/W (기기에서 방향이 검증된 식)
+    private static Vector2 OldPathViewport(Vector2 point, int w, int h) => new Vector2(point.y / h, 1f - point.x / w);
+
+    // 세로 화면 ARCore displayMatrix를 이 모양으로 가정한다: 텍스처 u = 1 - 화면 y, 텍스처 v = 1 - 화면 x (잘림 없음).
+    // 실제 행렬은 폰 로그([CameraProjection] displayMatrix)로 확인해야 한다.
+    private static Matrix4x4 PortraitDisplay(float scaleX, float offsetX)
+    {
+        Matrix4x4 display = Matrix4x4.identity;
+        display.m00 = 0f;      display.m01 = -scaleX;
+        display.m10 = -1f;     display.m11 = 0f;
+        display.m20 = 1f;      display.m21 = offsetX;
+        return display;
+    }
+
+    [TestCase(200f, 60f)]   // 화면 왼쪽 위
+    [TestCase(1700f, 420f)] // 화면 오른쪽 아래
+    [TestCase(960f, 240f)]  // 가운데
+    public void DetectorPoint_WithoutCrop_MatchesOldPath(float x, float y)
+    {
+        var point = new Vector2(x, y);
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, PortraitDisplay(1f, 1f));
+
+        Vector2 uv = CameraProjection.DetectorPointToTextureUv(point, 1920, 480, false);
+        Assert.That(projection.TryTextureToViewport(uv, out Vector2 viewport), Is.True);
+
+        Assert.That(Vector2.Distance(viewport, OldPathViewport(point, 1920, 480)), Is.LessThan(1e-5f));
+    }
+
+    [TestCase(200f, 96f)]   // 왼쪽 물체 (예전 경로 화면 x = 0.2)
+    [TestCase(1700f, 400f)] // 오른쪽 물체 (예전 경로 화면 x ≈ 0.83)
+    public void DetectorPoint_WithCrop_StaysOnSameSideAsOldPath(float x, float y)
+    {
+        var point = new Vector2(x, y);
+        // 리뷰 예시와 같은 잘림: 텍스처 v = 0.875 - 0.75 * 화면 x
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, PortraitDisplay(0.75f, 0.875f));
+
+        Vector2 uv = CameraProjection.DetectorPointToTextureUv(point, 1920, 480, false);
+        Assert.That(projection.TryTextureToViewport(uv, out Vector2 viewport), Is.True);
+        Vector2 old = OldPathViewport(point, 1920, 480);
+
+        Assert.That(Mathf.Sign(viewport.x - 0.5f), Is.EqualTo(Mathf.Sign(old.x - 0.5f)), "좌우가 예전 경로와 반대");
+        Assert.That(viewport.y, Is.EqualTo(old.y).Within(1e-5f), "잘리지 않는 세로 방향은 예전 경로와 같아야 함");
     }
 
     [Test]

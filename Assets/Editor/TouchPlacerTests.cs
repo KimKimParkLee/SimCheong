@@ -50,8 +50,10 @@ public class TouchPlacerTests
     [Test]
     public void AlongRay_FailsBeyondMaxDistance()
     {
-        var ray = new Ray(new Vector3(0f, 1.6f, 0f), new Vector3(0f, -1.6f, 15f).normalized);
+        // 벽이 없는 옆쪽(+x)으로 쏴서, 바닥까지 약 15.1m. 17m면 맞고 10m면 거리 때문에 실패해야 한다.
+        var ray = new Ray(new Vector3(0f, 1.6f, 0f), new Vector3(15f, -1.6f, 0f).normalized);
 
+        Assert.IsTrue(TouchPlacer.TryPlaceAlongRay(ray, ~0, 17f, out _, out _));
         Assert.IsFalse(TouchPlacer.TryPlaceAlongRay(ray, ~0, 10f, out _, out _));
     }
 

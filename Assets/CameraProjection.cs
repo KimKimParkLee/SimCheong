@@ -13,7 +13,11 @@ using UnityEngine;
 /// 계산한다.
 ///
 /// 영상 좌표 규약은 카메라 텍스처 UV 그대로다 (0~1). ARCore CPU 이미지는 첫 줄이 맨 윗줄이라
-/// "왼쪽 위 (0,0)"로 보면 되지만, 실제 기기에서 위아래가 맞는지는 폰으로 확인해야 한다 (A-8 검증 항목).
+/// "왼쪽 위 (0,0)"로 보면 되지만, 실제 기기에서 방향이 맞는지는 폰으로 확인해야 한다 (A-8 검증 항목).
+///
+/// 역산 식은 ARCore 배경 셰이더 기준 (u, v, 1, 0)이다. ARKit은 (u, v, 1, 1)이라 m30·m31이 0이 아니면 어긋난다.
+/// 그래서 CameraProjectionTracker는 iOS에서 캡처를 거절하고, 탐지는 예전 경로로 간다.
+/// 광선은 카메라 중심에서 나간다 (ScreenPointToRay는 near plane에서). 두 경로의 거리는 near 값만큼 다르다.
 /// </summary>
 public readonly struct CameraProjection
 {
@@ -72,13 +76,19 @@ public readonly struct CameraProjection
     }
 
     /// <summary>
-    /// 회전 전 원본 영상의 픽셀 좌표 → 카메라 텍스처 UV (0~1).
-    /// flipV는 폰 확인용 스위치다. 실제 기기에서 위아래가 반대로 나오면 켠다 (A-8 검증 항목).
+    /// OnDeviceDetector가 넘기는 "회전 전" 점 → 카메라 텍스처 UV (0~1, 왼쪽 위 0,0).
+    ///
+    /// 이 점은 CPU 이미지 픽셀 그대로가 아니다. MirrorY(열 뒤집기) → RotateInto → SpawnAtRaycastHit의 역회전을
+    /// 거치면 (rawX, H - rawY)가 된다 (raw는 CPU 이미지, 첫 줄이 맨 윗줄). 그래서 v = 1 - y/H로 되돌린다.
+    /// 예전 경로(화면 x = y/H)와 같은 쪽으로 가는지는 CameraProjectionTests가 확인한다.
+    ///
+    /// 세로 화면에서 텍스처 v는 화면의 좌우 방향이다. flipV는 폰 확인용 스위치로,
+    /// 폰에서 물체가 좌우 반대 위치에 잡히면 켠다 (A-8 검증 항목).
     /// </summary>
-    public static Vector2 ImagePixelToTextureUv(Vector2 pixel, int imageWidth, int imageHeight, bool flipV)
+    public static Vector2 DetectorPointToTextureUv(Vector2 point, int imageWidth, int imageHeight, bool flipV)
     {
-        float u = pixel.x / imageWidth;
-        float v = pixel.y / imageHeight;
+        float u = point.x / imageWidth;
+        float v = 1f - point.y / imageHeight;
         return new Vector2(u, flipV ? 1f - v : v);
     }
 
