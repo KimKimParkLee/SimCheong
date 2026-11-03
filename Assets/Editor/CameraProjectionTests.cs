@@ -1,7 +1,7 @@
 using NUnit.Framework;
 using UnityEngine;
 
-// A-8: CameraProjection 계산을 에디터에서 확인한다. 실제 카메라 영상 방향(위아래)은 폰으로 따로 확인해야 한다.
+// A-8: CameraProjection 계산을 에디터에서 확인한다. 실제 displayMatrix 모양과 영상 좌우 방향은 폰으로 따로 확인해야 한다.
 public class CameraProjectionTests
 {
     private GameObject cameraObject;

@@ -70,7 +70,7 @@ public class OnDeviceDetector : MonoBehaviour
 
     [Header("A-8 캡처 시점 투영 (폰 확인 전까지 꺼 둠)")]
     // 켜면 영상 잘림(displayMatrix)과 캡처 시점 카메라 포즈로 광선을 쏜다. 끄거나 tracker가 없으면 예전 방식 그대로.
-    // 영상 위아래 방향을 폰으로 확인하기 전에는 켜지 않는다 - 틀리면 거리·방향 경고가 전부 틀어진다.
+    // 실제 displayMatrix와 영상 좌우 방향을 폰으로 확인하기 전에는 켜지 않는다 - 틀리면 거리·방향 경고가 전부 틀어진다.
     [SerializeField] private bool useCapturedProjection = false;
     [SerializeField] private CameraProjectionTracker projectionTracker;
     [SerializeField] private bool flipProjectionV = false; // 세로 화면에서는 좌우 방향. 폰에서 물체가 좌우 반대로 잡히면 켠다
