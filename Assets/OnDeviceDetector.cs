@@ -195,6 +195,7 @@ public class OnDeviceDetector : MonoBehaviour
         float t4 = Time.realtimeSinceStartup;
         // 각 단계별 소요 시간을 HUD에 보고 - 캡처/Stock추론/Custom추론/후처리 구간별로 병목을 확인할 수 있음
         PerformanceHUD.Instance?.ReportTiming((t1 - t0) * 1000f, (t2 - t1) * 1000f, (t3 - t2) * 1000f, (t4 - t3) * 1000f, (t4 - t0) * 1000f);
+        MetricsLogger.ReportDetection((t1 - t0) * 1000f, (t2 - t1) * 1000f, (t3 - t2) * 1000f, (t4 - t3) * 1000f, (t4 - t0) * 1000f);
     }
 
     /// <summary>
