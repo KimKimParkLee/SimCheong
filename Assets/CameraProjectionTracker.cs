@@ -23,6 +23,10 @@ public class CameraProjectionTracker : MonoBehaviour
     void OnDisable()
     {
         if (cameraManager != null) cameraManager.frameReceived -= OnFrame;
+        // 다시 켰을 때 꺼지기 전 행렬로 캡처하지 않게, 새 프레임이 올 때까지 TryCapture는 false.
+        lastProjection = null;
+        lastDisplay = null;
+        lastTextureSize = Vector2Int.zero;
     }
 
     void OnFrame(ARCameraFrameEventArgs args)
@@ -37,6 +41,7 @@ public class CameraProjectionTracker : MonoBehaviour
     /// 지금 카메라를 저장한다. 다음 경우엔 false - 호출한 쪽은 예전 경로를 쓰면 된다.
     ///  - 카메라가 없음 (Camera.main도 없음)
     ///  - displayMatrix를 아직 못 받음: 없으면 회전 전 UV를 viewport로 써서 광선이 90도 어긋난다
+    ///  - projectionMatrix를 아직 못 받음: Camera.projectionMatrix로 대신하면 카메라 영상과 화각이 다를 수 있다
     ///  - iOS: CameraProjection의 역산이 ARCore 식이라 ARKit 행렬에는 안 맞는다
     /// </summary>
     public bool TryCapture(out CameraProjection projection)
@@ -46,7 +51,7 @@ public class CameraProjectionTracker : MonoBehaviour
         return false;
 #else
         Camera cam = arCamera != null ? arCamera : Camera.main;
-        if (cam == null || !lastDisplay.HasValue) return false;
+        if (cam == null || !lastDisplay.HasValue || !lastProjection.HasValue) return false;
 
         projection = CameraProjection.Capture(cam, lastProjection, lastDisplay);
         if (!loggedFirstCapture)
