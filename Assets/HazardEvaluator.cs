@@ -1,0 +1,102 @@
+using UnityEngine;
+
+// 트랙 하나의 위험 판정 결과. 소리·깜빡임으로 어떻게 표현할지는 HazardWarningManager가 정한다.
+public enum HazardDecision { None, LowTone, Imminent }
+
+/// <summary>
+/// 트랙 하나가 지금 얼마나 위험한지 판정한다. 화면이나 소리를 건드리지 않아 폰 없이 테스트할 수 있다.
+///
+/// 핵심 원칙: "복도 안에 있다"는 사실 자체는 위험 신호가 아니다.
+///   - 정적 물체는 복도 안 + 가까움(5m 이내)일 때만 진짜 위험.
+///   - 동적 물체는 복도 안에 있어도, 나에게 다가오는 중일 때만 진짜 위험.
+///     그냥 스쳐 지나가는 차까지 매번 강하게 경고하면 사용자 피로도만 커진다는 판단에서
+///     나온 구조 - "복도 안" + "다가옴" 두 조건을 모두 만족해야 비로소 긴박 상태가 된다.
+///   - 다가오지 않는 동적 물체(스쳐 지나가거나, 복도로 다가올 궤적이지만 아직 안 들어옴)는
+///     낮은 톤으로 "존재만 알림" 수준으로 처리한다.
+///   - 멈춰 있는 차·사람은 물체가 안 움직여도 사용자가 걸어가면 부딪힐 수 있으므로,
+///     복도 안 + 가까움이면 정적 물체처럼 긴박 상태로 본다.
+/// </summary>
+public static class HazardEvaluator
+{
+    public static HazardDecision Evaluate(WorldTrack track, Transform player, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
+    {
+        bool inHallway = IsInHallway(track.position, player, hallwayLength, hallwayHalfWidth);
+        bool closeInHallway = inHallway && Vector3.Distance(track.position, player.position) <= staticImminentDistance;
+
+        // 정적 물체: "복도 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
+        // (안 움직이니까) - 대신 사용자가 그 자리로 다가가고 있는 셈이므로 거리로만 판단.
+        if (track.isStatic) return closeInHallway ? HazardDecision.Imminent : HazardDecision.None;
+
+        // 멈춘 차·사람도 같은 기준이다. 물체 자체는 안 움직이니 IsApproaching으로는 잡히지 않는다.
+        // 가깝지 않으면 아래 판정대로 낮은 톤을 유지한다.
+        if (track.BehavesStatic && closeInHallway) return HazardDecision.Imminent;
+
+        // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
+        if (inHallway && IsApproaching(track, player)) return HazardDecision.Imminent;
+
+        // 복도 안이지만 안 다가옴(스쳐 지나감) / 복도 밖이지만 궤적상 다가올 수 있음
+        // - 두 경우 모두 "낮은 톤으로 존재만 알림" 수준으로 통일 처리
+        if (inHallway || IsApproachingHallway(track, player, hallwayLength, hallwayHalfWidth)) return HazardDecision.LowTone;
+
+        return HazardDecision.None;
+    }
+
+    // 최근 위치 이력(최대 5개, WorldTracker가 관리) 중 가장 오래된 것과 가장 최신 것을 비교해,
+    // 플레이어와의 거리가 실제로 줄어들고 있는지를 판단한다. 0.2m의 여유값은 관측 노이즈로
+    // 인한 미세한 거리 변화를 "다가옴"으로 오판하지 않기 위한 완충.
+    private static bool IsApproaching(WorldTrack track, Transform player)
+    {
+        if (track.positionHistory.Count < 2) return false;
+
+        Vector3 oldest = track.positionHistory[0];
+        Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
+
+        float distOld = Vector3.Distance(oldest, player.position);
+        float distNew = Vector3.Distance(newest, player.position);
+
+        return distNew < distOld - 0.2f;
+    }
+
+    // 지금은 복도 밖에 있는 동적 물체가, 최근 이동 방향을 그대로 5m 더 연장했을 때
+    // 복도 안에 들어오는지를 미리 내다본다. 이걸로 "아직 안 보이지만 곧 다가올 차"를
+    // 복도 진입 전에 미리 낮은 톤으로 알릴 수 있다.
+    private static bool IsApproachingHallway(WorldTrack track, Transform player, float hallwayLength, float hallwayHalfWidth)
+    {
+        if (track.positionHistory.Count < 2) return false;
+
+        Vector3 oldest = track.positionHistory[0];
+        Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
+        Vector3 movement = newest - oldest;
+
+        if (movement.magnitude < 0.3f) return false; // 거의 안 움직였으면 방향 자체가 무의미
+
+        Vector3 dir = movement.normalized;
+        Vector3 projectedPos = newest + dir * 5f;
+
+        return IsInHallway(projectedPos, player, hallwayLength, hallwayHalfWidth);
+    }
+
+    // 월드 좌표 하나가, 사용자 정면 기준 복도(사각형) 안에 있는지 판정.
+    // 사용자의 forward/right를 기준 축으로 삼아, 그 좌표를 "앞으로 얼마나, 옆으로 얼마나"인지로
+    // 투영(Dot product)한 뒤, 그 값이 복도의 길이/폭 범위 안인지 확인하는 방식.
+    private static bool IsInHallway(Vector3 worldPos, Transform player, float hallwayLength, float hallwayHalfWidth)
+    {
+        Vector3 offset = worldPos - player.position;
+
+        Vector3 forward = player.forward;
+        forward.y = 0f; // 위아래 기울기는 무시 - 평면상의 복도이므로
+        forward.Normalize();
+
+        Vector3 right = player.right;
+        right.y = 0f;
+        right.Normalize();
+
+        float forwardDist = Vector3.Dot(offset, forward);
+        float sideDist = Vector3.Dot(offset, right);
+
+        if (forwardDist < 0f || forwardDist > hallwayLength) return false; // 뒤에 있거나 너무 멀면 제외
+        if (Mathf.Abs(sideDist) > hallwayHalfWidth) return false; // 좌우 폭을 벗어나면 제외
+
+        return true;
+    }
+}
