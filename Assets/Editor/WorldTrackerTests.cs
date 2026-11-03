@@ -1,0 +1,330 @@
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+
+// #36(B-6): 합성 관측으로 WorldTracker의 차량 추적을 검증한다. 모델 추론, AR, 씬은 실행하지 않는다.
+// 실제 파이프라인처럼 매 프레임 Lost 트랙을 예측 이동하고, 추론 주기마다 관측과 정리를 실행한다.
+public class WorldTrackerTests
+{
+    private const float InferInterval = 0.3f;
+    private const int FramesPerCycle = 9;
+    private const float FrameTime = InferInterval / FramesPerCycle;
+    private const float RemovalDistance = 30f;
+    private const float KmhToMs = 1f / 3.6f;
+
+    private float now;
+    private WorldTracker tracker;
+    private List<WorldTrack> removed;
+
+    [SetUp]
+    public void SetUp()
+    {
+        now = 10f;
+        removed = new List<WorldTrack>();
+        tracker = new WorldTracker(() => now);
+    }
+
+    [TestCase("car", 30f)]
+    [TestCase("car", 50f)]
+    [TestCase("truck", 50f)]
+    [TestCase("bus", 40f)]
+    [TestCase("motorcycle", 40f)]
+    [TestCase("bicycle", 20f)]
+    public void ApproachingVehicleKeepsOneTrack(string label, float kmh)
+    {
+        DriveAndObserve(label, new Vector3(0f, 0f, 25f), Vector3.back * (kmh * KmhToMs), 5);
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(5, track.hitCount);
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+    }
+
+    [TestCase(30f)]
+    [TestCase(50f)]
+    public void CrossingVehicleKeepsOneTrack(float kmh)
+    {
+        DriveAndObserve("car", new Vector3(-12f, 0f, 5f), Vector3.right * (kmh * KmhToMs), 5);
+
+        Assert.AreEqual(5, SingleTrack().hitCount);
+    }
+
+    [Test]
+    public void VehicleIsConfirmedOnFirstObservation()
+    {
+        RunCycle(("car", new Vector3(0f, 0f, 10f)));
+
+        Assert.AreEqual(WorldTrackState.Confirmed, SingleTrack().state);
+    }
+
+    [Test]
+    public void VehicleHasApproachHistoryAfterSecondObservation()
+    {
+        DriveAndObserve("car", new Vector3(0f, 0f, 15f), Vector3.back * (50f * KmhToMs), 2);
+
+        List<Vector3> history = SingleTrack().positionHistory;
+        Assert.That(history.Count, Is.GreaterThanOrEqualTo(2));
+        Assert.That(history[history.Count - 1].magnitude, Is.LessThan(history[0].magnitude - 0.2f));
+    }
+
+    [Test]
+    public void VehicleVelocityMatchesActualSpeed()
+    {
+        Vector3 velocity = Vector3.back * (50f * KmhToMs);
+
+        DriveAndObserve("car", new Vector3(0f, 0f, 25f), velocity, 4);
+
+        AssertVelocityClose(velocity, SingleTrack().velocity);
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    public void VehicleTrackSurvivesMissedDetections(int missedCycles)
+    {
+        Vector3 start = new Vector3(0f, 0f, 25f);
+        Vector3 velocity = Vector3.back * (40f * KmhToMs);
+
+        DriveAndObserve("car", start, velocity, 3);
+        for (int i = 0; i < missedCycles; i++) RunCycle();
+        Vector3 reappeared = start + velocity * (InferInterval * (2 + missedCycles + 1));
+        RunCycle(("car", reappeared));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(4, track.hitCount);
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+        AssertVelocityClose(velocity, track.velocity);
+    }
+
+    [Test]
+    public void SideBySideVehiclesStaySeparate()
+    {
+        Vector3 velocity = Vector3.back * (30f * KmhToMs);
+        Vector3 left = new Vector3(-1.5f, 0f, 20f);
+        Vector3 right = new Vector3(1.5f, 0f, 20f);
+
+        for (int i = 0; i < 4; i++)
+        {
+            Vector3 travelled = velocity * (InferInterval * i);
+            RunCycle(("car", left + travelled), ("car", right + travelled));
+        }
+
+        List<WorldTrack> tracks = tracker.GetAllTracks();
+        Assert.AreEqual(2, tracks.Count);
+        Assert.AreEqual(4, tracks[0].hitCount);
+        Assert.AreEqual(4, tracks[1].hitCount);
+    }
+
+    [Test]
+    public void ParkedVehiclesStaySeparateAndStill()
+    {
+        Vector3 first = new Vector3(-1.5f, 0f, 10f);
+        Vector3 second = new Vector3(1.5f, 0f, 10f);
+
+        for (int i = 0; i < 5; i++) RunCycle(("car", first), ("car", second));
+
+        List<WorldTrack> tracks = tracker.GetAllTracks();
+        Assert.AreEqual(2, tracks.Count);
+        Assert.AreEqual(0f, Vector3.Distance(first, tracks[0].position), 0.01f);
+        Assert.AreEqual(0f, Vector3.Distance(second, tracks[1].position), 0.01f);
+    }
+
+    [Test]
+    public void StoppedVehicleDoesNotAbsorbDistantObservation()
+    {
+        Vector3 parked = new Vector3(0f, 0f, 10f);
+        for (int i = 0; i < 5; i++) RunCycle(("car", parked));
+
+        RunCycle(("car", parked + Vector3.right * 3f));
+
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void BrakingVehicleKeepsOneTrack()
+    {
+        Vector3 position = new Vector3(0f, 0f, 20f);
+        int observations = 0;
+        for (float speed = 8f; speed > 0f; speed -= 1.2f)
+        {
+            RunCycle(("car", position));
+            observations++;
+            position += Vector3.back * (speed * InferInterval);
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            RunCycle(("car", position));
+            observations++;
+        }
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(observations, track.hitCount);
+        Assert.IsTrue(track.BehavesStatic);
+    }
+
+    [Test]
+    public void StoppedVehicleDrivingAwayKeepsOneTrack()
+    {
+        Vector3 start = new Vector3(0f, 0f, 10f);
+        for (int i = 0; i < 5; i++) RunCycle(("car", start));
+
+        const float acceleration = 2f;
+        for (int i = 1; i <= 5; i++)
+        {
+            float elapsed = InferInterval * i;
+            RunCycle(("car", start + Vector3.forward * (0.5f * acceleration * elapsed * elapsed)));
+        }
+
+        Assert.AreEqual(10, SingleTrack().hitCount);
+    }
+
+    [Test]
+    public void ImplausibleJumpStartsNewTrack()
+    {
+        RunCycle(("car", new Vector3(0f, 0f, 20f)));
+        RunCycle(("car", new Vector3(0f, 0f, 10f)));
+
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void EstimatedSpeedIsCapped()
+    {
+        RunCycle(("car", new Vector3(0f, 0f, 20f)));
+        RunCycle(("car", new Vector3(0f, 0f, 14f)));
+
+        Assert.That(SingleTrack().velocity.magnitude, Is.LessThanOrEqualTo(17.01f));
+    }
+
+    [Test]
+    public void StaleSingleDetectionDoesNotAbsorbLaterVehicle()
+    {
+        RunCycle(("car", new Vector3(0f, 0f, 10f)));
+        for (int i = 0; i < 3; i++) RunCycle();
+
+        RunCycle(("car", new Vector3(0f, 0f, 6f)));
+
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void FlickeringMovingVehicleIsNotJudgedAsStopped()
+    {
+        Vector3 start = new Vector3(0f, 0f, 28f);
+        Vector3 velocity = Vector3.back * (30f * KmhToMs);
+
+        // 두 주기마다 한 번씩만 잡혀도, 예측이 정확하다는 이유로 정차로 판정되면 안 된다.
+        for (int i = 0; i < 6; i++)
+        {
+            RunCycle(("car", start + velocity * (InferInterval * 2 * i)));
+            RunCycle();
+        }
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(6, track.hitCount);
+        Assert.IsFalse(track.BehavesStatic);
+    }
+
+    [Test]
+    public void SingleVehicleDetectionIsRemovedOverTime()
+    {
+        RunCycle(("car", new Vector3(0f, 0f, 10f)));
+
+        for (int i = 0; i < 10; i++) RunCycle();
+
+        Assert.AreEqual(1, removed.Count);
+        Assert.AreEqual(0, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void SameFrameDuplicateDetectionsMerge()
+    {
+        Vector3 position = new Vector3(0f, 0f, 10f);
+
+        RunCycle(("car", position), ("car", position + Vector3.right * 0.5f));
+
+        Assert.AreEqual(2, SingleTrack().hitCount);
+    }
+
+    [Test]
+    public void DifferentLabelsDoNotMerge()
+    {
+        Vector3 position = new Vector3(0f, 0f, 10f);
+
+        RunCycle(("car", position), ("person", position));
+
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void PersonStillNeedsTwoObservations()
+    {
+        Vector3 position = new Vector3(0f, 0f, 10f);
+
+        RunCycle(("person", position));
+        Assert.AreEqual(WorldTrackState.Tentative, SingleTrack().state);
+
+        RunCycle(("person", position + Vector3.back * 0.4f));
+        Assert.AreEqual(WorldTrackState.Confirmed, SingleTrack().state);
+    }
+
+    [Test]
+    public void PersonGateStaysNarrow()
+    {
+        RunCycle(("person", new Vector3(0f, 0f, 10f)));
+        RunCycle(("person", new Vector3(0f, 0f, 8f)));
+
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void StaticObstacleIsNotRemovedOverTime()
+    {
+        Vector3 position = new Vector3(0f, 0f, 3f);
+        RunCycle(("Bollard", position));
+        RunCycle(("Bollard", position));
+
+        for (int i = 0; i < 20; i++) RunCycle();
+
+        Assert.AreEqual(0, removed.Count);
+        Assert.AreEqual(WorldTrackState.Confirmed, SingleTrack().state);
+    }
+
+    private void DriveAndObserve(string label, Vector3 start, Vector3 velocity, int observations)
+    {
+        for (int i = 0; i < observations; i++)
+        {
+            RunCycle((label, start + velocity * (InferInterval * i)));
+        }
+    }
+
+    // 추론 한 주기: 프레임 시간을 진행한 뒤 관측을 반영하고 오래된 트랙을 정리한다.
+    private void RunCycle(params (string label, Vector3 position)[] observations)
+    {
+        for (int i = 0; i < FramesPerCycle; i++)
+        {
+            now += FrameTime;
+            tracker.ExtrapolateLostTracks(FrameTime);
+        }
+
+        foreach (var observation in observations)
+        {
+            bool isStatic = ObstaclePlacer.IsStaticClass(observation.label);
+            tracker.Update(observation.label, observation.position, isStatic, Vector3.zero);
+        }
+
+        tracker.UpdateStatesAndRemove(RemovalDistance, Vector3.zero, removed.Add);
+    }
+
+    private WorldTrack SingleTrack()
+    {
+        List<WorldTrack> tracks = tracker.GetAllTracks();
+        Assert.AreEqual(1, tracks.Count, "차량 하나가 트랙 하나로 이어져야 한다.");
+        return tracks[0];
+    }
+
+    private static void AssertVelocityClose(Vector3 expected, Vector3 actual)
+    {
+        Assert.That(Vector3.Distance(expected, actual), Is.LessThan(expected.magnitude * 0.2f),
+            $"expected {expected}, actual {actual}");
+    }
+}
