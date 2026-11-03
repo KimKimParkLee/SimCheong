@@ -24,10 +24,18 @@ public static class TouchPlacer
     /// </summary>
     public static bool TryPlaceAtScreenPoint(Vector2 screenPoint, LayerMask mask, float maxDist, out Vector3 hitPos, out float distance)
     {
+        return TryPlaceAlongRay(Camera.main.ScreenPointToRay(screenPoint), mask, maxDist, out hitPos, out distance);
+    }
+
+    /// <summary>
+    /// A-8: 광선을 직접 받아서 TryPlaceAtScreenPoint와 같은 바닥 판정을 한다.
+    /// 캡처 시점 카메라로 만든 광선(CameraProjection)을 쓸 때 부른다.
+    /// </summary>
+    public static bool TryPlaceAlongRay(Ray ray, LayerMask mask, float maxDist, out Vector3 hitPos, out float distance)
+    {
         hitPos = Vector3.zero;
         distance = 0f;
 
-        Ray ray = Camera.main.ScreenPointToRay(screenPoint);
         if (Physics.Raycast(ray, out RaycastHit hit, maxDist, mask))
         {
             float floorDot = Vector3.Dot(hit.normal, Vector3.up);

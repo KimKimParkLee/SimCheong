@@ -71,6 +71,17 @@ public readonly struct CameraProjection
         return new Ray(position, rotation * cameraSpace);
     }
 
+    /// <summary>
+    /// 회전 전 원본 영상의 픽셀 좌표 → 카메라 텍스처 UV (0~1).
+    /// flipV는 폰 확인용 스위치다. 실제 기기에서 위아래가 반대로 나오면 켠다 (A-8 검증 항목).
+    /// </summary>
+    public static Vector2 ImagePixelToTextureUv(Vector2 pixel, int imageWidth, int imageHeight, bool flipV)
+    {
+        float u = pixel.x / imageWidth;
+        float v = pixel.y / imageHeight;
+        return new Vector2(u, flipV ? 1f - v : v);
+    }
+
     /// <summary>카메라 텍스처 UV → 캡처 시점 월드 광선.</summary>
     public bool TryTextureToWorldRay(Vector2 textureUv, out Ray ray)
     {

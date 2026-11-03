@@ -79,6 +79,37 @@ public class CameraProjectionTests
         Assert.That(viewport, Is.EqualTo(new Vector2(0.25f, 0.7f)));
     }
 
+    [TestCase(0f, 0f, false, 0f, 0f)]
+    [TestCase(480f, 180f, false, 0.25f, 0.375f)]
+    [TestCase(480f, 180f, true, 0.25f, 0.625f)]
+    [TestCase(1920f, 480f, false, 1f, 1f)]
+    public void ImagePixelToTextureUv_NormalizesAndOptionallyFlips(float x, float y, bool flipV, float u, float v)
+    {
+        Vector2 uv = CameraProjection.ImagePixelToTextureUv(new Vector2(x, y), 1920, 480, flipV);
+        Assert.That(Vector2.Distance(uv, new Vector2(u, v)), Is.LessThan(1e-6f));
+    }
+
+    [Test]
+    public void TextureToWorldRay_UsesCapturePoseAndDisplay()
+    {
+        Matrix4x4 display = Matrix4x4.identity;
+        display.m00 = 0f;     display.m01 = -0.75f;
+        display.m10 = -1f;    display.m11 = 0f;
+        display.m20 = 1f;     display.m21 = 0.875f;
+        var projection = CameraProjection.Capture(camera, null, display);
+        Vector2 viewport = new Vector2(0.3f, 0.8f);
+        var texture = new Vector2(
+            viewport.x * display.m00 + viewport.y * display.m10 + display.m20,
+            viewport.x * display.m01 + viewport.y * display.m11 + display.m21);
+        Ray expected = camera.ViewportPointToRay(new Vector3(viewport.x, viewport.y, 0f));
+
+        cameraObject.transform.Rotate(0f, -30f, 0f); // 캡처 뒤에 폰이 돌아감
+        Assert.That(projection.TryTextureToWorldRay(texture, out Ray actual), Is.True);
+
+        Assert.That(Vector3.Dot(expected.direction, actual.direction), Is.GreaterThan(0.99999f));
+        Assert.That(Vector3.Distance(actual.origin, cameraObject.transform.position), Is.LessThan(1e-5f));
+    }
+
     [Test]
     public void TextureToViewport_SingularMatrix_ReturnsFalse()
     {

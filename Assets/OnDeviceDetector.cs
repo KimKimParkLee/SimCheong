@@ -68,6 +68,13 @@ public class OnDeviceDetector : MonoBehaviour
     // 그 프레임의 위치 정보는 더 이상 정확하지 않다고 보고 통째로 폐기한다.
     [SerializeField] private float maxAllowedMovementDuringCapture = 0.5f;
 
+    [Header("A-8 캡처 시점 투영 (폰 확인 전까지 꺼 둠)")]
+    // 켜면 영상 잘림(displayMatrix)과 캡처 시점 카메라 포즈로 광선을 쏜다. 끄거나 tracker가 없으면 예전 방식 그대로.
+    // 영상 위아래 방향을 폰으로 확인하기 전에는 켜지 않는다 - 틀리면 거리·방향 경고가 전부 틀어진다.
+    [SerializeField] private bool useCapturedProjection = false;
+    [SerializeField] private CameraProjectionTracker projectionTracker;
+    [SerializeField] private bool flipProjectionV = false; // 폰에서 위아래가 반대로 나오면 켠다
+
     // 물리적으로 위치가 절대 안 바뀌는 라벨 목록. ObstaclePlacer.IsStaticClass와 내용은 같지만,
     // 이 클래스에서는 SpawnAtRaycastHit의 게이팅/거리 판단에 쓰인다.
     private static readonly HashSet<string> staticClasses = new HashSet<string>
@@ -85,6 +92,7 @@ public class OnDeviceDetector : MonoBehaviour
     private Texture2D rotatedTex;   // 90도 회전 완료된, 실제로 CoreML에 들어가는 텍스처
     private NativeArray<byte> convertBuffer;   // XRCpuImage -> RGBA32 변환용 임시 버퍼 (재사용으로 GC 부담 줄임)
     private NativeArray<Color32> rotateDstBuffer; // RotateInto 픽셀 재배치용 임시 버퍼
+    private CameraProjection? captureProjection; // 이번 프레임을 캡처할 때의 카메라 (새 경로가 꺼져 있으면 null)
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
     public Texture2D GetLatestRotatedTex() => rotatedTex;   // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
@@ -95,6 +103,8 @@ public class OnDeviceDetector : MonoBehaviour
         captureTex = new Texture2D(640, 640, TextureFormat.RGBA32, false);
         rotatedTex = new Texture2D(640, 640, TextureFormat.RGBA32, false);
         if (previewImage != null) previewImage.texture = rotatedTex;
+        if (useCapturedProjection && projectionTracker == null)
+            Debug.LogWarning("[OnDeviceDetector] A-8 새 경로가 켜졌지만 CameraProjectionTracker가 없어서 예전 방식으로 계산한다.");
     }
 
     void Update()
@@ -205,6 +215,9 @@ public class OnDeviceDetector : MonoBehaviour
     {
         if (!cameraManager.TryAcquireLatestCpuImage(out XRCpuImage image))
             return (null, 0, 0, false);
+
+        // 영상을 받은 바로 이 순간의 카메라를 저장해 둔다. 추론이 끝난 뒤 폰이 돌아가도 광선은 이 기준으로 쏜다.
+        captureProjection = useCapturedProjection && projectionTracker != null ? projectionTracker.Capture() : (CameraProjection?)null;
 
         int origWidth = image.width;
         int origHeight = image.height;
@@ -338,6 +351,14 @@ public class OnDeviceDetector : MonoBehaviour
     {
         hitPosition = Vector3.zero;
         distance = 0f;
+
+        // A-8 새 경로: 영상 잘림과 캡처 시점 포즈를 반영한 광선
+        if (captureProjection.HasValue)
+        {
+            Vector2 uv = CameraProjection.ImagePixelToTextureUv(unrotatedImagePoint, origWidth, origHeight, flipProjectionV);
+            if (!captureProjection.Value.TryTextureToWorldRay(uv, out Ray ray)) return false;
+            return TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, 17f, out hitPosition, out distance);
+        }
 
         float screenX = (unrotatedImagePoint.y / origHeight) * Screen.width;
         float screenY = Screen.height - (unrotatedImagePoint.x / origWidth) * Screen.height;
