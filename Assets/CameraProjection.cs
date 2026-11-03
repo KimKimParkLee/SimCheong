@@ -17,7 +17,7 @@ using UnityEngine;
 ///
 /// 역산 식은 ARCore 배경 셰이더 기준 (u, v, 1, 0)이다. ARKit은 (u, v, 1, 1)이라 m30·m31이 0이 아니면 어긋난다.
 /// 그래서 CameraProjectionTracker는 iOS에서 캡처를 거절하고, 탐지는 예전 경로로 간다.
-/// 광선은 카메라 중심에서 나간다 (ScreenPointToRay는 near plane에서). 두 경로의 거리는 near 값만큼 다르다.
+/// 광선은 ScreenPointToRay처럼 near plane에서 나간다. 그래서 hit.distance(1.5m 하한, 라벨별 최대 거리)가 두 경로에서 같은 기준이다.
 /// </summary>
 public readonly struct CameraProjection
 {
@@ -64,15 +64,43 @@ public readonly struct CameraProjection
         return true;
     }
 
-    /// <summary>화면 viewport 좌표 → 캡처 시점 카메라에서 나가는 월드 광선. Camera.ViewportPointToRay와 같은 계산.</summary>
+    /// <summary>화면 viewport 좌표 → 캡처 시점 카메라의 월드 광선. Camera.ViewportPointToRay와 같은 계산 (near plane에서 출발).</summary>
     public Ray ViewportToWorldRay(Vector2 viewport)
     {
-        // viewport → NDC(-1~1) → 투영 행렬을 되돌려 카메라 공간 방향. 카메라 공간은 -Z가 앞이다.
+        // viewport → NDC(-1~1) → 투영 행렬을 되돌려 카메라 공간 점. 카메라 공간은 -Z가 앞이라 z를 뒤집어 로컬 좌표로 쓴다.
         Matrix4x4 inverse = projection.inverse;
-        Vector4 far = inverse * new Vector4(viewport.x * 2f - 1f, viewport.y * 2f - 1f, 1f, 1f);
-        Vector3 viewDir = new Vector3(far.x, far.y, far.z) / far.w;
-        Vector3 cameraSpace = new Vector3(viewDir.x, viewDir.y, -viewDir.z).normalized;
-        return new Ray(position, rotation * cameraSpace);
+        Vector3 near = Unproject(inverse, viewport, -1f);
+        Vector3 far = Unproject(inverse, viewport, 1f);
+        return new Ray(position + rotation * near, rotation * (far - near).normalized);
+    }
+
+    private static Vector3 Unproject(Matrix4x4 inverse, Vector2 viewport, float ndcZ)
+    {
+        Vector4 p = inverse * new Vector4(viewport.x * 2f - 1f, viewport.y * 2f - 1f, ndcZ, 1f);
+        return new Vector3(p.x, p.y, -p.z) / p.w;
+    }
+
+    /// <summary>
+    /// 예전 경로(영상을 화면 전체에 늘려 ScreenPointToRay)가 쓰는 viewport. 기기에서 방향이 검증된 식이라
+    /// 새 경로가 같은 쪽으로 가는지 확인하는 기준으로 쓴다.
+    /// </summary>
+    public static Vector2 LegacyViewport(Vector2 point, int imageWidth, int imageHeight)
+    {
+        return new Vector2(point.y / imageHeight, 1f - point.x / imageWidth);
+    }
+
+    /// <summary>
+    /// 새 경로 viewport가 예전 경로와 좌우 반대인지 (폰에서 실제 displayMatrix 부호가 가정과 다를 때 잡으려고).
+    /// 화면 가운데 근처(예전 경로 x가 0.5 ± centerMargin 안)는 잘림 때문에 갈릴 수 있어서 판단하지 않고 false.
+    /// </summary>
+    public bool IsMirroredFromLegacy(Vector2 point, int imageWidth, int imageHeight, bool flipV, float centerMargin = 0.15f)
+    {
+        float legacyX = LegacyViewport(point, imageWidth, imageHeight).x - 0.5f;
+        if (Mathf.Abs(legacyX) < centerMargin) return false;
+
+        Vector2 uv = DetectorPointToTextureUv(point, imageWidth, imageHeight, flipV);
+        if (!TryTextureToViewport(uv, out Vector2 viewport)) return false;
+        return Mathf.Sign(viewport.x - 0.5f) != Mathf.Sign(legacyX);
     }
 
     /// <summary>

@@ -34,7 +34,7 @@ public class CameraProjectionTests
         Ray actual = projection.ViewportToWorldRay(new Vector2(u, v));
 
         Assert.That(Vector3.Dot(expected.direction, actual.direction), Is.GreaterThan(0.99999f));
-        Assert.That(Vector3.Distance(actual.origin, camera.transform.position), Is.LessThan(1e-5f));
+        Assert.That(Vector3.Distance(actual.origin, expected.origin), Is.LessThan(1e-3f), "near plane에서 출발해야 거리 기준이 예전 경로와 같음");
     }
 
     [Test]
@@ -90,9 +90,6 @@ public class CameraProjectionTests
         Assert.That(Vector2.Distance(uv, new Vector2(u, v)), Is.LessThan(1e-6f));
     }
 
-    // 예전 경로가 쓰는 viewport: 화면 x = y/H, 화면 y = 1 - x/W (기기에서 방향이 검증된 식)
-    private static Vector2 OldPathViewport(Vector2 point, int w, int h) => new Vector2(point.y / h, 1f - point.x / w);
-
     // 세로 화면 ARCore displayMatrix를 이 모양으로 가정한다: 텍스처 u = 1 - 화면 y, 텍스처 v = 1 - 화면 x (잘림 없음).
     // 실제 행렬은 폰 로그([CameraProjection] displayMatrix)로 확인해야 한다.
     private static Matrix4x4 PortraitDisplay(float scaleX, float offsetX)
@@ -115,7 +112,7 @@ public class CameraProjectionTests
         Vector2 uv = CameraProjection.DetectorPointToTextureUv(point, 1920, 480, false);
         Assert.That(projection.TryTextureToViewport(uv, out Vector2 viewport), Is.True);
 
-        Assert.That(Vector2.Distance(viewport, OldPathViewport(point, 1920, 480)), Is.LessThan(1e-5f));
+        Assert.That(Vector2.Distance(viewport, CameraProjection.LegacyViewport(point, 1920, 480)), Is.LessThan(1e-5f));
     }
 
     [TestCase(200f, 96f)]   // 왼쪽 물체 (예전 경로 화면 x = 0.2)
@@ -128,7 +125,7 @@ public class CameraProjectionTests
 
         Vector2 uv = CameraProjection.DetectorPointToTextureUv(point, 1920, 480, false);
         Assert.That(projection.TryTextureToViewport(uv, out Vector2 viewport), Is.True);
-        Vector2 old = OldPathViewport(point, 1920, 480);
+        Vector2 old = CameraProjection.LegacyViewport(point, 1920, 480);
 
         Assert.That(Mathf.Sign(viewport.x - 0.5f), Is.EqualTo(Mathf.Sign(old.x - 0.5f)), "좌우가 예전 경로와 반대");
         Assert.That(viewport.y, Is.EqualTo(old.y).Within(1e-5f), "잘리지 않는 세로 방향은 예전 경로와 같아야 함");
@@ -152,7 +149,40 @@ public class CameraProjectionTests
         Assert.That(projection.TryTextureToWorldRay(texture, out Ray actual), Is.True);
 
         Assert.That(Vector3.Dot(expected.direction, actual.direction), Is.GreaterThan(0.99999f));
-        Assert.That(Vector3.Distance(actual.origin, cameraObject.transform.position), Is.LessThan(1e-5f));
+        Assert.That(Vector3.Distance(actual.origin, expected.origin), Is.LessThan(1e-3f));
+    }
+
+    // 좌우를 뒤집은 행렬: 텍스처 v = 0.125 + 0.75 * 화면 x (가정한 세로 행렬과 부호가 반대인 경우)
+    private static Matrix4x4 MirroredPortraitDisplay()
+    {
+        Matrix4x4 display = PortraitDisplay(0.75f, 0.875f);
+        display.m01 = 0.75f;
+        display.m21 = 0.125f;
+        return display;
+    }
+
+    [TestCase(200f, 96f)]   // 왼쪽 물체
+    [TestCase(1700f, 400f)] // 오른쪽 물체
+    public void IsMirroredFromLegacy_FalseForAssumedMatrix(float x, float y)
+    {
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, PortraitDisplay(0.75f, 0.875f));
+        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y), 1920, 480, false), Is.False);
+    }
+
+    [TestCase(200f, 96f)]
+    [TestCase(1700f, 400f)]
+    public void IsMirroredFromLegacy_TrueWhenMatrixSignDiffers(float x, float y)
+    {
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, MirroredPortraitDisplay());
+        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y), 1920, 480, false), Is.True);
+        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y), 1920, 480, true), Is.False, "flipV를 켜면 다시 같은 쪽");
+    }
+
+    [Test]
+    public void IsMirroredFromLegacy_IgnoresCenter()
+    {
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, MirroredPortraitDisplay());
+        Assert.That(projection.IsMirroredFromLegacy(new Vector2(960f, 250f), 1920, 480, false), Is.False);
     }
 
     [Test]
