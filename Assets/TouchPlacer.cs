@@ -14,6 +14,10 @@ using UnityEngine;
 /// 않았던 (당시) 터치 배치 기능의 검증된 경로(Camera.ScreenPointToRay + Physics.Raycast,
 /// 즉 Unity 엔진이 이미 검증한 화면->3D 투영)를 그대로 재사용하는 방식으로 해결했다 -
 /// 재구현 대신 검증된 기능 재사용으로, 오류가 발생할 수 있는 지점 자체를 줄인 것.
+///
+/// A-8 이후: OnDeviceDetector는 광선을 직접 만들어 TryPlaceAlongRay를 부른다. 기본은 여전히
+/// ScreenPointToRay로 만든 광선(위의 검증된 경로)이고, 캡처 시점 카메라로 만든 광선(CameraProjection)은
+/// 에디터 테스트만 통과한 상태라 폰 확인 전까지 꺼져 있다. 바닥 판정은 두 경로가 같다.
 /// </summary>
 public static class TouchPlacer
 {
@@ -24,10 +28,18 @@ public static class TouchPlacer
     /// </summary>
     public static bool TryPlaceAtScreenPoint(Vector2 screenPoint, LayerMask mask, float maxDist, out Vector3 hitPos, out float distance)
     {
+        return TryPlaceAlongRay(Camera.main.ScreenPointToRay(screenPoint), mask, maxDist, out hitPos, out distance);
+    }
+
+    /// <summary>
+    /// A-8: 광선을 직접 받아서 TryPlaceAtScreenPoint와 같은 바닥 판정을 한다.
+    /// 캡처 시점 카메라로 만든 광선(CameraProjection)을 쓸 때 부른다.
+    /// </summary>
+    public static bool TryPlaceAlongRay(Ray ray, LayerMask mask, float maxDist, out Vector3 hitPos, out float distance)
+    {
         hitPos = Vector3.zero;
         distance = 0f;
 
-        Ray ray = Camera.main.ScreenPointToRay(screenPoint);
         if (Physics.Raycast(ray, out RaycastHit hit, maxDist, mask))
         {
             float floorDot = Vector3.Dot(hit.normal, Vector3.up);
