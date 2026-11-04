@@ -12,6 +12,7 @@ using UnityEngine;
 ///   - 탐지 입력이 끊기면 움직이는 물체는 Stale(위치를 모름), 고정물과 멈춘 물체는 Lost로 보낸다.
 ///     고정물은 사용자 위치가 AR로 계속 갱신되어 거리가 맞으므로 경고를 유지한다. Stale은 비프에서 빠지기 때문이다.
 ///     입력이 끊긴 동안 사라진 트랙은 Cleared(InputUnavailable)로 보낸다.
+///   - AR 트래킹이 끊기면 사용자 위치 자체를 믿을 수 없어 고정물까지의 거리도 틀린다. 그래서 모두 Stale로 보낸다.
 /// </summary>
 public class HazardEventPublisher : IHazardEventSource
 {
@@ -36,6 +37,7 @@ public class HazardEventPublisher : IHazardEventSource
     /// <param name="now">트래커와 같은 시계(Time.time). 판정과 유지 시간에 쓴다.</param>
     /// <param name="realtimeNow">이벤트에 넣는 계약 시각(Time.realtimeSinceStartupAsDouble).</param>
     /// <param name="inputAgeSeconds">마지막으로 탐지에 성공한 뒤 지난 시간. OnDeviceDetector.GetInputAgeSeconds를 넘긴다.</param>
+    /// <param name="trackingLost">AR 트래킹이 끊겼는지. ArTrackingMonitor.IsTrackingLost를 넘긴다.</param>
     public void Tick(
         IReadOnlyList<WorldTrack> tracks,
         Transform player,
@@ -45,7 +47,8 @@ public class HazardEventPublisher : IHazardEventSource
         float holdSeconds,
         float now,
         double realtimeNow,
-        double inputAgeSeconds)
+        double inputAgeSeconds,
+        bool trackingLost)
     {
         bool inputStale = inputAgeSeconds > InputStaleSeconds;
         bool sendValues = now >= nextUpdateTime;
@@ -60,7 +63,7 @@ public class HazardEventPublisher : IHazardEventSource
 
             HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, hallwayLength, hallwayHalfWidth, staticImminentDistance);
             HazardDecision decision = HazardEvaluator.ApplyImminentHold(track, evaluated, now, holdSeconds);
-            Publish(track, ToLevel(decision), player, sendValues, inputStale, now, realtimeNow);
+            Publish(track, ToLevel(decision), player, sendValues, inputStale, trackingLost, now, realtimeNow);
         }
 
         idsToClear.Clear();
@@ -69,7 +72,7 @@ public class HazardEventPublisher : IHazardEventSource
             if (!trackIdsThisTick.Contains(id)) idsToClear.Add(id);
         }
         // 입력이 끊겨서 사라진 것과, 입력은 있는데 오래 안 보여서 사라진 것을 구분한다. 둘 다 안전이 확인된 것은 아니다.
-        HazardClearReason removedReason = inputStale ? HazardClearReason.InputUnavailable : HazardClearReason.TrackExpired;
+        HazardClearReason removedReason = inputStale || trackingLost ? HazardClearReason.InputUnavailable : HazardClearReason.TrackExpired;
         foreach (int id in idsToClear) Clear(active[id], removedReason, realtimeNow);
     }
 
@@ -80,7 +83,7 @@ public class HazardEventPublisher : IHazardEventSource
         foreach (int id in idsToClear) Clear(active[id], reason, realtimeNow);
     }
 
-    private void Publish(WorldTrack track, HazardLevel level, Transform player, bool sendValues, bool inputStale, float now, double realtimeNow)
+    private void Publish(WorldTrack track, HazardLevel level, Transform player, bool sendValues, bool inputStale, bool trackingLost, float now, double realtimeNow)
     {
         bool wasActive = active.TryGetValue(track.id, out HazardEvent last);
 
@@ -90,7 +93,7 @@ public class HazardEventPublisher : IHazardEventSource
             return;
         }
 
-        HazardEvidence evidence = GetEvidence(track, inputStale, now);
+        HazardEvidence evidence = GetEvidence(track, inputStale, trackingLost, now);
         if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence) return;
 
         // 수평 거리다. 사용자 위치가 눈높이라 3D 거리는 1.5m 아래로 내려가지 않아서, "바로 앞" 안내가 나오지 않는다.
@@ -162,8 +165,9 @@ public class HazardEventPublisher : IHazardEventSource
         }
     }
 
-    private static HazardEvidence GetEvidence(WorldTrack track, bool inputStale, float now)
+    private static HazardEvidence GetEvidence(WorldTrack track, bool inputStale, bool trackingLost, float now)
     {
+        if (trackingLost) return HazardEvidence.Stale;
         if (inputStale) return track.BehavesStatic ? HazardEvidence.Lost : HazardEvidence.Stale;
 
         // Lost인 트랙 중 움직이던 것만 WorldTracker.ExtrapolateLostTracks가 위치를 예측해 옮긴다.

@@ -321,6 +321,44 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(0.0, component.GetInputAgeSeconds(now), 0.5);
     }
 
+    // 트래킹이 끊긴 동안 온 결과로 트랙을 만들면 엉뚱한 곳에 경고가 난다.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void FramesAreIgnoredWhileTrackingIsLost(bool respondImmediately)
+    {
+        Set(component, "isTrackingLost", (System.Func<bool>)(() => true));
+
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), respondImmediately);
+
+        CollectionAssert.IsEmpty(component.GetWorldTracker().GetAllTracks());
+    }
+
+    [Test]
+    public void IgnoredFrameDoesNotCountAsAliveInput()
+    {
+        fake.RespondImmediately = true;
+        Invoke("Update");
+        Set(component, "isTrackingLost", (System.Func<bool>)(() => true));
+
+        captureClock = 105.0;
+        Invoke("Update");
+
+        Assert.AreEqual(6.0, component.GetInputAgeSeconds(106.0), 0.0001);
+    }
+
+    [Test]
+    public void DetectionResumesWhenTrackingRecovers()
+    {
+        bool lost = true;
+        Set(component, "isTrackingLost", (System.Func<bool>)(() => lost));
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+
+        lost = false;
+        Invoke("Update");
+
+        Assert.AreEqual(1, component.GetWorldTracker().GetAllTracks().Count);
+    }
+
     private void DetectCar(Rect bounds, bool respondImmediately)
     {
         fake.RespondImmediately = respondImmediately;

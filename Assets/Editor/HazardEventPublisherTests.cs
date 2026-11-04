@@ -21,6 +21,7 @@ public class HazardEventPublisherTests
 
     private float now;
     private double inputAge;
+    private bool trackingLost;
     private int nextId;
     private HazardEventPublisher publisher;
     private List<HazardEvent> events;
@@ -33,6 +34,7 @@ public class HazardEventPublisherTests
     {
         now = 10f;
         inputAge = 0.0;
+        trackingLost = false;
         nextId = 1;
         publisher = new HazardEventPublisher();
         events = new List<HazardEvent>();
@@ -397,10 +399,10 @@ public class HazardEventPublisherTests
         AddTrack("bollard", new Vector3(0f, 0f, 3f));
         LogAssert.Expect(LogType.Error, new Regex("위험 이벤트를 받는 쪽이 없어"));
 
-        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge);
+        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
         AddTrack("bollard", new Vector3(1f, 0f, 3f));
         now += Interval;
-        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge);
+        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
 
         Assert.AreEqual(2, unsubscribed.ActiveHazards.Count);
     }
@@ -421,13 +423,13 @@ public class HazardEventPublisherTests
             var managerPublisher = (HazardEventPublisher)typeof(HazardWarningManager).GetField("publisher", Private).GetValue(manager);
 
             AddTrack("bollard", new Vector3(0f, 0f, 3f));
-            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge);
+            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
             Assert.AreEqual(HazardLevel.Imminent, presenter.ActiveHazards.Single().Level);
             Assert.AreEqual(1, manager.ActiveHazards.Count);
 
             tracks.Clear();
             now += FrameTime;
-            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge);
+            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
             CollectionAssert.IsEmpty(presenter.ActiveHazards);
 
             typeof(HazardPresenter).GetMethod("OnDisable", Private).Invoke(presenter, null);
@@ -580,6 +582,64 @@ public class HazardEventPublisherTests
         Assert.AreEqual(HazardClearReason.InputUnavailable, events.Last().ClearReason);
     }
 
+    // 트래킹이 끊기면 사용자 위치를 믿을 수 없다. 입력 끊김과 달리 고정물까지의 거리도 틀리므로 Stale로 보낸다.
+    [TestCase("bollard")]
+    [TestCase("car")]
+    public void EveryHazardBecomesStaleWhenTrackingIsLost(string label)
+    {
+        AddTrack(label, new Vector3(0f, 0f, 3f));
+        Tick();
+        Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
+
+        trackingLost = true;
+        now += FrameTime;
+        Tick();
+
+        Assert.AreEqual(2, events.Count, "근거가 바뀌면 주기를 기다리지 않는다.");
+        Assert.AreEqual(HazardEvidence.Stale, events.Last().Evidence);
+        Assert.IsFalse(events.Last().GroundPositionWorld.HasValue);
+    }
+
+    [Test]
+    public void StoppedCarIsStaleWhenTrackingIsLost()
+    {
+        AddTrack("car", new Vector3(0f, 0f, 3f)).stillFrameCount = 3;
+        trackingLost = true;
+
+        Tick();
+
+        Assert.AreEqual(HazardEvidence.Stale, events.Single().Evidence);
+    }
+
+    [Test]
+    public void TrackRemovedWhileTrackingIsLostIsClearedAsInputUnavailable()
+    {
+        AddTrack("car", new Vector3(0f, 0f, 8f));
+        Tick();
+
+        tracks.Clear();
+        trackingLost = true;
+        now += FrameTime;
+        Tick();
+
+        Assert.AreEqual(HazardClearReason.InputUnavailable, events.Last().ClearReason);
+    }
+
+    [Test]
+    public void EvidenceReturnsAfterTrackingRecovers()
+    {
+        AddTrack("bollard", new Vector3(0f, 0f, 3f));
+        trackingLost = true;
+        Tick();
+
+        trackingLost = false;
+        now += FrameTime;
+        Tick();
+
+        Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
+        Assert.IsTrue(events.Last().GroundPositionWorld.HasValue);
+    }
+
     private WorldTrack AddTrack(string label, Vector3 position)
     {
         var track = new WorldTrack
@@ -604,12 +664,12 @@ public class HazardEventPublisherTests
         {
             now += frameTime;
             tracker.ExtrapolateLostTracks(frameTime);
-            publisher.Tick(tracker.GetAllTracks(), player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge);
+            publisher.Tick(tracker.GetAllTracks(), player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
         }
     }
 
     private void Tick()
     {
-        publisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge);
+        publisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
     }
 }

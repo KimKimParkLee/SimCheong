@@ -28,6 +28,7 @@ public class OnDeviceDetector : MonoBehaviour
     private float nextInferTime;
     private long nextFrameId = 1;
     private double? lastInputSeconds; // 마지막 성공 프레임의 캡처 시각. 탐지를 시작하기 전에는 비어 있다
+    private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
     public GameObject CylinderPrefab => cylinderPrefab;    // 에디터에서 가짜 위험을 띄울 때 FakeHazardDriver가 쓴다
@@ -93,6 +94,9 @@ public class OnDeviceDetector : MonoBehaviour
 
     private void HandleFrame(DetectionFrame frame)
     {
+        // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
+        if (isTrackingLost()) return;
+
         if (frame.Status != DetectionStatus.Failed) lastInputSeconds = frame.CapturedAtSeconds;
         processor.Process(frame, geoAnchorController.PlayerTransform.position);
     }
