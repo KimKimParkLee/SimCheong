@@ -65,6 +65,7 @@ public class HazardPresenter : MonoBehaviour
     public string LastSpoken { get; private set; } = "";
     public float CurrentPan => beeperAudio != null ? beeperAudio.panStereo : 0f; // -1 왼쪽 ~ 1 오른쪽
     public float NearDistance => nearDistance; // 상태 배너(HazardBanner)가 "바로 앞" 기준을 같게 쓰도록
+    public IReadOnlyCollection<HazardEvent> ActiveHazards => active.Values; // 바닥 위험 원(HazardFloorView)이 대상마다 그릴 때 쓴다
 
     void Awake()
     {

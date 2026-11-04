@@ -14,6 +14,7 @@ public static class HazardView
     private static readonly Color CautionColor = new Color(1f, 0.6f, 0f); // HazardWarningManager와 같은 주황
 
     private static readonly Dictionary<int, BlinkWarning> blinks = new Dictionary<int, BlinkWarning>();
+    private static bool visualsVisible = true;
 
     public static void Register(int trackId, GameObject visual)
     {
@@ -21,6 +22,23 @@ public static class HazardView
         var blink = visual.GetComponent<BlinkWarning>();
         if (blink == null) blink = visual.AddComponent<BlinkWarning>();
         blinks[trackId] = blink;
+        SetRenderersEnabled(visual, visualsVisible);
+    }
+
+    // 등록된 모습(원기둥)을 보이거나 숨긴다. 사용자 모드에서는 바닥 위험 원(HazardFloorView)이 대신하므로
+    // 원기둥은 개발자 모드에서만 보인다 (C-9). 나중에 등록되는 모습에도 같은 상태가 적용된다.
+    public static void SetVisualsVisible(bool visible)
+    {
+        visualsVisible = visible;
+        foreach (var blink in blinks.Values)
+        {
+            if (blink != null) SetRenderersEnabled(blink.gameObject, visible);
+        }
+    }
+
+    private static void SetRenderersEnabled(GameObject visual, bool enabled)
+    {
+        foreach (var r in visual.GetComponentsInChildren<Renderer>(true)) r.enabled = enabled;
     }
 
     public static void Unregister(int trackId)
