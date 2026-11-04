@@ -2881,6 +2881,12 @@ MonoBehaviour:
   tieDistance: 0.5
   repeatSeconds: 8
   minSpeechGapSeconds: 1.5
+  useStereoPan: 1
+  centerDeadZone: 5
+  minSidePan: 0.5
+  panFullAngle: 25
+  maxPan: 0.9
+  farVolume: 0.5
 --- !u!4 &1857733301
 Transform:
   m_ObjectHideFlags: 0
