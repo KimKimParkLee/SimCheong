@@ -161,28 +161,58 @@ public class CameraProjectionTests
         return display;
     }
 
-    [TestCase(200f, 96f)]   // 왼쪽 물체
-    [TestCase(1700f, 400f)] // 오른쪽 물체
+    [TestCase(0.2f, 0.1f)]  // 왼쪽 물체
+    [TestCase(0.83f, 0.9f)] // 오른쪽 물체
     public void IsMirroredFromLegacy_FalseForAssumedMatrix(float x, float y)
     {
         var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, PortraitDisplay(0.75f, 0.875f));
-        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y), 1920, 480, false), Is.False);
+        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y)), Is.False);
     }
 
-    [TestCase(200f, 96f)]
-    [TestCase(1700f, 400f)]
+    [TestCase(0.2f, 0.1f)]
+    [TestCase(0.83f, 0.9f)]
     public void IsMirroredFromLegacy_TrueWhenMatrixSignDiffers(float x, float y)
     {
-        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, MirroredPortraitDisplay());
-        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y), 1920, 480, false), Is.True);
-        Assert.That(projection.IsMirroredFromLegacy(new Vector2(x, y), 1920, 480, true), Is.False, "flipV를 켜면 다시 같은 쪽");
+        var mirrored = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, MirroredPortraitDisplay());
+        Assert.That(mirrored.IsMirroredFromLegacy(new Vector2(x, y)), Is.True);
+
+        var flipped = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, MirroredPortraitDisplay(), flipV: true);
+        Assert.That(flipped.IsMirroredFromLegacy(new Vector2(x, y)), Is.False, "flipV를 켜면 다시 같은 쪽");
     }
 
     [Test]
     public void IsMirroredFromLegacy_IgnoresCenter()
     {
         var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, MirroredPortraitDisplay());
-        Assert.That(projection.IsMirroredFromLegacy(new Vector2(960f, 250f), 1920, 480, false), Is.False);
+        Assert.That(projection.IsMirroredFromLegacy(new Vector2(0.52f, 0.5f)), Is.False);
+    }
+
+    // 회전 영상 픽셀 (rx, ry) → Bounds 점 (1 - rx/H, ry/W), OnDeviceDetector가 쓰던 점 (ry, H - rx). H=480, W=1920
+    [TestCase(0f, 0f)]
+    [TestCase(96f, 1700f)]
+    [TestCase(240f, 960f)]
+    [TestCase(480f, 1920f)]
+    public void BoundsPoint_MatchesDetectorPointConversions(float rx, float ry)
+    {
+        var boundsPoint = new Vector2(1f - rx / 480f, ry / 1920f);
+        var detectorPoint = new Vector2(ry, 480f - rx);
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, PortraitDisplay(1f, 1f));
+
+        Assert.That(Vector2.Distance(projection.BoundsPointToTextureUv(boundsPoint),
+            CameraProjection.DetectorPointToTextureUv(detectorPoint, 1920, 480, false)), Is.LessThan(1e-5f));
+        Assert.That(Vector2.Distance(CameraProjection.BoundsPointToLegacyViewport(boundsPoint),
+            CameraProjection.LegacyViewport(detectorPoint, 1920, 480)), Is.LessThan(1e-5f));
+    }
+
+    [Test]
+    public void BoundsPointToTextureUv_FlipVMatchesDetectorPointFlip()
+    {
+        var boundsPoint = new Vector2(1f - 96f / 480f, 1700f / 1920f);
+        var detectorPoint = new Vector2(1700f, 480f - 96f);
+        var projection = new CameraProjection(Vector3.zero, Quaternion.identity, camera.projectionMatrix, null, flipV: true);
+
+        Assert.That(Vector2.Distance(projection.BoundsPointToTextureUv(boundsPoint),
+            CameraProjection.DetectorPointToTextureUv(detectorPoint, 1920, 480, true)), Is.LessThan(1e-5f));
     }
 
     [Test]
