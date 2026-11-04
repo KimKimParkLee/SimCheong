@@ -2891,6 +2891,7 @@ GameObject:
   - component: {fileID: 1857733301}
   - component: {fileID: 1857733300}
   - component: {fileID: 1857733299}
+  - component: {fileID: 1857733302}
   m_Layer: 0
   m_Name: HazardPresenter
   m_TagString: Untagged
@@ -2956,6 +2957,24 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1857733302
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857733298}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3fdac3f23adb198468f0a816e251ab97, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HazardFloorView
+  presenter: {fileID: 0}
+  markerMaterial: {fileID: 2100000, guid: 0d8cbed0e5a9643b1953199f46cff74c, type: 2}
+  font: {fileID: 11400000, guid: 16325b5d4282a9342901764dc6b972b0, type: 2}
+  eyeHeight: 1.5
+  labelHeight: 2
+  labelFontSize: 4
 --- !u!1 &1909115034
 GameObject:
   m_ObjectHideFlags: 0
