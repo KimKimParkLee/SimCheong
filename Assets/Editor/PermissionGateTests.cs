@@ -44,4 +44,22 @@ public class PermissionGateTests
     {
         Assert.That(PermissionGate.Decide(hasCamera, hasLocation), Is.EqualTo(expected));
     }
+
+    [TestCase(PermissionGate.Result.CameraDenied, true, true, PermissionGate.Result.Granted)]
+    [TestCase(PermissionGate.Result.LocationDenied, true, true, PermissionGate.Result.Granted)]
+    [TestCase(PermissionGate.Result.CameraDenied, true, false, PermissionGate.Result.LocationDenied)] // 카메라만 허용하고 돌아옴
+    [TestCase(PermissionGate.Result.LocationDenied, false, true, PermissionGate.Result.CameraDenied)]
+    [TestCase(PermissionGate.Result.CameraDenied, false, false, PermissionGate.Result.CameraDenied)]  // 그대로 거부
+    public void Recheck_WhenDenied_UsesActualPermissionState(PermissionGate.Result current, bool hasCamera, bool hasLocation, PermissionGate.Result expected)
+    {
+        Assert.That(PermissionGate.Recheck(current, hasCamera, hasLocation), Is.EqualTo(expected));
+    }
+
+    [TestCase(PermissionGate.Result.Pending, true, true)]   // 권한 창의 답을 기다리는 중에는 콜백이 정한다
+    [TestCase(PermissionGate.Result.Pending, false, false)]
+    [TestCase(PermissionGate.Result.Granted, false, false)]
+    public void Recheck_WhenNotDenied_KeepsState(PermissionGate.Result current, bool hasCamera, bool hasLocation)
+    {
+        Assert.That(PermissionGate.Recheck(current, hasCamera, hasLocation), Is.EqualTo(current));
+    }
 }

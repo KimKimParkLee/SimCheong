@@ -13,6 +13,7 @@ using UnityEngine.Android;
 /// 요청을 시작하고, GPS 쪽은 IsResolved가 true가 될 때까지 기다리면 된다.
 ///
 /// 거부하면 음성(C-1 설계서 7.5의 V-PERM-* 문구)과 오류 진동으로 알린다.
+/// 거부한 뒤 설정에서 허용하고 앱으로 돌아오면 권한을 다시 확인해 State를 바꾼다.
 /// iOS는 Info.plist 설명 문구로 시스템이 처음 사용할 때 묻기 때문에 여기서는 바로 통과시킨다.
 /// </summary>
 public static class PermissionGate
@@ -23,12 +24,13 @@ public static class PermissionGate
     public static bool IsResolved => State != Result.Pending;
     public static bool IsGranted => State == Result.Granted;
 
-    /// <summary>권한 결과가 정해지는 순간 한 번 호출된다.</summary>
+    /// <summary>권한 결과가 정해지는 순간 호출된다. 거부 뒤 설정에서 바꾸고 돌아오면 바뀐 결과로 한 번 더 호출된다.</summary>
     public static event Action<Result> OnResolved;
 
     const string AskText = "카메라와 위치 권한을 허용해 주세요.";
-    const string CameraDeniedText = "카메라 권한이 없어서 안내할 수 없어요. 설정에서 카메라를 허용해 주세요.";
-    const string LocationDeniedText = "위치 권한이 없어서 안내할 수 없어요. 설정에서 위치를 허용해 주세요.";
+    // 뒤 문장은 임시다. 허용 뒤 앱을 끄지 않고 이어서 시작하게 되면 뺀다 (C-1 7.5 원문은 앞 문장까지).
+    const string CameraDeniedText = "카메라 권한이 없어서 안내할 수 없어요. 설정에서 카메라를 허용해 주세요. 허용한 뒤 앱을 다시 실행해 주세요.";
+    const string LocationDeniedText = "위치 권한이 없어서 안내할 수 없어요. 설정에서 위치를 허용해 주세요. 허용한 뒤 앱을 다시 실행해 주세요.";
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     static void RequestOnStartup()
@@ -43,6 +45,7 @@ public static class PermissionGate
         }
 
         TTSBridge.Speak(AskText, TTSBridge.Priority.Info);
+        Application.focusChanged += RecheckOnFocus;
 
         var permissions = new[] { Permission.Camera, Permission.FineLocation };
         var waiting = new AnswerTracker(permissions);
@@ -72,12 +75,30 @@ public static class PermissionGate
 
         Result result = Decide(Permission.HasUserAuthorizedPermission(Permission.Camera),
                                Permission.HasUserAuthorizedPermission(Permission.FineLocation));
-        if (result == Result.CameraDenied || result == Result.LocationDenied)
-        {
-            TTSBridge.Speak(result == Result.CameraDenied ? CameraDeniedText : LocationDeniedText, TTSBridge.Priority.Warning);
-            HapticsBridge.Vibrate(HapticsBridge.Error);
-        }
+        AnnounceIfDenied(result);
         Resolve(result);
+    }
+
+    // 설정에서 돌아오면 포커스가 다시 온다. 결과가 그대로면(계속 거부) 다시 알리지 않는다.
+    // 오류 화면에 있는 동안 반복 안내는 C-6에서 한다.
+    static void RecheckOnFocus(bool hasFocus)
+    {
+        if (!hasFocus) return;
+
+        Result result = Recheck(State, Permission.HasUserAuthorizedPermission(Permission.Camera),
+                                Permission.HasUserAuthorizedPermission(Permission.FineLocation));
+        if (result == State) return;
+
+        AnnounceIfDenied(result);
+        Resolve(result);
+    }
+
+    static void AnnounceIfDenied(Result result)
+    {
+        if (result != Result.CameraDenied && result != Result.LocationDenied) return;
+
+        TTSBridge.Speak(result == Result.CameraDenied ? CameraDeniedText : LocationDeniedText, TTSBridge.Priority.Warning);
+        HapticsBridge.Vibrate(HapticsBridge.Error);
     }
 #endif
 
@@ -87,6 +108,17 @@ public static class PermissionGate
         if (!hasCamera) return Result.CameraDenied;
         if (!hasLocation) return Result.LocationDenied;
         return Result.Granted;
+    }
+
+    /// <summary>
+    /// 앱으로 돌아왔을 때의 결과. 거부 상태일 때만 다시 정한다.
+    /// Pending은 아직 권한 창의 답을 기다리는 중이고(창이 닫혀도 포커스가 돌아온다),
+    /// Granted에서 설정으로 권한을 끄면 안드로이드가 앱 프로세스를 끝내서 여기로 오지 않는다.
+    /// </summary>
+    public static Result Recheck(Result current, bool hasCamera, bool hasLocation)
+    {
+        if (current != Result.CameraDenied && current != Result.LocationDenied) return current;
+        return Decide(hasCamera, hasLocation);
     }
 
     /// <summary>요청한 권한마다 답이 왔는지 센다. 모든 권한에 답이 오면 Answer가 true를 돌려준다.</summary>
