@@ -56,6 +56,10 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     private bool warnedProjectionFallback;
     private bool loggedCpuImageSize;
 
+    // 이번 주기의 단계별 시각. 추론까지 간 주기만 보고한다 (OnDeviceDetector도 캡처 실패 때는 보고하지 않았다).
+    private bool ranModels;
+    private float cycleStart, preprocessEnd, stockEnd, customEnd;
+
     public bool IsReady => cameraManager != null && modelsLoaded;
 
     public event Action<DetectionFrame> OnFrame;
@@ -76,6 +80,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         try
         {
             OnFrame?.Invoke(RunCycle(frameId));
+            ReportTimings();
         }
         finally
         {
@@ -84,8 +89,26 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         return true;
     }
 
+    // 후처리는 OnFrame에서 받는 쪽이 한 일(raycast, 추적, 판정)까지 포함한다. 지금 추론이 동기라 여기서 잴 수 있다.
+    // 비동기로 바꾸면(B-11) 전체 시간이 여러 프레임에 걸치므로 다시 봐야 한다.
+    private void ReportTimings()
+    {
+        if (!ranModels) return;
+
+        float end = Time.realtimeSinceStartup;
+        float preprocess = (preprocessEnd - cycleStart) * 1000f;
+        float stock = (stockEnd - preprocessEnd) * 1000f;
+        float custom = (customEnd - stockEnd) * 1000f;
+        float postprocess = (end - customEnd) * 1000f;
+        float total = (end - cycleStart) * 1000f;
+        PerformanceHUD.Instance?.ReportTiming(preprocess, stock, custom, postprocess, total);
+        MetricsLogger.ReportDetection(preprocess, stock, custom, postprocess, total);
+    }
+
     private DetectionFrame RunCycle(long frameId)
     {
+        cycleStart = Time.realtimeSinceStartup;
+        ranModels = false;
         double capturedAt = Time.realtimeSinceStartupAsDouble;
         results.Clear();
         modelStatuses.Clear();
@@ -109,8 +132,12 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         Vector2Int imageSize = rotatedTex != null ? new Vector2Int(rotatedTex.width, rotatedTex.height) : Vector2Int.zero;
         if (input != null && modelsLoaded)
         {
+            ranModels = true;
+            preprocessEnd = Time.realtimeSinceStartup;
             RunModel(input, ModelKeys.Stock, stockLabels, stockConfThreshold, false, scale, padX, padY, imageSize);
+            stockEnd = Time.realtimeSinceStartup;
             RunModel(input, ModelKeys.Custom, customLabels, customConfThreshold, true, scale, padX, padY, imageSize);
+            customEnd = Time.realtimeSinceStartup;
         }
         else
         {
