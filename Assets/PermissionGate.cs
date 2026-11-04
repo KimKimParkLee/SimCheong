@@ -28,9 +28,10 @@ public static class PermissionGate
     public static event Action<Result> OnResolved;
 
     const string AskText = "카메라와 위치 권한을 허용해 주세요.";
-    // 뒤 문장은 임시다. 허용 뒤 앱을 끄지 않고 이어서 시작하게 되면 뺀다 (C-1 7.5 원문은 앞 문장까지).
+    // 카메라의 뒤 문장은 임시다. 나중에 허용했을 때 AR 세션이 카메라를 다시 잡는지 폰으로 확인되면 뺀다 (C-1 7.5 원문은 앞 문장까지).
+    // 위치는 허용하면 GeoAnchorController가 이어서 시작해서(#50) 원문 그대로 쓴다.
     const string CameraDeniedText = "카메라 권한이 없어서 안내할 수 없어요. 설정에서 카메라를 허용해 주세요. 허용한 뒤 앱을 다시 실행해 주세요.";
-    const string LocationDeniedText = "위치 권한이 없어서 안내할 수 없어요. 설정에서 위치를 허용해 주세요. 허용한 뒤 앱을 다시 실행해 주세요.";
+    const string LocationDeniedText = "위치 권한이 없어서 안내할 수 없어요. 설정에서 위치를 허용해 주세요.";
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     static void RequestOnStartup()
