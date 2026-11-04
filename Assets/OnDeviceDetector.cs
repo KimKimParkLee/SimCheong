@@ -99,6 +99,7 @@ public class OnDeviceDetector : MonoBehaviour
     private bool loggedCpuImageSize;
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
+    public GameObject CylinderPrefab => cylinderPrefab;    // 에디터에서 가짜 위험을 띄울 때 FakeHazardDriver가 쓴다
     public Texture2D GetLatestRotatedTex() => rotatedTex;   // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
 
     void Start()
