@@ -262,7 +262,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
 
         // 왼쪽 위 구석(개발자 모드 전환 영역)을 피해서 조금 아래에서 시작한다
         float x = 20f, y = Screen.height * 0.22f, w = 420f, h = 52f, gap = 8f;
-        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 7 * (h + gap) + 210f), "");
+        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 7 * (h + gap) + 250f), "");
 
         if (GUI.Button(new Rect(x, y, w, h), "① 정면 자동차가 다가옴", buttonStyle)) ScenarioCarApproaching(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "② 왼쪽 앞 사람이 멈춰 있음", buttonStyle)) ScenarioPersonStopped(); y += h + gap;
@@ -282,8 +282,9 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             string level = hz.level == HazardLevel.Imminent ? "위험" : hz.level == HazardLevel.Caution ? "주의" : "없음";
             status += $"{star}{HazardPresenter.GetSpokenLabel(hz.label)} {level} {hz.distance:F1}m {hz.bearing:F0}° {hz.evidence}\n";
         }
-        status += $"마지막 음성: {(presenter != null ? presenter.LastSpoken : "(HazardPresenter 없음)")}";
-        GUI.Label(new Rect(x, y, w, 200f), status, labelStyle);
+        status += $"마지막 음성: {(presenter != null ? presenter.LastSpoken : "(HazardPresenter 없음)")}\n";
+        if (presenter != null && top.HasValue) status += $"비프 좌우: {presenter.CurrentPan:+0.00;-0.00;0.00} (- 왼쪽 / + 오른쪽)";
+        GUI.Label(new Rect(x, y, w, 240f), status, labelStyle);
     }
 
     // 개발자 모드일 때만, 그리고 로딩이 끝난 뒤에만 보인다 (로딩 중에는 안내 글씨를 가리고, 가짜 위험을 만들어도 위치가 맞지 않음)

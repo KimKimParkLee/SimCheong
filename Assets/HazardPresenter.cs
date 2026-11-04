@@ -11,6 +11,9 @@ using UnityEngine;
 ///     위험이 계속되면 8초마다, 또는 거리가 마지막 안내의 절반 이하로 줄면 다시 말하고, 1.5m 안으로 들어오면
 ///     "바로 앞 자동차"라고 한 번 더 말한다. 문장 사이는 최소 1.5초를 둔다 (C-1 5·6장).
 ///   - 진동: 위험을 처음 안내할 때 짧게 3번(Danger), 1.5m 안에 있는 동안 0.5초마다 톡(Near) (C-1 9장).
+///   - 비프의 좌우는 스테레오(panStereo)로 직접 정한다 (C-1 8장). 3D 소리는 각도가 작으면 좌우 차이가 거의 없어서,
+///     정면(±5°)만 가운데로 두고, 조금이라도 옆이면 확실히 한쪽으로 치우치게 한다 (25° 이상이면 거의 끝). 거리 볼륨도 직접 정하고,
+///     멀어도 일정 크기 아래로는 줄이지 않는다. useStereoPan을 끄면 예전 3D 방식으로 돌아간다 (C-13 비교용).
 ///   - Lost/Predicted는 안 보일 뿐 안전하다는 뜻이 아니라서 경고를 유지하고, Stale(입력 자체가 오래됨)은 비프에서 뺀다.
 ///   - Cleared는 이유와 상관없이 비프·깜빡임만 멈춘다. "지나갔어요" 같은 안내는 하지 않는다.
 ///
@@ -28,6 +31,12 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float tieDistance = 0.5f; // 거리 차이가 이 안이면 더 빨리 다가오는 쪽을 1등으로 본다
     [SerializeField] private float repeatSeconds = 8f; // 위험이 계속되면 이 간격으로 다시 안내
     [SerializeField] private float minSpeechGapSeconds = 1.5f; // 문장 사이 최소 간격. 연달아 말하면 알아듣기 어렵다
+    [SerializeField] private bool useStereoPan = true; // 끄면 예전처럼 물체 위치에서 나는 3D 소리 (비교 테스트용)
+    [SerializeField] private float centerDeadZone = 5f; // 이 각도 안이면 가운데 (정말 정면인 것만)
+    [SerializeField] private float minSidePan = 0.5f; // 가운데를 벗어나면 바로 이만큼은 치우친다 - 조금 옆인데 가운데처럼 들리지 않게
+    [SerializeField] private float panFullAngle = 25f; // 이 각도 이상이면 한쪽 끝까지
+    [SerializeField] private float maxPan = 0.9f; // 한쪽 이어폰만 쓰는 사용자도 있어서, 반대쪽 소리를 완전히 없애지 않는다
+    [SerializeField] private float farVolume = 0.5f; // 멀리 있어도 이 비율 아래로는 줄이지 않는다 (위험 비프는 잘 들려야 함)
 
     // 트랙별 마지막 안내. 다시 안내할지(시간·거리) 판단하는 데 쓴다.
     private struct Announcement
@@ -54,6 +63,7 @@ public class HazardPresenter : MonoBehaviour
     // 디버그 표시용 (FakeHazardEventSource 화면에 보여준다)
     public HazardEvent? CurrentTop { get; private set; }
     public string LastSpoken { get; private set; } = "";
+    public float CurrentPan => beeperAudio != null ? beeperAudio.panStereo : 0f; // -1 왼쪽 ~ 1 오른쪽
 
     void Awake()
     {
@@ -151,7 +161,19 @@ public class HazardPresenter : MonoBehaviour
         float beepDistance = distance < nearDistance ? 0f : distance; // HazardBeeper는 0.5m 이하에서 가장 짧은 간격
 
         bool imminent = top.Level == HazardLevel.Imminent;
-        beeperAudio.volume = imminent ? 1f : cautionVolume;
+        float baseVolume = imminent ? 1f : cautionVolume;
+        if (useStereoPan)
+        {
+            beeperAudio.spatialBlend = 0f; // 2D 소리: 좌우와 크기를 아래에서 직접 정한다
+            beeperAudio.panStereo = GetStereoPan(top, origin, position);
+            beeperAudio.volume = baseVolume * Mathf.Lerp(1f, farVolume, Mathf.InverseLerp(2f, 15f, distance));
+        }
+        else
+        {
+            beeperAudio.spatialBlend = 1f; // 3D 소리: 물체 위치와 AudioListener 방향으로 정해진다 (HazardBeeper 기본)
+            beeperAudio.panStereo = 0f;
+            beeperAudio.volume = baseVolume;
+        }
         beeper.UpdateBeeping(beepDistance, inHallway: imminent);
 
         UpdateVoiceAndHaptics(top, knownDistance);
@@ -219,6 +241,31 @@ public class HazardPresenter : MonoBehaviour
         HapticsBridge.CancelVibration();
         nearVibrating = false;
         Debug.Log("[HazardPresenter] 바로 앞 진동 멈춤");
+    }
+
+    // 정면 기준 각도를 좌우 비율로. 각도가 없으면 위치에서 계산하고, 그것도 없으면 가운데.
+    private float GetStereoPan(HazardEvent e, Transform origin, Vector3 position)
+    {
+        float? bearing = e.BearingDegrees;
+        if (!bearing.HasValue && origin != null)
+        {
+            Vector3 forward = origin.forward;
+            forward.y = 0f;
+            Vector3 toTarget = position - origin.position;
+            toTarget.y = 0f;
+            if (forward.sqrMagnitude > 0.0001f && toTarget.sqrMagnitude > 0.0001f)
+                bearing = Vector3.SignedAngle(forward, toTarget, Vector3.up); // 오른쪽이 +
+        }
+        if (!bearing.HasValue) return 0f;
+
+        // 가운데 영역(±5°)만 가운데로 두고, 벗어나면 바로 0.5만큼 치우친 뒤 25°에서 0.9까지 늘린다.
+        // 각도에 그냥 비례시키면 10~25°처럼 "조금 옆"인 대상이 가운데와 잘 구분되지 않았다.
+        float angle = Mathf.DeltaAngle(0f, bearing.Value);
+        float abs = Mathf.Abs(angle);
+        if (abs <= centerDeadZone) return 0f;
+
+        float t = Mathf.InverseLerp(centerDeadZone, Mathf.Max(panFullAngle, centerDeadZone + 1f), abs);
+        return Mathf.Sign(angle) * Mathf.Lerp(minSidePan, maxPan, t);
     }
 
     // 가장 위험한 대상 하나. Stale은 입력 자체가 오래된 값이라 고르지 않는다.
