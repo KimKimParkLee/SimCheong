@@ -103,6 +103,82 @@ public class GeoAnchorPhaseTests
         Assert.IsTrue(controller.IsFullyReady);
     }
 
+    // #75: 실제 사용자 빌드에서는 저장된 좌표로 안내를 시작하면 안 된다.
+    [TestCase(false, true, false, false, false)] // 실제 폰, 사용자 빌드
+    [TestCase(true, true, false, false, true)] // 실제 폰, 시연 설정
+    [TestCase(false, false, false, false, true)] // GPS를 끈 설정
+    [TestCase(false, true, true, false, true)] // 에디터
+    [TestCase(true, true, true, true, false)] // 에디터에서 GPS 실패 안내 확인 중
+    public void FallbackIsAllowedOnlyOutsideUserBuilds(bool allowFallback, bool useGps, bool isEditor, bool simulating, bool expected)
+    {
+        Assert.AreEqual(expected, GeoAnchorController.CanUseFallback(allowFallback, useGps, isEditor, simulating));
+    }
+
+    [Test]
+    public void GpsFailureDoesNotStartGuidance()
+    {
+        IEnumerator start = StartWithGpsFailure();
+
+        for (int retry = 0; retry < 5; retry++)
+        {
+            Assert.IsTrue(start.MoveNext(), "포기하지 않고 계속 다시 시도해야 한다.");
+            Assert.IsInstanceOf<WaitForSeconds>(start.Current);
+            Assert.AreEqual(AppPhase.GpsFailed, controller.AnchorPhase);
+            Assert.IsFalse(controller.IsUsingFallbackLocation);
+            Assert.IsFalse(controller.IsAnchored);
+        }
+    }
+
+    [Test]
+    public void GpsRecoveryContinuesWithRealLocation()
+    {
+        IEnumerator start = StartWithGpsFailure();
+        Assert.IsTrue(start.MoveNext());
+        Assert.AreEqual(AppPhase.GpsFailed, controller.AnchorPhase);
+
+        SetField("gpsFix", ((double, double, double)?)(127.5, 36.5, 90.0));
+
+        Assert.IsTrue(start.MoveNext(), "지도 로딩을 기다린다.");
+        Assert.AreEqual(AppPhase.HoldingStill, controller.AnchorPhase);
+        Assert.IsFalse(controller.IsUsingFallbackLocation, "GPS로 복구했으니 폴백이 아니다.");
+
+        while (start.MoveNext()) { }
+
+        Assert.IsTrue(controller.IsAnchored);
+        Assert.IsFalse(controller.IsUsingFallbackLocation);
+        Assert.AreEqual(127.5, (double)typeof(GeoAnchorController).GetField("startLon", Private).GetValue(controller));
+        Assert.AreEqual(36.5, (double)typeof(GeoAnchorController).GetField("startLat", Private).GetValue(controller));
+    }
+
+    // 에디터에서 안내를 확인한 뒤 끄면 앱을 다시 켜지 않아도 이어서 진행한다.
+    [Test]
+    public void StoppingEditorSimulationContinuesWithFallback()
+    {
+        IEnumerator start = StartWithGpsFailure();
+        Assert.IsTrue(start.MoveNext());
+
+        SetField("editorSimulateGpsFailure", false);
+
+        for (int step = 0; step < 50 && controller.AnchorPhase == AppPhase.GpsFailed; step++)
+        {
+            Assert.IsTrue(start.MoveNext());
+        }
+
+        Assert.AreEqual(AppPhase.HoldingStill, controller.AnchorPhase);
+        Assert.IsTrue(controller.IsUsingFallbackLocation);
+    }
+
+    private IEnumerator StartWithGpsFailure()
+    {
+        location.Position = new ArcGISPoint(127.0, 36.0, 0, ArcGISSpatialReference.WGS84());
+        SetField("useGps", true);
+        SetField("editorSimulateGpsFailure", true);
+        IEnumerator start = InvokeStart();
+        Assert.IsTrue(start.MoveNext());
+        SetPermissionState(PermissionGate.Result.Granted);
+        return start;
+    }
+
     private IEnumerator InvokeStart()
     {
         return (IEnumerator)typeof(GeoAnchorController).GetMethod("Start", Private).Invoke(controller, null);
