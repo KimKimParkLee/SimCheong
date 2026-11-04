@@ -6,8 +6,11 @@ using UnityEngine;
 /// 규칙은 C-1 설계서 4~6장을 따른다.
 ///   - 비프는 한 번에 하나: 가장 위험한 대상만 울린다 (단계 → 거리 → 다가오는 속도 순으로 고름).
 ///     물체마다 따로 울리면 여러 개일 때 소리가 겹쳐서 어느 쪽이 위험한지 구분이 안 된다.
-///   - 음성은 위험(Imminent)에 새로 들어간 대상이 1등일 때만 말하고, 같은 대상 이름은 4초 동안 다시 말하지 않는다.
-///     사람 여러 명이 서 있어도 "사람 주의"가 계속 나오지 않게 하기 위함.
+///   - 음성은 1등 대상이 위험(Imminent)일 때만 "정면 5미터 자동차"처럼 방향·거리·대상으로 말한다 (C-1 7장).
+///     같은 대상 이름의 첫 안내는 4초 동안 다시 하지 않는다 - 사람 여러 명이 서 있어도 계속 말하지 않게 하기 위함.
+///     위험이 계속되면 8초마다, 또는 거리가 마지막 안내의 절반 이하로 줄면 다시 말하고, 1.5m 안으로 들어오면
+///     "바로 앞 자동차"라고 한 번 더 말한다. 문장 사이는 최소 1.5초를 둔다 (C-1 5·6장).
+///   - 진동: 위험을 처음 안내할 때 짧게 3번(Danger), 1.5m 안에 있는 동안 0.5초마다 톡(Near) (C-1 9장).
 ///   - Lost/Predicted는 안 보일 뿐 안전하다는 뜻이 아니라서 경고를 유지하고, Stale(입력 자체가 오래됨)은 비프에서 뺀다.
 ///   - Cleared는 이유와 상관없이 비프·깜빡임만 멈춘다. "지나갔어요" 같은 안내는 하지 않는다.
 ///
@@ -23,10 +26,23 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float speechCooldownSeconds = 4f;
     [SerializeField] private float nearDistance = 1.5f; // 이보다 가까우면 "바로 앞" - 비프를 가장 짧은 간격으로 낸다
     [SerializeField] private float tieDistance = 0.5f; // 거리 차이가 이 안이면 더 빨리 다가오는 쪽을 1등으로 본다
+    [SerializeField] private float repeatSeconds = 8f; // 위험이 계속되면 이 간격으로 다시 안내
+    [SerializeField] private float minSpeechGapSeconds = 1.5f; // 문장 사이 최소 간격. 연달아 말하면 알아듣기 어렵다
+
+    // 트랙별 마지막 안내. 다시 안내할지(시간·거리) 판단하는 데 쓴다.
+    private struct Announcement
+    {
+        public float time;
+        public float distance;
+        public bool near;
+    }
 
     private IHazardEventSource source;
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly Dictionary<string, float> lastSpokenTimeByLabel = new Dictionary<string, float>();
+    private readonly Dictionary<int, Announcement> announced = new Dictionary<int, Announcement>();
+    private float lastSpeechTime = -999f;
+    private bool nearVibrating = false;
 
     private HazardBeeper beeper;
     private AudioSource beeperAudio;
@@ -57,48 +73,40 @@ public class HazardPresenter : MonoBehaviour
             return;
         }
 
-        source.HazardChanged += OnHazardChanged;
+        source.HazardChanged += Apply;
 
-        // 늦게 켜졌으면 지금 활성인 위험부터 받는다. 이미 진행 중인 위험이라 음성은 내지 않고 비프·깜빡임만 맞춘다.
+        // 늦게 켜졌으면 지금 활성인 위험부터 받는다. 음성·진동은 Update에서 1등 대상 기준으로 정한다.
         if (source.ActiveHazards != null)
         {
-            foreach (var e in source.ActiveHazards) Apply(e, allowSpeech: false);
+            foreach (var e in source.ActiveHazards) Apply(e);
         }
     }
 
     void OnDisable()
     {
-        if (source != null) source.HazardChanged -= OnHazardChanged;
+        if (source != null) source.HazardChanged -= Apply;
 
         foreach (var id in active.Keys) HazardView.Show(id, HazardLevel.None);
         active.Clear();
+        announced.Clear();
         StopBeeper();
+        StopNearVibration();
         CurrentTop = null;
     }
 
-    private void OnHazardChanged(HazardEvent e) => Apply(e, allowSpeech: true);
-
-    private void Apply(HazardEvent e, bool allowSpeech)
+    private void Apply(HazardEvent e)
     {
         if (e.Change == HazardChange.Cleared || e.Level == HazardLevel.None)
         {
             active.Remove(e.TrackId);
+            announced.Remove(e.TrackId);
             HazardView.Show(e.TrackId, HazardLevel.None);
             if (beepingTrackId == e.TrackId) StopBeeper();
             return;
         }
 
-        bool enteredImminent = e.Level == HazardLevel.Imminent &&
-                               (e.Change == HazardChange.Raised || e.PreviousLevel != HazardLevel.Imminent);
-
         active[e.TrackId] = e;
         HazardView.Show(e.TrackId, e.Level);
-
-        if (allowSpeech && enteredImminent)
-        {
-            HazardEvent? top = PickTop();
-            if (top.HasValue && top.Value.TrackId == e.TrackId) TrySpeak(e);
-        }
     }
 
     void Update()
@@ -118,6 +126,7 @@ public class HazardPresenter : MonoBehaviour
         if (!CurrentTop.HasValue)
         {
             StopBeeper();
+            StopNearVibration();
             return;
         }
 
@@ -134,12 +143,82 @@ public class HazardPresenter : MonoBehaviour
         Vector3 position = EstimatePosition(top, origin);
         beeper.transform.position = position;
 
-        float distance = top.DistanceMeters ?? (origin != null ? Vector3.Distance(position, origin.position) : 8f);
+        // 거리를 모르면(거리도 바닥 위치도 없음) 음성에는 숫자를 넣지 않고, 비프는 느린 간격으로 낸다
+        float? knownDistance = top.DistanceMeters;
+        if (!knownDistance.HasValue && top.GroundPositionWorld.HasValue && origin != null)
+            knownDistance = Vector3.Distance(position, origin.position);
+        float distance = knownDistance ?? 8f;
         float beepDistance = distance < nearDistance ? 0f : distance; // HazardBeeper는 0.5m 이하에서 가장 짧은 간격
 
         bool imminent = top.Level == HazardLevel.Imminent;
         beeperAudio.volume = imminent ? 1f : cautionVolume;
         beeper.UpdateBeeping(beepDistance, inHallway: imminent);
+
+        UpdateVoiceAndHaptics(top, knownDistance);
+    }
+
+    // 1등 대상 기준으로 음성·진동을 정한다. 주의 단계는 비프만 낸다.
+    private void UpdateVoiceAndHaptics(HazardEvent top, float? distance)
+    {
+        bool imminent = top.Level == HazardLevel.Imminent;
+        bool near = imminent && distance.HasValue && distance.Value < nearDistance;
+
+        // 바로 앞에 있는 동안 0.5초마다 톡. 멀어지거나 1등이 위험이 아니게 되면 멈춘다.
+        if (near && !nearVibrating)
+        {
+            HapticsBridge.Vibrate(HapticsBridge.Near, repeat: true);
+            nearVibrating = true;
+        }
+        else if (!near)
+        {
+            StopNearVibration();
+        }
+
+        if (!imminent) return;
+        if (Time.time - lastSpeechTime < minSpeechGapSeconds) return;
+
+        if (!announced.TryGetValue(top.TrackId, out Announcement last))
+        {
+            // 처음 안내. 같은 대상 이름을 방금 말했으면(쿨다운) 기다린다.
+            string label = top.Label ?? "";
+            if (lastSpokenTimeByLabel.TryGetValue(label, out float t) && Time.time - t < speechCooldownSeconds) return;
+
+            Speak(top, distance);
+            if (!near) HapticsBridge.Vibrate(HapticsBridge.Danger); // 바로 앞이면 Near 반복이 이미 울리고 있다
+            return;
+        }
+
+        // 다시 안내: 바로 앞에 처음 들어왔을 때, 또는 실제로 보이는 대상이 8초 지났거나 거리가 절반 이하로 줄었을 때.
+        // Lost/Predicted는 마지막으로 본 거리라서 새 숫자를 말하지 않는다.
+        bool becameNear = near && !last.near;
+        bool observed = top.Evidence == HazardEvidence.Observed;
+        bool timeToRepeat = Time.time - last.time >= repeatSeconds;
+        bool halved = distance.HasValue && distance.Value <= last.distance * 0.5f;
+        if (becameNear || (observed && (timeToRepeat || halved))) Speak(top, distance);
+    }
+
+    private void Speak(HazardEvent e, float? distance)
+    {
+        string text = BuildDangerPhrase(e, distance);
+        TTSBridge.Speak(text, TTSBridge.Priority.Urgent); // 위험 경고는 다른 안내를 끊고 바로 말한다
+
+        lastSpeechTime = Time.time;
+        lastSpokenTimeByLabel[e.Label ?? ""] = Time.time;
+        announced[e.TrackId] = new Announcement
+        {
+            time = Time.time,
+            distance = distance ?? float.MaxValue,
+            near = distance.HasValue && distance.Value < nearDistance
+        };
+        LastSpoken = text;
+    }
+
+    private void StopNearVibration()
+    {
+        if (!nearVibrating) return;
+        HapticsBridge.CancelVibration();
+        nearVibrating = false;
+        Debug.Log("[HazardPresenter] 바로 앞 진동 멈춤");
     }
 
     // 가장 위험한 대상 하나. Stale은 입력 자체가 오래된 값이라 고르지 않는다.
@@ -168,21 +247,35 @@ public class HazardPresenter : MonoBehaviour
         return sa > sb;
     }
 
-    private void TrySpeak(HazardEvent e)
+    // "{방향} {거리} {대상}" (C-1 7.1). 1.5m 안이면 "바로 앞 {대상}", 방향·거리를 모르면 "{대상} 주의".
+    public string BuildDangerPhrase(HazardEvent e, float? distance)
     {
-        string label = e.Label ?? "";
-        if (lastSpokenTimeByLabel.TryGetValue(label, out float last) && Time.time - last < speechCooldownSeconds) return;
+        string target = GetSpokenLabel(e.Label);
+        if (distance.HasValue && distance.Value < nearDistance) return $"바로 앞 {target}";
 
-        string text = BuildDangerPhrase(e);
-        TTSBridge.Speak(text, TTSBridge.Priority.Urgent); // 위험 경고는 다른 안내를 끊고 바로 말한다
-        lastSpokenTimeByLabel[label] = Time.time;
-        LastSpoken = text;
+        var parts = new List<string>();
+        if (e.BearingDegrees.HasValue) parts.Add(GetDirectionWord(e.BearingDegrees.Value));
+        if (distance.HasValue) parts.Add(GetDistanceWord(distance.Value));
+        if (parts.Count == 0) return $"{target} 주의";
+
+        parts.Add(target);
+        return string.Join(" ", parts);
     }
 
-    // C-7에서 "정면 5미터 자동차" 형식으로 바꿀 자리. 지금은 기존 문구를 그대로 쓴다.
-    private string BuildDangerPhrase(HazardEvent e)
+    // 사용자 정면 기준 수평 각도(오른쪽 +)를 말로 (C-1 7.2). 복도 판정상 뒤쪽 물체는 오지 않는다.
+    public static string GetDirectionWord(float bearingDegrees)
     {
-        return $"{GetSpokenLabel(e.Label)} 주의";
+        float a = Mathf.DeltaAngle(0f, bearingDegrees); // -180~180으로 맞춘다
+        if (Mathf.Abs(a) <= 15f) return "정면";
+        if (a > 0f) return a <= 45f ? "오른쪽 앞" : "오른쪽";
+        return a >= -45f ? "왼쪽 앞" : "왼쪽";
+    }
+
+    // 10m까지는 1m 단위, 그보다 멀면 5m 단위로 반올림한다 (C-1 7.3). 1.5m 미만은 "바로 앞"으로 따로 처리한다.
+    public static string GetDistanceWord(float meters)
+    {
+        int rounded = meters <= 10f ? Mathf.RoundToInt(meters) : Mathf.RoundToInt(meters / 5f) * 5;
+        return $"{rounded}미터";
     }
 
     // 탐지 라벨(계약상 소문자)을 한국어로. 지금 코드에 남아 있는 대문자 라벨도 같이 받는다. (C-1 7.4)
