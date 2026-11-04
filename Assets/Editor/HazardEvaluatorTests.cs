@@ -12,16 +12,19 @@ public class HazardEvaluatorTests
     private const float HallwayHalfWidth = 2f;
     private const float StaticImminentDistance = 5f;
     private const float WalkSpeed = 1.4f;
+    private const float HoldSeconds = 1f;
 
     private float now;
     private WorldTracker tracker;
     private GameObject playerObject;
     private Transform player;
+    private bool imminentSeen;
 
     [SetUp]
     public void SetUp()
     {
         now = 10f;
+        imminentSeen = false;
         tracker = new WorldTracker(() => now);
         playerObject = new GameObject("#41 Player");
         player = playerObject.transform;
@@ -184,6 +187,57 @@ public class HazardEvaluatorTests
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
     }
 
+    // #51: HazardWarningManager처럼 매 프레임 판정하면서, 서 있는 사람이 한 번 살짝 움직이는 상황을 재현한다.
+    [Test]
+    public void StandingPersonSmallMoveStaysImminent()
+    {
+        Vector3 position = new Vector3(0f, 0f, 4f);
+        WorldTrack track = null;
+        for (int i = 0; i < 5; i++) track = ObserveEvaluatingEveryFrame("person", position, track);
+        Assert.AreEqual(HazardDecision.Imminent, EvaluateWithHold(track));
+
+        Vector3 moved = position + Vector3.forward * 0.4f;
+        ObserveEvaluatingEveryFrame("person", moved, track);
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track), "정차 판정은 바로 풀린다. 유지가 필요한 이유다.");
+
+        for (int i = 0; i < 4; i++) ObserveEvaluatingEveryFrame("person", moved, track);
+
+        Assert.IsTrue(track.BehavesStatic);
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void ImminentHoldKeepsLevelUntilHoldEnds()
+    {
+        var track = new WorldTrack();
+
+        Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.ApplyImminentHold(track, HazardDecision.Imminent, 10f, HoldSeconds));
+        Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.ApplyImminentHold(track, HazardDecision.LowTone, 10.9f, HoldSeconds));
+        Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.ApplyImminentHold(track, HazardDecision.None, 10.9f, HoldSeconds));
+        Assert.AreEqual(HazardDecision.LowTone, HazardEvaluator.ApplyImminentHold(track, HazardDecision.LowTone, 11.1f, HoldSeconds));
+        Assert.AreEqual(HazardDecision.None, HazardEvaluator.ApplyImminentHold(track, HazardDecision.None, 11.1f, HoldSeconds));
+    }
+
+    [Test]
+    public void ImminentHoldRestartsWhileStillImminent()
+    {
+        var track = new WorldTrack();
+
+        HazardEvaluator.ApplyImminentHold(track, HazardDecision.Imminent, 10f, HoldSeconds);
+        HazardEvaluator.ApplyImminentHold(track, HazardDecision.Imminent, 10.8f, HoldSeconds);
+
+        Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.ApplyImminentHold(track, HazardDecision.LowTone, 11.5f, HoldSeconds));
+    }
+
+    [TestCase(HazardDecision.LowTone)]
+    [TestCase(HazardDecision.None)]
+    public void ImminentHoldDoesNotRaiseWithoutPriorImminent(HazardDecision decision)
+    {
+        var track = new WorldTrack();
+
+        Assert.AreEqual(decision, HazardEvaluator.ApplyImminentHold(track, decision, 10f, HoldSeconds));
+    }
+
     // 8m/s에서 서서히 감속해 z=4에 멈춘 차. 정차 판정이 날 때까지 계속 관측한다.
     private WorldTrack BrakeToStopAt4Meters()
     {
@@ -212,6 +266,30 @@ public class HazardEvaluatorTests
     {
         AdvanceFrames();
         tracker.UpdateStatesAndRemove(30f, player.position, null);
+    }
+
+    // 프레임마다 유지 시간을 적용해 판정한다. 이미 긴박이었던 트랙은 한 프레임도 풀리면 안 된다.
+    private WorldTrack ObserveEvaluatingEveryFrame(string label, Vector3 position, WorldTrack track)
+    {
+        for (int i = 0; i < FramesPerCycle; i++)
+        {
+            now += FrameTime;
+            tracker.ExtrapolateLostTracks(FrameTime);
+            if (track == null) continue;
+
+            HazardDecision decision = EvaluateWithHold(track);
+            if (imminentSeen) Assert.AreEqual(HazardDecision.Imminent, decision, "긴박이 중간에 풀렸다.");
+            if (decision == HazardDecision.Imminent) imminentSeen = true;
+        }
+
+        var (observed, _) = tracker.Update(label, position, ObstaclePlacer.IsStaticClass(label), player.position);
+        tracker.UpdateStatesAndRemove(30f, player.position, null);
+        return observed;
+    }
+
+    private HazardDecision EvaluateWithHold(WorldTrack track)
+    {
+        return HazardEvaluator.ApplyImminentHold(track, Evaluate(track), now, HoldSeconds);
     }
 
     private void AdvanceFrames()
