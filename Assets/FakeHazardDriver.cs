@@ -128,6 +128,7 @@ public class FakeHazardDriver : MonoBehaviour
         WorldTracker tracker = detector.GetWorldTracker();
         foreach (WorldTrack track in new List<WorldTrack>(tracker.GetAllTracks()))
         {
+            HazardView.Unregister(track.id);
             if (track.instance != null) Destroy(track.instance);
             if (track.labelObj != null) Destroy(track.labelObj);
             tracker.RemoveTrack(track);

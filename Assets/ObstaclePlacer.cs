@@ -164,10 +164,14 @@ public static class ObstaclePlacer
             mainText.text = labelText;
             shadowText.text = labelText;
 
+            // 사용자 모드에서 원기둥과 함께 숨겨지도록 자식으로 둔다. 월드 크기는 유지되어 글자가 찌그러지지 않는다.
+            labelObj.transform.SetParent(instance.transform, worldPositionStays: true);
+
             track.instance = instance;
             track.labelObj = labelObj;
             track.labelText = mainText;
             track.shadowLabelText = shadowText;
+            HazardView.Register(track.id, instance); // 깜빡임과 표시 여부는 C(HazardView)가 트랙 id로 다룬다
             return;
         }
 

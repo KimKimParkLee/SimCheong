@@ -1,6 +1,6 @@
 using UnityEngine;
 
-// 트랙 하나의 위험 판정 결과. 소리·깜빡임으로 어떻게 표현할지는 HazardWarningManager가 정한다.
+// 트랙 하나의 위험 판정 결과. HazardEventPublisher가 위험 이벤트로 바꿔 내보내고, 표현은 C(HazardPresenter)가 정한다.
 public enum HazardDecision { None, LowTone, Imminent }
 
 /// <summary>
