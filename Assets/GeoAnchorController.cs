@@ -68,9 +68,9 @@ public class GeoAnchorController : MonoBehaviour
     IEnumerator Start()
     {
         // 안드로이드 첫 실행에서 권한 창이 떠 있는 동안 GPS를 켜면 실패하고 폴백 좌표로 넘어간다.
-        // 거부 안내(음성·진동)는 PermissionGate가 이미 하므로, 잘못된 좌표로 시작하지 않고 여기서 멈춘다.
-        yield return new WaitUntil(() => PermissionGate.IsResolved);
-        if (!PermissionGate.IsGranted) yield break;
+        // 거부 안내(음성·진동)는 PermissionGate가 이미 하므로, 잘못된 좌표로 시작하지 않고 여기서 기다린다.
+        // 설정에서 허용하고 앱으로 돌아오면 PermissionGate가 Granted로 바꾸고, 앱을 다시 켜지 않아도 이어서 시작한다.
+        yield return new WaitUntil(() => PermissionGate.IsGranted);
 
         double lon = 0, lat = 0, heading = 0;
         bool gotGps = false;
