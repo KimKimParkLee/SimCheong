@@ -40,7 +40,7 @@ public static class DetectionMapping
 
     /// <summary>
     /// 커스텀 모델의 사람·자전거·자동차는 stock 모델과 겹친다 (#29). 그대로 보내면 한 물체가 한 프레임에 두 번 와서
-    /// 트랙이 두 번 갱신되고, stock 기준(0.7)에 못 미친 것도 custom 기준(0.5)으로 통과한다. 그래서 stock 쪽만 보낸다.
+    /// 트랙이 두 번 갱신되고, stock 기준에 못 미친 것도 custom 기준으로 통과할 수 있다. 그래서 stock 쪽만 보낸다.
     /// </summary>
     public static bool IsCoveredByStock(string modelKey, string label)
     {
