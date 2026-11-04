@@ -9,6 +9,8 @@ using UnityEngine.UI;
 ///   - 위험 없음: 초록 바탕 "안내 중 / 위험 없음"
 ///   - 주의: 노랑 바탕 + 검정 글씨 "주의 / 오른쪽 앞 6m 자전거" (흰 글씨는 노랑 위에서 대비가 부족함)
 ///   - 위험: 빨강 바탕 "위험 / 정면 5m 자동차", 배너가 조금 더 커진다
+///   - 추적 끊김: 회색 바탕 "인식 끊김 / 휴대폰을 앞으로 들어 주세요" (C-19)
+///   - 위험이 있는데 모두 Stale: 회색 바탕 "탐지 멈춤 / 위험 정보를 다시 확인 중" - "위험 없음"으로 보이면 안전하다고 오해한다
 /// 색만으로 구분하지 않도록 "주의/위험" 글자를 같이 쓴다 (C-2 원칙 3).
 ///
 /// Canvas 아래 빈 오브젝트에 붙이면 배경과 글씨를 스스로 만든다. Canvas Scaler 기준 해상도(1080×2400) 단위로
@@ -18,7 +20,7 @@ using UnityEngine.UI;
 public class HazardBanner : MonoBehaviour
 {
     [SerializeField] private HazardPresenter presenter; // 비우면 씬에서 찾는다
-    [SerializeField] private AppModeController appMode; // 비우면 씬에서 찾는다. 안내 중(Guiding)일 때만 보인다
+    [SerializeField] private AppModeController appMode; // 비우면 씬에서 찾는다. 로딩이 끝난 뒤에만 보인다
     [SerializeField] private TMP_FontAsset font; // 한글이 나오는 폰트 (AppleGothic SDF 1)
     [SerializeField] private float height = 240f; // 평소 높이 (기준 해상도 단위, 화면 높이의 약 10%)
     [SerializeField] private float dangerHeight = 290f; // 위험일 때 높이 (약 12%)
@@ -27,6 +29,7 @@ public class HazardBanner : MonoBehaviour
     private static readonly Color SafeColor = new Color32(0x1B, 0x5E, 0x20, 0xFF);
     private static readonly Color CautionColor = new Color32(0xFF, 0xB3, 0x00, 0xFF);
     private static readonly Color DangerColor = new Color32(0xB7, 0x1C, 0x1C, 0xFF);
+    private static readonly Color UnknownColor = new Color32(0x42, 0x42, 0x42, 0xFF); // 위험을 알 수 없음 (흰 글씨 대비 10:1)
 
     private RectTransform rect;
     private Image background;
@@ -70,30 +73,42 @@ public class HazardBanner : MonoBehaviour
 
     void Update()
     {
-        bool guiding = appMode == null || appMode.CurrentPhase == AppPhase.Guiding;
-        if (!guiding)
+        bool loadingDone = appMode == null || appMode.IsLoadingDone;
+        if (!loadingDone)
         {
             SetVisible(false);
             return;
         }
         SetVisible(true);
 
+        string title, detail;
+        Color bg, fg;
+        float h = height;
         HazardEvent? top = presenter != null ? presenter.CurrentTop : null;
-        HazardLevel level = top.HasValue ? top.Value.Level : HazardLevel.None;
-        string detail = top.HasValue ? BuildScreenPhrase(top.Value) : "위험 없음";
-        string key = $"{level}|{detail}|{Screen.safeArea}";
+        if (appMode != null && appMode.CurrentPhase == AppPhase.TrackingLost)
+        {
+            title = "인식 끊김"; detail = "휴대폰을 앞으로 들어 주세요"; bg = UnknownColor; fg = Color.white;
+        }
+        else if (top.HasValue && top.Value.Level == HazardLevel.Imminent)
+        {
+            title = "위험"; detail = BuildScreenPhrase(top.Value); bg = DangerColor; fg = Color.white; h = dangerHeight;
+        }
+        else if (top.HasValue)
+        {
+            title = "주의"; detail = BuildScreenPhrase(top.Value); bg = CautionColor; fg = Color.black;
+        }
+        else if (HasOnlyStaleHazards())
+        {
+            title = "탐지 멈춤"; detail = "위험 정보를 다시 확인 중"; bg = UnknownColor; fg = Color.white;
+        }
+        else
+        {
+            title = "안내 중"; detail = "위험 없음"; bg = SafeColor; fg = Color.white;
+        }
+
+        string key = $"{title}|{detail}|{Screen.safeArea}";
         if (key == lastKey) return; // 바뀐 게 없으면 아무것도 안 한다
         lastKey = key;
-
-        string title;
-        Color bg, fg;
-        float h;
-        switch (level)
-        {
-            case HazardLevel.Imminent: title = "위험"; bg = DangerColor; fg = Color.white; h = dangerHeight; break;
-            case HazardLevel.Caution: title = "주의"; bg = CautionColor; fg = Color.black; h = height; break;
-            default: title = "안내 중"; bg = SafeColor; fg = Color.white; h = height; break;
-        }
 
         // 노치·상태 표시줄 영역만큼 배너를 늘리고 글씨는 그 아래에 둔다
         float inset = GetTopInset();
@@ -116,6 +131,17 @@ public class HazardBanner : MonoBehaviour
         string direction = e.BearingDegrees.HasValue ? HazardPresenter.GetDirectionWord(e.BearingDegrees.Value) + " " : "";
         string distance = e.DistanceMeters.HasValue ? HazardPresenter.GetDistanceWord(e.DistanceMeters.Value).Replace("미터", "m") + " " : "";
         return $"{direction}{distance}{target}";
+    }
+
+    // 1등 대상이 없는데 활성 위험이 남아 있으면, 모두 Stale(탐지 정보가 오래됨)이라 고르지 못한 것이다
+    private bool HasOnlyStaleHazards()
+    {
+        if (presenter == null) return false;
+        foreach (var e in presenter.ActiveHazards)
+        {
+            if (e.Evidence == HazardEvidence.Stale) return true;
+        }
+        return false;
     }
 
     // 화면 위쪽 노치 영역 높이를 Canvas 단위로
