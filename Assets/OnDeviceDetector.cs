@@ -27,10 +27,17 @@ public class OnDeviceDetector : MonoBehaviour
     private IObjectDetector detector;
     private float nextInferTime;
     private long nextFrameId = 1;
+    private double? lastInputSeconds; // 마지막 성공 프레임의 캡처 시각. 탐지를 시작하기 전에는 비어 있다
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
     public GameObject CylinderPrefab => cylinderPrefab;    // 에디터에서 가짜 위험을 띄울 때 FakeHazardDriver가 쓴다
     public Texture2D GetLatestRotatedTex() => detector?.LatestRotatedTexture; // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
+
+    /// <summary>마지막으로 탐지에 성공한 뒤 지난 시간(초). 탐지를 시작하기 전에는 0이다. 결과가 0개인 성공 프레임도 입력이 살아 있는 것이다.</summary>
+    public double GetInputAgeSeconds(double realtimeNow) => lastInputSeconds.HasValue ? realtimeNow - lastInputSeconds.Value : 0.0;
+
+    /// <summary>탐지기를 거치지 않고 트래커에 위치를 넣는 쪽(FakeHazardDriver)이 입력이 살아 있다고 알린다.</summary>
+    public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
 
     void Awake()
     {
@@ -58,6 +65,8 @@ public class OnDeviceDetector : MonoBehaviour
     {
         if (!geoAnchorController.IsAnchored) return; // GPS/방향 정렬이 끝나기 전엔 return
 
+        if (!lastInputSeconds.HasValue) MarkInputAlive(); // 지금부터 입력이 끊긴 시간을 잰다
+
         // 라벨에 표시되는 거리 숫자는, 추론 주기와 무관하게 매 프레임 갱신해서
         // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
         UpdateAllDistances();
@@ -84,6 +93,7 @@ public class OnDeviceDetector : MonoBehaviour
 
     private void HandleFrame(DetectionFrame frame)
     {
+        if (frame.Status != DetectionStatus.Failed) lastInputSeconds = frame.CapturedAtSeconds;
         processor.Process(frame, geoAnchorController.PlayerTransform.position);
     }
 

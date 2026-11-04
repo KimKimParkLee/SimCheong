@@ -19,6 +19,7 @@ public class OnDeviceDetectorTests
     private GameObject prefab;
     private OnDeviceDetector component;
     private FakeDetector fake;
+    private double captureClock;
 
     [SetUp]
     public void SetUp()
@@ -45,7 +46,8 @@ public class OnDeviceDetectorTests
         Physics.SyncTransforms();
 
         prefab = new GameObject("#B1 Prefab");
-        fake = new FakeDetector();
+        captureClock = 100.0;
+        fake = new FakeDetector(() => captureClock);
 
         component = root.AddComponent<OnDeviceDetector>();
         Set(component, "detector", fake);
@@ -252,6 +254,71 @@ public class OnDeviceDetectorTests
         {
             Object.DestroyImmediate(host);
         }
+    }
+
+    // #85: 입력 경과 시간은 마지막 성공 프레임의 캡처 시각으로 잰다.
+    [Test]
+    public void InputAgeIsZeroBeforeDetectionStarts()
+    {
+        Assert.AreEqual(0.0, component.GetInputAgeSeconds(1000.0));
+    }
+
+    [TestCase(DetectionStatus.Success)]
+    [TestCase(DetectionStatus.PartialFailure)]
+    public void UsableFrameResetsInputAge(DetectionStatus status)
+    {
+        fake.RespondImmediately = true;
+        fake.ImmediateStatus = status;
+
+        Invoke("Update");
+
+        Assert.AreEqual(3.0, component.GetInputAgeSeconds(103.0), 0.0001);
+    }
+
+    // 결과가 0개인 성공 프레임은 입력이 살아 있는 것이다. 위험이 없는 길에서 Stale이 되면 안 된다.
+    [Test]
+    public void EmptySuccessFrameCountsAsAliveInput()
+    {
+        fake.RespondImmediately = true;
+        fake.ImmediateResults = new DetectionResult[0];
+
+        Invoke("Update");
+
+        Assert.AreEqual(1.0, component.GetInputAgeSeconds(101.0), 0.0001);
+    }
+
+    [Test]
+    public void FailedFrameDoesNotResetInputAge()
+    {
+        fake.RespondImmediately = true;
+        Invoke("Update");
+
+        captureClock = 105.0;
+        fake.ImmediateStatus = DetectionStatus.Failed;
+        Invoke("Update");
+
+        Assert.AreEqual(6.0, component.GetInputAgeSeconds(106.0), 0.0001);
+    }
+
+    // 탐지기가 한 번도 응답하지 않아도 입력이 끊긴 것으로 잡혀야 한다.
+    [Test]
+    public void InputAgeGrowsWhenDetectorNeverResponds()
+    {
+        fake.IsReady = false;
+
+        Invoke("Update");
+
+        double now = Time.realtimeSinceStartupAsDouble;
+        Assert.AreEqual(5.0, component.GetInputAgeSeconds(now + 5.0), 0.5);
+    }
+
+    [Test]
+    public void MarkInputAliveResetsInputAge()
+    {
+        component.MarkInputAlive();
+
+        double now = Time.realtimeSinceStartupAsDouble;
+        Assert.AreEqual(0.0, component.GetInputAgeSeconds(now), 0.5);
     }
 
     private void DetectCar(Rect bounds, bool respondImmediately)
