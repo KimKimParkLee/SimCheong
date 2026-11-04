@@ -66,12 +66,34 @@ public class GeoAnchorController : MonoBehaviour
     // 앵커링뿐 아니라, 방향 재확정까지 끝나야 true. 로딩 화면이 이 값을 보고 넘어감.
     public bool IsFullyReady => anchored && headingRecalculated;
 
+    // 앵커링 전 단계. 앵커링 뒤의 단계는 anchored와 headingRecalculated로 정해진다 (AnchorPhase).
+    private AppPhase preAnchorPhase = AppPhase.CheckingPermission;
+
+    /// <summary>
+    /// 위치 쪽 앱 단계. 앱 상태 발행은 C의 AppModeController가 하고, 여기서는 그 재료를 알려준다.
+    /// CheckingPermission(권한 대기) -> LocatingGps(S2) -> HoldingStill(S3) -> WalkingToAlign(S4) -> Guiding(S5로 넘어가도 됨).
+    /// GPS도 폴백 좌표도 없어서 앵커링을 포기하면 GpsFailed(E2)에 머문다.
+    /// </summary>
+    public AppPhase AnchorPhase
+    {
+        get
+        {
+            if (!anchored) return preAnchorPhase;
+            return headingRecalculated ? AppPhase.Guiding : AppPhase.WalkingToAlign;
+        }
+    }
+
+    /// <summary>GPS를 못 잡아 Inspector의 폴백 좌표로 진행 중이면 true. 사용자의 실제 위치가 아니다 (E2).</summary>
+    public bool IsUsingFallbackLocation { get; private set; }
+
     IEnumerator Start()
     {
         // 안드로이드 첫 실행에서 권한 창이 떠 있는 동안 GPS를 켜면 실패하고 폴백 좌표로 넘어간다.
         // 거부 안내(음성·진동)는 PermissionGate가 이미 하므로, 잘못된 좌표로 시작하지 않고 여기서 기다린다.
         // 설정에서 허용하고 앱으로 돌아오면 PermissionGate가 Granted로 바꾸고, 앱을 다시 켜지 않아도 이어서 시작한다.
         yield return new WaitUntil(() => PermissionGate.IsGranted);
+
+        preAnchorPhase = AppPhase.LocatingGps;
 
         double lon = 0, lat = 0, heading = 0;
         bool gotGps = false;
@@ -171,8 +193,10 @@ public class GeoAnchorController : MonoBehaviour
             if (lon == 0 && lat == 0)
             {
                 Debug.LogError("[GeoAnchor] 폴백 위경도가 설정 안 됨 - 중단");
+                preAnchorPhase = AppPhase.GpsFailed;
                 yield break;
             }
+            IsUsingFallbackLocation = true;
         }
 
         startLon = lon;
@@ -189,6 +213,9 @@ public class GeoAnchorController : MonoBehaviour
 
         playerLocation.Position = new ArcGISPoint(lon, lat, eyeHeight, ArcGISSpatialReference.WGS84());
         playerLocation.Rotation = new ArcGISRotation(heading, 0, 0);
+
+        // 지도 로딩 전에 미리 알린다. 안내를 듣고 멈출 시간이 있어야 아래 안정화 확인이 빨리 끝난다.
+        preAnchorPhase = AppPhase.HoldingStill;
 
         yield return new WaitForSeconds(1.5f); // 지도/타일 로딩 시간 확보
 
