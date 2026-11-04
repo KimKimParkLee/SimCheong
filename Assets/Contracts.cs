@@ -65,7 +65,9 @@ public readonly struct DetectionResult
     public readonly float Confidence; // 0~1
 
     /// <summary>
-    /// 정규화 좌표(0~1). 왼쪽 위가 (0,0)이고 yMax가 물체 아래쪽이다. 잘려서 보이지 않는 영역까지 포함한 전체 영상 기준이다.
+    /// 정규화 좌표(0~1). 왼쪽 위가 (0,0)이고 yMax가 물체 아래쪽이다.
+    /// 앱은 세로 고정이 전제이며, 세로 화면 방향의 전체 카메라 영상 기준이다(잘려서 보이지 않는 영역 포함).
+    /// 카메라 텍스처 UV와 축이 다르므로 TryTextureToWorldRay에 바로 넣지 않는다. 월드 광선은 A가 제공하는 DetectionRays.TryCreate로 만든다.
     /// A가 회전·패딩·미러링을 되돌려서 보낸다. 화면 밖 값은 0~1로 자르고, NaN·역전된 상자는 보내지 않는다.
     /// </summary>
     public readonly Rect Bounds;
@@ -80,12 +82,16 @@ public readonly struct DetectionResult
     }
 }
 
-/// <summary>탐지 요청 하나의 결과.</summary>
+/// <summary>탐지 요청 하나의 결과. Failed여도 CapturedAtSeconds와 Projection은 채운다. B가 입력이 끊긴 시간을 잴 때 쓴다.</summary>
 public readonly struct DetectionFrame
 {
     public readonly long FrameId;
     public readonly double CapturedAtSeconds;
     public readonly double CompletedAtSeconds;
+
+    /// <summary>세로 화면 방향의 영상 픽셀 크기. B의 픽셀 기준 필터는 Bounds에 이 값을 곱해서 계산한다.</summary>
+    public readonly Vector2Int ImageSize;
+
     public readonly DetectionStatus Status;
 
     /// <summary>OnFrame 안에서만 읽는다. 받는 쪽은 목록을 저장하지 않으며, 보내는 쪽은 재사용해도 된다.</summary>
@@ -94,13 +100,14 @@ public readonly struct DetectionFrame
     /// <summary>ModelKeys별 실행 결과.</summary>
     public readonly IReadOnlyDictionary<string, ModelRunStatus> ModelStatuses;
 
-    /// <summary>캡처 시점의 카메라. 쓸 수 없으면 null이고, B는 이 프레임에서 예전 경로로 계산한다.</summary>
+    /// <summary>캡처 시점의 카메라. 쓸 수 없으면 null이고, DetectionRays.TryCreate가 예전 경로로 계산한다.</summary>
     public readonly CameraProjection? Projection;
 
     public DetectionFrame(
         long frameId,
         double capturedAtSeconds,
         double completedAtSeconds,
+        Vector2Int imageSize,
         DetectionStatus status,
         IReadOnlyList<DetectionResult> results,
         IReadOnlyDictionary<string, ModelRunStatus> modelStatuses,
@@ -109,6 +116,7 @@ public readonly struct DetectionFrame
         FrameId = frameId;
         CapturedAtSeconds = capturedAtSeconds;
         CompletedAtSeconds = completedAtSeconds;
+        ImageSize = imageSize;
         Status = status;
         Results = results;
         ModelStatuses = modelStatuses;
@@ -116,9 +124,14 @@ public readonly struct DetectionFrame
     }
 }
 
-/// <summary>A가 구현하고 B가 쓴다. 카메라 캡처부터 bbox 복원까지 A가 맡고, raycast·추적·판정은 B가 맡는다.</summary>
+/// <summary>
+/// A가 구현하고 B가 쓴다.
+/// A: 카메라 캡처, 회전, 추론, 신뢰도 필터(모델별 기준), NMS, bbox 복원, 월드 광선 생성 함수.
+/// B: 경고할 라벨 선택, 라벨별 최소 크기와 거리 판정, raycast, 추적, 위험 판정.
+/// </summary>
 public interface IObjectDetector
 {
+    /// <summary>B가 탐지 주기마다 확인한다.</summary>
     bool IsReady { get; }
 
     /// <summary>탐지를 요청한다. 이전 요청이 끝나기 전이면 false를 돌려주고, B는 이번 주기를 건너뛴다.</summary>
@@ -127,7 +140,10 @@ public interface IObjectDetector
     /// <summary>TryRequest가 true였던 요청마다 한 번 호출한다.</summary>
     event Action<DetectionFrame> OnFrame;
 
-    /// <summary>녹화와 미리보기에 쓰는 최신 회전 영상. 첫 캡처 전에는 null이다.</summary>
+    /// <summary>
+    /// 녹화와 미리보기에 쓰는 최신 회전 영상. 첫 캡처 전에는 null이다.
+    /// A가 캡처마다 덮어쓴다. 받는 쪽은 Destroy하지 않고, 내용이 유지된다고 가정하지 않는다.
+    /// </summary>
     Texture2D LatestRotatedTexture { get; }
 }
 
@@ -250,7 +266,7 @@ public enum AppPhase
     Guiding,              // S5
     PermissionDenied,     // E1
     GpsFailed,            // E2
-    TrackingLost,         // E3
+    TrackingLost,         // E3. A가 AR 세션 상태를 보고 정한다
     DetectionUnavailable  // C-1에 없음. 탐지기가 준비되지 않았거나 입력이 끊겼다
 }
 

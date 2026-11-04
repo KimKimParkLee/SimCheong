@@ -26,11 +26,14 @@ public class ContractsTests
         var results = new List<DetectionResult>();
         var statuses = new Dictionary<string, ModelRunStatus> { { ModelKeys.Custom, ModelRunStatus.NotConfigured } };
 
-        var frame = new DetectionFrame(3, 1.5, 1.7, DetectionStatus.PartialFailure, results, statuses, null);
+        var imageSize = new Vector2Int(480, 640);
+
+        var frame = new DetectionFrame(3, 1.5, 1.7, imageSize, DetectionStatus.PartialFailure, results, statuses, null);
 
         Assert.AreEqual(3, frame.FrameId);
         Assert.AreEqual(1.5, frame.CapturedAtSeconds);
         Assert.AreEqual(1.7, frame.CompletedAtSeconds);
+        Assert.AreEqual(imageSize, frame.ImageSize);
         Assert.AreEqual(DetectionStatus.PartialFailure, frame.Status);
         Assert.AreSame(results, frame.Results);
         Assert.AreSame(statuses, frame.ModelStatuses);
@@ -141,7 +144,7 @@ public class ContractsTests
         {
             long frameId = pendingFrameId.Value;
             pendingFrameId = null;
-            OnFrame?.Invoke(new DetectionFrame(frameId, 1.0, 1.1, status, new List<DetectionResult>(),
+            OnFrame?.Invoke(new DetectionFrame(frameId, 1.0, 1.1, new Vector2Int(480, 640), status, new List<DetectionResult>(),
                 new Dictionary<string, ModelRunStatus>(), null));
         }
     }
