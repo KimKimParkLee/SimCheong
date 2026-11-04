@@ -289,6 +289,29 @@ public class WorldTrackerTests
         Assert.AreEqual(WorldTrackState.Confirmed, SingleTrack().state);
     }
 
+    [Test]
+    public void StaticObstacleFirstObservationErrorIsCorrected()
+    {
+        Vector3 actual = new Vector3(0f, 0f, 3f);
+
+        RunCycle(("Bollard", actual + Vector3.right * 1.2f));
+        for (int i = 0; i < 3; i++) RunCycle(("Bollard", actual));
+
+        Assert.That(Vector3.Distance(actual, SingleTrack().position), Is.LessThan(0.01f));
+    }
+
+    [Test]
+    public void ConfirmedStaticObstacleKeepsPosition()
+    {
+        Vector3 actual = new Vector3(0f, 0f, 3f);
+        for (int i = 0; i < 4; i++) RunCycle(("Bollard", actual));
+        SingleTrack().positionConfirmed = true;
+
+        for (int i = 0; i < 3; i++) RunCycle(("Bollard", actual + Vector3.right * 1f));
+
+        Assert.That(Vector3.Distance(actual, SingleTrack().position), Is.LessThan(0.01f));
+    }
+
     private void DriveAndObserve(string label, Vector3 start, Vector3 velocity, int observations)
     {
         for (int i = 0; i < observations; i++)

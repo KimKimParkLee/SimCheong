@@ -134,9 +134,11 @@ public class WorldTracker
             else
                 best.stillFrameCount = 0;
 
-            // 위치가 이미 확정(정적+confirmed, 또는 행동상 정적)됐으면 더 이상 흔들지 않는다.
+            // 위치가 이미 확정(정적+confirmed, 또는 동적인데 행동상 정적)됐으면 더 이상 흔들지 않는다.
             // 그 외에는 라벨 성격에 맞게 스무딩해서 위치를 갱신한다.
-            if (!(best.isStatic && best.positionConfirmed) && !best.BehavesStatic)
+            // 정적 라벨은 BehavesStatic이 항상 true라, 확정 전까지는 중앙값으로 첫 관측 오차를 보정한다.
+            bool positionLocked = best.isStatic ? best.positionConfirmed : best.BehavesStatic;
+            if (!positionLocked)
             {
                 if (isStatic)
                 {
@@ -321,7 +323,8 @@ public class WorldTracker
     {
         foreach (var t in tracks)
         {
-            if (t.isStatic) continue;
+            // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
+            if (t.BehavesStatic) continue;
             if (t.state != WorldTrackState.Lost) continue;
             t.position += t.velocity * deltaTime;
         }
