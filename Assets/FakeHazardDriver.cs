@@ -105,6 +105,7 @@ public class FakeHazardDriver : MonoBehaviour
 
             string label = item.Scenario.Label;
             Vector3 position = OnGround(item.Scenario.PositionAt(elapsed), player);
+            detector.MarkInputAlive(); // 탐지기를 거치지 않으므로 입력이 끊긴 것으로 보이지 않게 한다
             var (track, _) = tracker.Update(label, position, ObstaclePlacer.IsStaticClass(label), player.position);
             ObstaclePlacer.ApplyTrackVisuals(track, label, detector.CylinderPrefab, player);
         }

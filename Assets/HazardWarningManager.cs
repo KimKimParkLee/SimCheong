@@ -41,6 +41,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     {
         if (!geoAnchorController.IsAnchored) return;
 
+        double realtimeNow = Time.realtimeSinceStartupAsDouble;
         publisher.Tick(
             worldTracker.GetAllTracks(),
             geoAnchorController.PlayerTransform,
@@ -49,7 +50,9 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             staticImminentDistance,
             imminentReleaseHoldSeconds,
             Time.time,
-            Time.realtimeSinceStartupAsDouble);
+            realtimeNow,
+            onDeviceDetector.GetInputAgeSeconds(realtimeNow),
+            ArTrackingMonitor.IsTrackingLost);
     }
 
     void OnDisable()
