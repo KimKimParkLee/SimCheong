@@ -129,6 +129,7 @@ public class OnDeviceDetector : MonoBehaviour
             playerPos: geoAnchorController.PlayerTransform.position,
             onRemove: t =>
             {
+                HazardView.Unregister(t.id);
                 if (t.instance != null) Destroy(t.instance);
                 if (t.labelObj != null) Destroy(t.labelObj);
             }

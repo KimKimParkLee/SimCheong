@@ -1,0 +1,485 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+// #70(B-2): 판정 결과가 계약대로 위험 이벤트로 나가는지 검증한다. 소리·깜빡임·모델 추론은 실행하지 않는다.
+// 플레이어는 눈높이(1.5m)에 서서 +Z를 보고, 물체 위치는 바닥(y=0)이다.
+public class HazardEventPublisherTests
+{
+    private const float HallwayLength = 15f;
+    private const float HallwayHalfWidth = 2f;
+    private const float StaticImminentDistance = 5f;
+    private const float HoldSeconds = 1f;
+    private const double RealtimeOffset = 90.0;
+    private const float Interval = HazardEventPublisher.UpdateIntervalSeconds;
+    private const float FrameTime = 0.033f;
+    private const float Tolerance = 0.001f;
+
+    private float now;
+    private int nextId;
+    private HazardEventPublisher publisher;
+    private List<HazardEvent> events;
+    private List<WorldTrack> tracks;
+    private GameObject playerObject;
+    private Transform player;
+
+    [SetUp]
+    public void SetUp()
+    {
+        now = 10f;
+        nextId = 1;
+        publisher = new HazardEventPublisher();
+        events = new List<HazardEvent>();
+        publisher.HazardChanged += events.Add;
+        tracks = new List<WorldTrack>();
+        playerObject = new GameObject("#70 Player");
+        player = playerObject.transform;
+        player.position = new Vector3(0f, 1.5f, 0f);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        Object.DestroyImmediate(playerObject);
+    }
+
+    [Test]
+    public void RaisedOnceWithValuesWhenHazardAppears()
+    {
+        Vector3 position = new Vector3(0f, 0f, 3f);
+        WorldTrack track = AddTrack("Bollard", position);
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(track.id, e.TrackId);
+        Assert.AreEqual(HazardChange.Raised, e.Change);
+        Assert.AreEqual(HazardLevel.Imminent, e.Level);
+        Assert.AreEqual(HazardLevel.None, e.PreviousLevel);
+        Assert.AreEqual(HazardEvidence.Observed, e.Evidence);
+        Assert.AreEqual(HazardClearReason.None, e.ClearReason);
+        Assert.IsTrue(e.IsStatic);
+        Assert.AreEqual(position, e.GroundPositionWorld);
+        Assert.AreEqual(1, publisher.ActiveHazards.Count);
+    }
+
+    [Test]
+    public void TrackBeforeVisualsSpawnIsNotReported()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 3f)).visualsSpawned = false;
+
+        Tick();
+
+        CollectionAssert.IsEmpty(events);
+    }
+
+    [Test]
+    public void SafeTrackSendsNothing()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 10f));
+
+        Tick();
+
+        CollectionAssert.IsEmpty(events);
+    }
+
+    [Test]
+    public void SameLevelSendsValuesOnlyAtInterval()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        Tick();
+
+        player.position += Vector3.forward * 0.5f;
+        now += Interval * 0.5f;
+        Tick();
+        Assert.AreEqual(1, events.Count, "주기 전에는 값만 바뀌어도 보내지 않는다.");
+
+        now += Interval;
+        Tick();
+
+        HazardEvent updated = events.Last();
+        Assert.AreEqual(2, events.Count);
+        Assert.AreEqual(HazardChange.Updated, updated.Change);
+        Assert.AreEqual(HazardLevel.Imminent, updated.Level);
+        Assert.AreEqual(HazardLevel.Imminent, updated.PreviousLevel);
+        Assert.AreEqual(2.5f, updated.DistanceMeters.Value, Tolerance);
+    }
+
+    [Test]
+    public void LevelChangeIsSentWithoutWaitingForInterval()
+    {
+        Vector3 position = new Vector3(0f, 0f, 10f);
+        WorldTrack track = AddTrack("car", position);
+        Tick();
+        Assert.AreEqual(HazardLevel.Caution, events.Single().Level);
+
+        track.positionHistory.Add(position + Vector3.forward);
+        track.positionHistory.Add(position);
+        now += FrameTime;
+        Tick();
+
+        HazardEvent updated = events.Last();
+        Assert.AreEqual(2, events.Count);
+        Assert.AreEqual(HazardChange.Updated, updated.Change);
+        Assert.AreEqual(HazardLevel.Imminent, updated.Level);
+        Assert.AreEqual(HazardLevel.Caution, updated.PreviousLevel);
+    }
+
+    [Test]
+    public void ClearedAsResolvedOnlyAfterImminentHold()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        Tick();
+        player.rotation = Quaternion.Euler(0f, 180f, 0f); // 뒤돌면 복도에서 벗어난다
+
+        now += HoldSeconds * 0.5f;
+        Tick();
+        Assert.AreEqual(HazardLevel.Imminent, publisher.ActiveHazards.Single().Level, "유지 시간 동안은 풀리지 않는다.");
+
+        now += HoldSeconds;
+        Tick();
+
+        HazardEvent cleared = events.Last();
+        Assert.AreEqual(HazardChange.Cleared, cleared.Change);
+        Assert.AreEqual(HazardClearReason.Resolved, cleared.ClearReason);
+        Assert.AreEqual(HazardLevel.None, cleared.Level);
+        Assert.AreEqual(HazardLevel.Imminent, cleared.PreviousLevel);
+        CollectionAssert.IsEmpty(publisher.ActiveHazards);
+    }
+
+    [Test]
+    public void TrackRemovedFromTrackerIsClearedAsExpired()
+    {
+        WorldTrack track = AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        Tick();
+
+        tracks.Clear();
+        now += FrameTime;
+        Tick();
+
+        HazardEvent cleared = events.Last();
+        Assert.AreEqual(track.id, cleared.TrackId);
+        Assert.AreEqual(HazardChange.Cleared, cleared.Change);
+        Assert.AreEqual(HazardClearReason.TrackExpired, cleared.ClearReason);
+        CollectionAssert.IsEmpty(publisher.ActiveHazards);
+    }
+
+    [Test]
+    public void ClearAllSendsReasonForEveryActiveHazardOnce()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        AddTrack("Bollard", new Vector3(1f, 0f, 3f));
+        Tick();
+        events.Clear();
+
+        publisher.ClearAll(HazardClearReason.SessionReset, now + RealtimeOffset);
+        publisher.ClearAll(HazardClearReason.SessionReset, now + RealtimeOffset);
+
+        Assert.AreEqual(2, events.Count);
+        Assert.IsTrue(events.All(e => e.Change == HazardChange.Cleared && e.ClearReason == HazardClearReason.SessionReset));
+        CollectionAssert.IsEmpty(publisher.ActiveHazards);
+    }
+
+    [Test]
+    public void ActiveHazardsIsCurrentWhenEventArrives()
+    {
+        var counts = new List<int>();
+        publisher.HazardChanged += e => counts.Add(publisher.ActiveHazards.Count);
+        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        Tick();
+
+        tracks.Clear();
+        now += FrameTime;
+        Tick();
+
+        CollectionAssert.AreEqual(new[] { 1, 0 }, counts);
+    }
+
+    [Test]
+    public void MovingTrackThatIsLostIsPredictedWithoutGroundPosition()
+    {
+        WorldTrack track = AddTrack("car", new Vector3(0f, 0f, 8f));
+        track.state = WorldTrackState.Lost;
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(HazardEvidence.Predicted, e.Evidence);
+        Assert.IsFalse(e.GroundPositionWorld.HasValue, "예측 위치를 확인된 바닥으로 보내면 안 된다.");
+        Assert.AreEqual(8f, e.DistanceMeters.Value, Tolerance);
+    }
+
+    [Test]
+    public void StoppedTrackThatIsLostKeepsWarningAtKnownPosition()
+    {
+        Vector3 position = new Vector3(0f, 0f, 3f);
+        WorldTrack track = AddTrack("car", position);
+        track.stillFrameCount = 3;
+        track.velocity = new Vector3(0f, 0f, -5f);
+        track.state = WorldTrackState.Lost;
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(HazardLevel.Imminent, e.Level);
+        Assert.AreEqual(HazardEvidence.Lost, e.Evidence);
+        Assert.IsTrue(e.IsStatic);
+        Assert.AreEqual(position, e.GroundPositionWorld);
+        Assert.AreEqual(0f, e.ClosingSpeedMetersPerSecond, "정차 직전에 남은 속도를 보내면 안 된다.");
+    }
+
+    [Test]
+    public void LabelStaticTrackUnseenForLongIsLostButStillWarns()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 4f));
+        Tick();
+        Assert.AreEqual(HazardEvidence.Observed, events.Single().Evidence);
+
+        now += 3.1f;
+        Tick();
+
+        HazardEvent updated = events.Last();
+        Assert.AreEqual(HazardEvidence.Lost, updated.Evidence);
+        Assert.AreEqual(HazardLevel.Imminent, updated.Level);
+        Assert.AreEqual(new Vector3(0f, 0f, 4f), updated.GroundPositionWorld);
+    }
+
+    [Test]
+    public void EvidenceChangeIsSentWithoutWaitingForInterval()
+    {
+        WorldTrack track = AddTrack("car", new Vector3(0f, 0f, 8f));
+        Tick();
+
+        track.state = WorldTrackState.Lost;
+        now += FrameTime;
+        Tick();
+
+        Assert.AreEqual(2, events.Count);
+        Assert.AreEqual(HazardEvidence.Predicted, events.Last().Evidence);
+    }
+
+    // 수평 거리가 아니면 눈높이 때문에 항상 1.5m 이상이 되어 "바로 앞" 안내가 나오지 않는다.
+    [Test]
+    public void DistanceIsHorizontalNotFromEyeHeight()
+    {
+        AddTrack("Bollard", new Vector3(0f, 0f, 1f));
+
+        Tick();
+
+        Assert.AreEqual(1f, events.Single().DistanceMeters.Value, Tolerance);
+    }
+
+    [TestCase(0f, 0f, 3f, 0f)]
+    [TestCase(1.5f, 0f, 1.5f, 45f)]
+    [TestCase(-1.5f, 0f, 1.5f, -45f)]
+    public void BearingIsPositiveToTheRight(float x, float y, float z, float expected)
+    {
+        AddTrack("Bollard", new Vector3(x, y, z));
+
+        Tick();
+
+        Assert.AreEqual(expected, events.Single().BearingDegrees.Value, Tolerance);
+    }
+
+    // 사용자가 돌아도 사용자 정면 기준으로 한 번만 계산한다. 방향이 두 번 적용되면 값이 틀어진다.
+    [TestCase(3f, 0f, 0f, 0f)]
+    [TestCase(1.5f, 0f, -1.5f, 45f)]
+    [TestCase(1.5f, 0f, 1.5f, -45f)]
+    public void BearingFollowsPlayerRotationOnce(float x, float y, float z, float expected)
+    {
+        player.rotation = Quaternion.Euler(0f, 90f, 0f); // +X를 본다. 오른쪽은 -Z다
+        AddTrack("Bollard", new Vector3(x, y, z));
+
+        Tick();
+
+        Assert.AreEqual(expected, events.Single().BearingDegrees.Value, Tolerance);
+    }
+
+    [TestCase(-3f, 3f)]
+    [TestCase(3f, -3f)]
+    public void ClosingSpeedIsPositiveWhenApproaching(float velocityZ, float expected)
+    {
+        AddTrack("car", new Vector3(0f, 0f, 6f)).velocity = new Vector3(0f, 0f, velocityZ);
+
+        Tick();
+
+        Assert.AreEqual(expected, events.Single().ClosingSpeedMetersPerSecond.Value, Tolerance);
+    }
+
+    [Test]
+    public void ClosingSpeedIsUnknownAfterSingleSighting()
+    {
+        AddTrack("car", new Vector3(0f, 0f, 6f)).hitCount = 1;
+
+        Tick();
+
+        Assert.IsFalse(events.Single().ClosingSpeedMetersPerSecond.HasValue, "모르는 값을 0으로 채우면 안 된다.");
+    }
+
+    [Test]
+    public void TimesUseContractClock()
+    {
+        AddTrack("car", new Vector3(0f, 0f, 6f)).lastUpdateTime = now - 0.25f;
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(now + RealtimeOffset, e.EmittedAtSeconds, Tolerance);
+        Assert.AreEqual(now + RealtimeOffset - 0.25, e.ObservedAtSeconds, Tolerance);
+    }
+
+    [TestCase("Bollard", "bollard")]
+    [TestCase("Stairs", "stairs")]
+    [TestCase("Bike", "bicycle")]
+    [TestCase("car", "car")]
+    public void LabelIsConvertedToContractLabel(string trackLabel, string expected)
+    {
+        AddTrack(trackLabel, new Vector3(0f, 0f, 3f));
+
+        Tick();
+
+        Assert.AreEqual(expected, events.Single().Label);
+    }
+
+    // 차량이 잠깐 안 보여도 같은 id로 경고가 이어지고, 추적이 끝나야 안전 확인 없이 해제된다.
+    [Test]
+    public void ApproachingCarStaysOneHazardUntilTrackExpires()
+    {
+        var tracker = new WorldTracker(() => now);
+        const float inferInterval = 0.3f;
+        const int framesPerCycle = 9;
+
+        for (int cycle = 0; cycle < 6; cycle++)
+        {
+            RunFrames(tracker, framesPerCycle, inferInterval / framesPerCycle);
+            var (track, _) = tracker.Update("car", new Vector3(0f, 0f, 14f - 0.6f * cycle), false, player.position);
+            track.visualsSpawned = true;
+            tracker.UpdateStatesAndRemove(30f, player.position, null);
+        }
+
+        for (int cycle = 0; cycle < 8; cycle++)
+        {
+            RunFrames(tracker, framesPerCycle, inferInterval / framesPerCycle);
+            tracker.UpdateStatesAndRemove(30f, player.position, null);
+        }
+        RunFrames(tracker, 1, FrameTime);
+
+        Assert.AreEqual(1, events.Select(e => e.TrackId).Distinct().Count(), "추적이 끊겨 id가 바뀌면 안 된다.");
+        Assert.AreEqual(HazardChange.Raised, events.First().Change);
+        Assert.IsTrue(events.Any(e => e.Level == HazardLevel.Imminent));
+        Assert.IsTrue(events.Any(e => e.Evidence == HazardEvidence.Predicted), "안 보이는 동안 예측으로 경고를 유지한다.");
+        Assert.AreEqual(1, events.Count(e => e.Change == HazardChange.Cleared));
+        Assert.AreEqual(HazardClearReason.TrackExpired, events.Last().ClearReason);
+    }
+
+    // 정지 장애물로 걸어가면 경고가 끊기지 않고, "바로 앞" 거리까지 내려가며, 지나친 뒤에 해제된다.
+    [Test]
+    public void WalkingPastBollardWarnsContinuouslyUntilPassed()
+    {
+        const float walkSpeed = 1.4f;
+        const float obstacleZ = 10f;
+        WorldTrack track = AddTrack("Bollard", new Vector3(0f, 0f, obstacleZ));
+        track.visualsSpawned = false;
+
+        while (player.position.z < obstacleZ + 3f)
+        {
+            player.position += Vector3.forward * (walkSpeed * FrameTime);
+            now += FrameTime;
+            track.lastUpdateTime = now;
+            if (Vector3.Distance(track.position, player.position) <= StaticImminentDistance) track.visualsSpawned = true;
+            Tick();
+        }
+
+        Assert.AreEqual(HazardChange.Raised, events.First().Change);
+        Assert.AreEqual(1, events.Count(e => e.Change == HazardChange.Raised), "경고가 중간에 끊겼다 다시 시작되면 안 된다.");
+        Assert.IsTrue(events.Any(e => e.DistanceMeters < 1.5f), "바로 앞 거리까지 값이 내려가야 한다.");
+        Assert.IsTrue(events.Where(e => e.Change != HazardChange.Cleared).All(e => e.Level == HazardLevel.Imminent));
+        Assert.AreEqual(HazardClearReason.Resolved, events.Last().ClearReason);
+    }
+
+    [Test]
+    public void MissingSubscriberIsLoggedOnce()
+    {
+        var unsubscribed = new HazardEventPublisher();
+        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        LogAssert.Expect(LogType.Error, new Regex("위험 이벤트를 받는 쪽이 없어"));
+
+        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
+        AddTrack("Bollard", new Vector3(1f, 0f, 3f));
+        now += Interval;
+        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
+
+        Assert.AreEqual(2, unsubscribed.ActiveHazards.Count);
+    }
+
+    // 씬에서 HazardPresenter의 Event Source에 HazardWarningManager를 넣었을 때 실제 판정이 표현 쪽까지 도착하는지 본다.
+    [Test]
+    public void PresenterConnectedToManagerReceivesHazards()
+    {
+        const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+        var managerObject = new GameObject("#70 Manager");
+        var presenterObject = new GameObject("#70 Presenter");
+        try
+        {
+            var manager = managerObject.AddComponent<HazardWarningManager>();
+            var presenter = presenterObject.AddComponent<HazardPresenter>();
+            typeof(HazardPresenter).GetField("eventSource", Private).SetValue(presenter, manager);
+            typeof(HazardPresenter).GetMethod("OnEnable", Private).Invoke(presenter, null);
+            var managerPublisher = (HazardEventPublisher)typeof(HazardWarningManager).GetField("publisher", Private).GetValue(manager);
+
+            AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
+            Assert.AreEqual(HazardLevel.Imminent, presenter.ActiveHazards.Single().Level);
+            Assert.AreEqual(1, manager.ActiveHazards.Count);
+
+            tracks.Clear();
+            now += FrameTime;
+            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
+            CollectionAssert.IsEmpty(presenter.ActiveHazards);
+
+            typeof(HazardPresenter).GetMethod("OnDisable", Private).Invoke(presenter, null);
+        }
+        finally
+        {
+            Object.DestroyImmediate(presenterObject);
+            Object.DestroyImmediate(managerObject);
+        }
+    }
+
+    private WorldTrack AddTrack(string label, Vector3 position)
+    {
+        var track = new WorldTrack
+        {
+            id = nextId++,
+            label = label,
+            position = position,
+            lastMeasuredPosition = position,
+            lastUpdateTime = now,
+            isStatic = ObstaclePlacer.IsStaticClass(label),
+            hitCount = 2,
+            state = WorldTrackState.Confirmed,
+            visualsSpawned = true
+        };
+        tracks.Add(track);
+        return track;
+    }
+
+    private void RunFrames(WorldTracker tracker, int frames, float frameTime)
+    {
+        for (int i = 0; i < frames; i++)
+        {
+            now += frameTime;
+            tracker.ExtrapolateLostTracks(frameTime);
+            publisher.Tick(tracker.GetAllTracks(), player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
+        }
+    }
+
+    private void Tick()
+    {
+        publisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
+    }
+}
