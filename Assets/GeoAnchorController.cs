@@ -34,6 +34,8 @@ public class GeoAnchorController : MonoBehaviour
     [SerializeField] private bool allowFallbackLocation = false;
     // 에디터에서 GPS 실패 안내를 확인할 때만 켠다 (재생 중 끄면 이어서 진행). 폰 빌드에서는 무시된다.
     [SerializeField] private bool editorSimulateGpsFailure = false;
+    // 에디터에서 위치 서비스가 꺼진 경우의 안내를 확인할 때만 켠다 (재생 중 끄면 이어서 진행). 폰 빌드에서는 무시된다.
+    [SerializeField] private bool editorSimulateLocationServiceOff = false;
 
     // 이 지역의 나침반 자기편차(magnetic declination) 등을 보정하기 위한 고정 오프셋.
     // 실측을 통해 결정된 값이라, 다른 지역에서 쓸 땐 재조정이 필요할 수 있음.
@@ -93,7 +95,14 @@ public class GeoAnchorController : MonoBehaviour
     /// <summary>시연 설정이나 에디터에서 Inspector의 폴백 좌표로 진행 중이면 true. 사용자의 실제 위치가 아니다.</summary>
     public bool IsUsingFallbackLocation { get; private set; }
 
-    private bool SimulatingGpsFailure => Application.isEditor && editorSimulateGpsFailure;
+    /// <summary>
+    /// 폰의 위치 서비스가 꺼져 있으면 true. AnchorPhase가 GpsFailed일 때 안내를 나누는 데 쓴다.
+    /// 이때는 하늘이 트인 곳으로 가도 해결되지 않고, 사용자가 위치 서비스를 켜야 한다. 켜면 바로 false가 된다.
+    /// </summary>
+    public bool IsLocationServiceOff => useGps && (SimulatingLocationServiceOff || !Input.location.isEnabledByUser);
+
+    private bool SimulatingLocationServiceOff => Application.isEditor && editorSimulateLocationServiceOff;
+    private bool SimulatingGpsFailure => Application.isEditor && (editorSimulateGpsFailure || editorSimulateLocationServiceOff);
 
     /// <summary>GPS를 못 잡았을 때 저장된 좌표로 진행해도 되는지. 시연 설정, GPS를 끈 설정, 에디터에서만 허용한다.</summary>
     public static bool CanUseFallback(bool allowFallbackLocation, bool useGps, bool isEditor, bool simulatingGpsFailure)
