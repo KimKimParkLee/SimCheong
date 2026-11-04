@@ -18,16 +18,16 @@ using UnityEngine;
 ///   - Cleared는 이유와 상관없이 비프·깜빡임만 멈춘다. "지나갔어요" 같은 안내는 하지 않는다.
 ///
 /// 이벤트 소스는 두 칸이다 (C-14).
-///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 아직 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
+///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
 ///   - Test Event Source: 개발자 모드의 가짜 시나리오 버튼(FakeHazardEventSource). 실제 경고와 같이 받는다.
-/// B-2 전에는 HazardWarningManager가 아직 소스가 아니라서 가짜 이벤트만 들어온다.
+/// 복도 색(위험이면 빨강)도 여기서 바꾼다. B-2 뒤로 HazardWarningManager는 판정만 하고 표현은 하지 않는다 (C-16).
 /// </summary>
 public class HazardPresenter : MonoBehaviour
 {
     [SerializeField] private MonoBehaviour eventSource; // 실제 위험 경고 (HazardWarningManager). 비우면 씬에서 찾는다
     [SerializeField] private MonoBehaviour testEventSource; // 가짜 시나리오 버튼 (FakeHazardEventSource). 버튼은 개발자 모드에서만 보인다
     [SerializeField] private Transform listener; // 비프 위치 계산 기준(사용자). 비우면 GeoAnchorController.PlayerTransform, 없으면 메인 카메라
-    [SerializeField] private HallwayVisualizer hallwayVisualizer; // B-2 전에는 비워둔다 - HazardWarningManager도 매 프레임 복도 색을 바꾸기 때문
+    [SerializeField] private HallwayVisualizer hallwayVisualizer; // 위험(Imminent)이 하나라도 있으면 복도를 빨갛게
     [SerializeField] private float cautionVolume = 0.5f; // 주의 비프는 위험보다 작게 (C-1 4장)
     [SerializeField] private float speechCooldownSeconds = 4f;
     [SerializeField] private float nearDistance = 1.5f; // 이보다 가까우면 "바로 앞" - 비프를 가장 짧은 간격으로 낸다
