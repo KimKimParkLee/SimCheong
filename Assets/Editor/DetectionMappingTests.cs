@@ -1,6 +1,8 @@
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 // A-4: 모델 출력 → 탐지 계약 변환과 광선 생성을 확인한다. 실제 카메라와 모델은 폰으로 확인해야 한다.
 public class DetectionMappingTests
@@ -57,6 +59,8 @@ public class DetectionMappingTests
     }
 
     [TestCase(float.NaN, 0f, 100f, 100f)]
+    [TestCase(float.NegativeInfinity, 0f, float.PositiveInfinity, 100f)] // 영상 전체 상자가 되면 안 된다
+    [TestCase(0f, float.NegativeInfinity, 100f, float.PositiveInfinity)]
     [TestCase(200f, 0f, 100f, 100f)]   // 좌우 뒤집힘
     [TestCase(100f, 100f, 200f, 100f)] // 높이 0
     [TestCase(0f, 0f, 60f, 100f)]      // 전부 왼쪽 여백 안
@@ -84,6 +88,45 @@ public class DetectionMappingTests
         Assert.That(results[0].ClassId, Is.EqualTo(1));
         Assert.That(bestLabel, Is.EqualTo(DetectionLabels.Bollard));
         Assert.That(bestConfidence, Is.EqualTo(0.9f));
+    }
+
+    [Test]
+    public void AppendResults_InfiniteConfidenceIsIgnored()
+    {
+        float[] output = { 100f, 100f, 200f, 200f, float.PositiveInfinity, 1f };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Custom, CustomLabels, 0.5f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results, out string bestLabel, out float bestConfidence);
+
+        Assert.That(results, Is.Empty);
+        Assert.IsNull(bestLabel);
+        Assert.That(bestConfidence, Is.EqualTo(0f));
+    }
+
+    [TestCase(0)] // Bike
+    [TestCase(2)] // Car
+    [TestCase(6)] // Person
+    public void AppendResults_CustomLabelsCoveredByStockAreDropped(int classId)
+    {
+        float[] output = { 100f, 100f, 200f, 200f, 0.9f, classId };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Custom, CustomLabels, 0.5f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results, out _, out float bestConfidence);
+
+        Assert.That(results, Is.Empty);
+        Assert.That(bestConfidence, Is.EqualTo(0.9f), "기준값을 정하는 로그에는 남는다");
+    }
+
+    [Test]
+    public void AppendResults_StockKeepsSameLabels()
+    {
+        float[] output = { 100f, 100f, 200f, 200f, 0.9f, 0f };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Stock, new[] { "person" }, 0.5f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results, out _, out _);
+
+        Assert.That(results.Count, Is.EqualTo(1));
+        Assert.That(results[0].Label, Is.EqualTo(DetectionLabels.Person));
     }
 
     [Test]
@@ -137,6 +180,36 @@ public class DetectionMappingTests
     public void DecideStatus_NoModelRanIsFailed()
     {
         Assert.That(DetectionMapping.DecideStatus(new ModelRunStatus[0]), Is.EqualTo(DetectionStatus.Failed));
+    }
+
+    [Test]
+    public void Detector_WithoutCamera_SendsFailedFrameWithEveryModelKey()
+    {
+        var host = new GameObject("A4 Detector");
+        try
+        {
+            var detector = host.AddComponent<CameraObjectDetector>();
+            int frames = 0;
+            detector.OnFrame += frame =>
+            {
+                frames++;
+                Assert.That(frame.FrameId, Is.EqualTo(7));
+                Assert.That(frame.Status, Is.EqualTo(DetectionStatus.Failed));
+                Assert.That(frame.Results, Is.Empty);
+                Assert.That(frame.ModelStatuses[ModelKeys.Stock], Is.EqualTo(ModelRunStatus.Failed));
+                Assert.That(frame.ModelStatuses[ModelKeys.Custom], Is.EqualTo(ModelRunStatus.Failed));
+                Assert.That(frame.CapturedAtSeconds, Is.GreaterThan(0d));
+                Assert.That(detector.TryRequest(8), Is.False, "처리 중에는 다음 요청을 받지 않는다");
+            };
+
+            Assert.That(detector.IsReady, Is.False);
+            Assert.That(detector.TryRequest(7), Is.True);
+            Assert.That(frames, Is.EqualTo(1));
+        }
+        finally
+        {
+            Object.DestroyImmediate(host);
+        }
     }
 
     private static DetectionFrame FrameWith(CameraProjection? projection)
@@ -195,6 +268,38 @@ public class DetectionMappingTests
         finally
         {
             Object.DestroyImmediate(cameraObject);
+        }
+    }
+
+    [Test]
+    public void Rays_MirroredProjection_FallsBackToOldPath()
+    {
+        GameObject created = null;
+        if (Camera.main == null)
+        {
+            created = new GameObject("A4 Camera") { tag = "MainCamera" };
+            created.AddComponent<Camera>();
+        }
+        try
+        {
+            // 가정한 세로 행렬과 부호가 반대: 텍스처 v = 화면 x
+            Matrix4x4 display = Matrix4x4.identity;
+            display.m00 = 0f;  display.m01 = 1f;
+            display.m10 = -1f; display.m11 = 0f;
+            display.m20 = 1f;  display.m21 = 0f;
+            var projection = new CameraProjection(new Vector3(100f, 0f, 0f), Quaternion.identity, Matrix4x4.Perspective(60f, 0.5f, 0.1f, 100f), display);
+
+            LogAssert.Expect(LogType.Warning, new Regex("좌우 반대"));
+            DetectionRays.ResetWarningForTests();
+            Assert.IsTrue(DetectionRays.TryCreate(FrameWith(projection), new Vector2(0.2f, 0.9f), out Ray ray));
+
+            Ray expected = Camera.main.ViewportPointToRay(new Vector3(0.2f, 0.1f, 0f));
+            Assert.That(Vector3.Dot(expected.direction, ray.direction), Is.GreaterThan(0.99999f));
+            Assert.That(Vector3.Distance(expected.origin, ray.origin), Is.LessThan(1e-4f), "캡처 카메라(x=100)가 아니라 예전 경로여야 한다");
+        }
+        finally
+        {
+            if (created != null) Object.DestroyImmediate(created);
         }
     }
 

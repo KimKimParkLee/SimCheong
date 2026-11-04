@@ -51,15 +51,22 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     private Texture2D rotatedTex;
     private NativeArray<byte> convertBuffer;
     private NativeArray<Color32> rotateDstBuffer;
+    private bool modelsLoaded;
     private bool requesting;
     private bool warnedProjectionFallback;
     private bool loggedCpuImageSize;
 
-    public bool IsReady => cameraManager != null && CoreMLBridge.EnsureModelsLoaded();
+    public bool IsReady => cameraManager != null && modelsLoaded;
 
     public event Action<DetectionFrame> OnFrame;
 
     public Texture2D LatestRotatedTexture => rotatedTex;
+
+    // 걷는 중에 멈추지 않도록 시작할 때 미리 불러 둔다. 실패하면 다시 시도하지 않고 Failed 프레임을 보낸다.
+    void Start()
+    {
+        modelsLoaded = CoreMLBridge.EnsureModelsLoaded();
+    }
 
     public bool TryRequest(long frameId)
     {
@@ -100,13 +107,18 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         }
 
         Vector2Int imageSize = rotatedTex != null ? new Vector2Int(rotatedTex.width, rotatedTex.height) : Vector2Int.zero;
-        DetectionStatus status = DetectionStatus.Failed;
-        if (input != null)
+        if (input != null && modelsLoaded)
         {
             RunModel(input, ModelKeys.Stock, stockLabels, stockConfThreshold, false, scale, padX, padY, imageSize);
             RunModel(input, ModelKeys.Custom, customLabels, customConfThreshold, true, scale, padX, padY, imageSize);
-            status = DetectionMapping.DecideStatus(modelStatuses.Values);
         }
+        else
+        {
+            // 계약상 ModelStatuses에는 모델별 결과가 항상 있어야 한다. 받는 쪽이 키를 바로 읽어도 되게 채운다.
+            modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
+            modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
+        }
+        DetectionStatus status = DetectionMapping.DecideStatus(modelStatuses.Values);
 
         return new DetectionFrame(frameId, capturedAt, Time.realtimeSinceStartupAsDouble, imageSize, status, results, modelStatuses, projection);
     }

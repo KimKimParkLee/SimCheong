@@ -5,10 +5,14 @@ using UnityEngine;
 ///
 /// frame.Projection이 있으면 캡처 시점 카메라와 displayMatrix로(A-8 새 경로), 없으면 지금 Camera.main에서(예전 경로) 만든다.
 /// 예전 경로는 기기에서 검증됐고, 새 경로는 에디터 테스트만 통과한 상태라 탐지기 설정으로 꺼져 있다.
+/// 새 경로가 예전 경로와 좌우 반대면 반대쪽으로 위험을 알리게 되므로, 그 점은 예전 경로로 계산한다.
 /// </summary>
 public static class DetectionRays
 {
     private static bool warnedMirrored;
+
+    /// <summary>경고는 앱 실행 중 한 번만 나온다. 테스트가 순서와 상관없이 경고를 확인할 수 있게 되돌린다.</summary>
+    public static void ResetWarningForTests() => warnedMirrored = false;
 
     /// <param name="boundsPoint">Bounds와 같은 좌표(세로 화면 방향 0~1, 왼쪽 위 0,0). 물체 발밑이면 (x, Bounds.yMax).</param>
     public static bool TryCreate(in DetectionFrame frame, Vector2 boundsPoint, out Ray ray)
@@ -16,12 +20,14 @@ public static class DetectionRays
         if (frame.Projection.HasValue)
         {
             CameraProjection projection = frame.Projection.Value;
-            if (!warnedMirrored && projection.IsMirroredFromLegacy(boundsPoint))
+            if (!projection.IsMirroredFromLegacy(boundsPoint))
+                return projection.TryTextureToWorldRay(projection.BoundsPointToTextureUv(boundsPoint), out ray);
+
+            if (!warnedMirrored)
             {
                 warnedMirrored = true;
-                Debug.LogWarning("[DetectionRays] 새 경로가 예전 경로와 좌우 반대다. 실제 displayMatrix를 확인하고 flipV를 켜 본다.");
+                Debug.LogWarning("[DetectionRays] 새 경로가 예전 경로와 좌우 반대라 예전 경로로 계산한다. 실제 displayMatrix를 확인하고 flipV를 켜 본다.");
             }
-            return projection.TryTextureToWorldRay(projection.BoundsPointToTextureUv(boundsPoint), out ray);
         }
 
         ray = default;
