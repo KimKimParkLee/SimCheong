@@ -16,7 +16,8 @@ using TMPro;
 /// S2·S3 중 어느 단계인지는 GeoAnchorController.AnchorPhase가 알려준다 (C-17).
 /// 권한이 거부되면(E1), GPS를 못 잡으면(E2) 로딩 문구 대신 오류 문구를 보여주고 주기적으로 다시 안내한다.
 /// 허용되거나 GPS를 잡으면 이어서 진행한다.
-/// 안내 중 AR 추적이 끊기면(E3, ArTrackingMonitor) 알리고, 다시 잡히면 "다시 안내합니다"로 이어간다 (C-19).
+/// 안내 중 AR 추적이 끊기거나(E3, ArTrackingMonitor) 탐지 입력이 끊기면(OnDeviceDetector.GetInputAgeSeconds) 알리고,
+/// 돌아오면 "다시 안내합니다"로 이어간다 (C-19, C-20).
 ///
 /// B-1 계약의 IAppStatusSource를 구현해서, 다른 쪽이 지금 앱 단계(AppPhase)를 알 수 있게 한다.
 /// </summary>
@@ -33,10 +34,12 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     // 에디터에서 권한 거부 화면을 확인할 때만 켠다 (재생 중 끄면 이어서 진행). 폰 빌드에서는 무시된다.
     // #if UNITY_EDITOR로 감싸면 빌드와 직렬화 구조가 달라져 경고가 나므로, 필드는 두고 쓰는 곳에서만 막는다.
     [SerializeField] private bool editorSimulatePermissionDenied = false;
-    [SerializeField] private float trackingLostRepeatSeconds = 5f; // 추적 끊김 안내를 다시 말하는 간격
-    [SerializeField] private int trackingLostMaxSpeeches = 3; // 끊김이 길어져도 이만큼만 말한다 (계속 말하면 주변 소리를 가린다)
-    // 에디터에서 추적 끊김 안내를 확인할 때만 켠다 (재생 중 켜고 끄기). 에디터에는 AR 추적이 없어서 실제로는 끊기지 않는다.
+    [SerializeField] private float outageRepeatSeconds = 5f; // 추적·탐지 끊김 안내를 다시 말하는 간격
+    [SerializeField] private int outageMaxSpeeches = 3; // 끊김이 길어져도 이만큼만 말한다 (계속 말하면 주변 소리를 가린다)
+    [SerializeField] private float detectionLostAfterSeconds = 3f; // 탐지 입력이 이만큼 끊겨야 말한다. 추론 한두 번 실패로는 말하지 않는다
+    // 에디터에서 끊김 안내를 확인할 때만 켠다 (재생 중 켜고 끄기). 에디터에는 AR 추적·카메라가 없어서 실제로는 끊기지 않는다.
     [SerializeField] private bool editorSimulateTrackingLost = false;
+    [SerializeField] private bool editorSimulateDetectionLost = false;
 
     // 음성 문구 (C-1 설계서 7.5). 화면 문구는 같은 내용을 줄을 나눠 크게 보여준다.
     private const string StartSpeech = "심청을 시작합니다.";
@@ -47,7 +50,8 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     private const string WalkingSpeech = "앞으로 네 걸음 정도 천천히 걸어 주세요.";
     private const string ReadySpeech = "안내를 시작합니다.";
     private const string TrackingLostSpeech = "주변 인식이 끊겼어요. 휴대폰을 앞으로 들어 주세요.";
-    private const string TrackingRecoveredSpeech = "다시 안내합니다.";
+    private const string DetectionLostSpeech = "장애물 탐지가 잠시 멈췄어요. 주의해서 걸어 주세요.";
+    private const string RecoveredSpeech = "다시 안내합니다.";
     private const string CameraDeniedSpeech = "카메라 권한이 없어서 안내할 수 없어요. 설정에서 카메라를 허용해 주세요.";
     private const string LocationDeniedSpeech = "위치 권한이 없어서 안내할 수 없어요. 설정에서 위치를 허용해 주세요.";
 
@@ -70,6 +74,8 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
 
     /// <summary>안내 중 AR 추적이 끊겼는지. 에디터에서는 시뮬레이션 값을 쓴다.</summary>
     public bool IsTrackingLost => SimulatingTrackingLost || ArTrackingMonitor.IsTrackingLost;
+
+    private double detectionWatchStart; // 이 시각부터 탐지 입력 끊김을 센다 (안내 시작, 추적 복구 때 다시 잰다)
 
     void Start()
     {
@@ -178,42 +184,67 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
 
         detector.enabled = true;
         IsLoadingDone = true;
+        detectionWatchStart = Time.realtimeSinceStartupAsDouble;
         Debug.Log("[AppModeController] 로딩 완료, 탐지 시작");
 
-        yield return WatchTracking();
+        yield return WatchGuidance();
     }
 
-    // E3: 안내 중 AR 추적이 끊기면 알리고, 다시 잡히면 이어서 안내한다.
-    // 끊긴 동안 위험은 모두 Stale로 와서(B #88) 비프·음성이 멈추므로, 사용자가 "안전하다"로 오해하지 않게 이유를 말해준다.
-    private IEnumerator WatchTracking()
+    // E3: 안내 중 AR 추적이나 탐지 입력이 끊기면 알리고, 돌아오면 이어서 안내한다.
+    // 끊긴 동안 위험은 Stale로 오거나(B #88) 아예 오지 않아서 비프·음성이 멈추므로, 사용자가 "안전하다"로 오해하지 않게 이유를 말해준다.
+    // 추적 끊김과 탐지 끊김 사이를 오갈 때는 "다시 안내합니다"를 말하지 않는다 - 둘 다 끝나야 안내가 돌아온 것이다.
+    private IEnumerator WatchGuidance()
     {
+        AppPhase shown = AppPhase.Guiding;
+        int spoken = 0;
+        float nextSpeech = 0f;
         while (true)
         {
-            if (!IsTrackingLost)
+            AppPhase outage = GetOutage();
+            if (outage != shown)
             {
-                yield return null;
-                continue;
-            }
-
-            SetPhase(AppPhase.TrackingLost);
-            int spoken = 0;
-            float nextSpeech = 0f;
-            while (IsTrackingLost)
-            {
-                if (spoken < trackingLostMaxSpeeches && Time.time >= nextSpeech)
+                SetPhase(outage);
+                if (outage == AppPhase.Guiding)
                 {
-                    Say(TrackingLostSpeech, interruptPrevious: spoken == 0);
-                    HapticsBridge.Vibrate(HapticsBridge.Error);
-                    spoken++;
-                    nextSpeech = Time.time + trackingLostRepeatSeconds;
+                    Say(RecoveredSpeech, interruptPrevious: true);
+                    HapticsBridge.Vibrate(HapticsBridge.Notice);
                 }
-                yield return null;
+                shown = outage;
+                spoken = 0;
+                nextSpeech = 0f;
             }
 
-            SetPhase(AppPhase.Guiding);
-            Say(TrackingRecoveredSpeech, interruptPrevious: true);
-            HapticsBridge.Vibrate(HapticsBridge.Notice);
+            if (shown != AppPhase.Guiding && spoken < outageMaxSpeeches && Time.time >= nextSpeech)
+            {
+                Say(shown == AppPhase.TrackingLost ? TrackingLostSpeech : DetectionLostSpeech, interruptPrevious: spoken == 0);
+                HapticsBridge.Vibrate(HapticsBridge.Error);
+                spoken++;
+                nextSpeech = Time.time + outageRepeatSeconds;
+            }
+            yield return null;
         }
+    }
+
+    // 추적 끊김이 먼저다. 추적이 끊긴 동안은 B가 프레임을 버려서(#96) 입력도 같이 끊긴 것으로 보이기 때문이다.
+    private AppPhase GetOutage()
+    {
+        if (IsTrackingLost)
+        {
+            detectionWatchStart = Time.realtimeSinceStartupAsDouble; // 추적이 돌아온 직후 첫 프레임이 오기 전에는 입력 끊김으로 치지 않는다
+            return AppPhase.TrackingLost;
+        }
+        return IsDetectionLost() ? AppPhase.DetectionUnavailable : AppPhase.Guiding;
+    }
+
+    // 탐지 입력이 detectionLostAfterSeconds 넘게 끊겼는지. 에디터에는 카메라가 없어 실제 입력 나이는 보지 않는다.
+    private bool IsDetectionLost()
+    {
+        if (Application.isEditor) return editorSimulateDetectionLost;
+        if (detector == null) return false;
+
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (now - detectionWatchStart < detectionLostAfterSeconds) return false;
+        return detector.GetInputAgeSeconds(now) > detectionLostAfterSeconds;
     }
 
     // 앵커링 전 단계는 위치 찾기·멈추기·GPS 실패 셋으로만 안내한다. 권한 대기 같은 그 밖의 값은 위치 찾기로 본다.
