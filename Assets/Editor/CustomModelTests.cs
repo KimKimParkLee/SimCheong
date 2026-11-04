@@ -1,0 +1,70 @@
+using System.IO;
+using NUnit.Framework;
+using UnityEngine;
+
+// A-11: 커스텀 모델(yolo26n_custom.onnx)이 Sentis에서 돌고, 앱이 기대하는 형식으로 나오는지 확인한다.
+// bus.jpg에 커스텀 클래스 중 사람만 있어서 볼라드·계단 정확도는 여기서 알 수 없다. 실제 길 영상으로 따로 봐야 한다.
+// bus.jpg(810x1080)는 LetterboxUtil이 최근접으로 줄이면서 신뢰도가 떨어진다 (앱 기준값 0.5에 못 미침, 부드럽게 줄이면 0.85).
+// 폰의 CPU 이미지(640x480)는 줄이지 않으므로 그 문제가 없다. 그래서 여기서는 낮은 기준으로 "찾는지"만 본다.
+public class CustomModelTests
+{
+    private const string ImagePath = "Assets/Editor/TestData/bus.jpg";
+    private const int InputSize = 640;
+    private const int CustomClassCount = 9;
+    private const int PersonClass = 6; // Bike, Bollard, Car, Curb, Hole, Kickboard, Person, Pillar, Stairs
+
+    private static byte[] LoadInput()
+    {
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+        try
+        {
+            tex.LoadImage(File.ReadAllBytes(ImagePath));
+            byte[] bytes = LetterboxUtil.ToLetterboxedBytes(tex, InputSize, out _, out _, out _);
+            return FlipRows(bytes);
+        }
+        finally
+        {
+            Object.DestroyImmediate(tex);
+        }
+    }
+
+    // Texture2D는 아래 줄부터 저장되므로, 모델이 기대하는 "첫 줄 = 맨 윗줄"로 뒤집는다
+    private static byte[] FlipRows(byte[] rgba)
+    {
+        int stride = InputSize * 4;
+        var flipped = new byte[rgba.Length];
+        for (int y = 0; y < InputSize; y++)
+            System.Buffer.BlockCopy(rgba, y * stride, flipped, (InputSize - 1 - y) * stride, stride);
+        return flipped;
+    }
+
+    [Test]
+    public void CustomModel_LoadsAndFindsPeopleInBusImage()
+    {
+        Assert.That(SentisDetector.LoadModels(), Is.True);
+        Assert.That(SentisDetector.IsCustomLoaded, Is.True, "Resources/Models/yolo26n_custom.onnx를 못 읽음");
+
+        float[] output = SentisDetector.RunInference(LoadInput(), isCustom: true);
+
+        Assert.That(output, Is.Not.Null);
+        Assert.That(output.Length, Is.EqualTo(300 * 6), "stock과 같은 1x300x6이어야 ProcessOutput이 그대로 읽는다");
+
+        int people = 0;
+        for (int i = 0; i < output.Length; i += 6)
+        {
+            int classId = Mathf.RoundToInt(output[i + 5]);
+            Assert.That(classId, Is.InRange(0, CustomClassCount - 1));
+            if (output[i + 4] >= 0.25f && classId == PersonClass) people++;
+        }
+        Assert.That(people, Is.GreaterThanOrEqualTo(1), "사진 속 사람을 하나도 못 찾음");
+    }
+
+    [Test]
+    public void Bridge_ReturnsCustomModelOutput()
+    {
+        float[] output = CoreMLBridge.RunInference(LoadInput(), InputSize, InputSize, isCustom: true);
+
+        Assert.That(output, Is.Not.Null);
+        Assert.That(output.Length, Is.EqualTo(300 * 6));
+    }
+}
