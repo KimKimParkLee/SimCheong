@@ -2821,6 +2821,74 @@ Transform:
   - {fileID: 1926595002}
   m_Father: {fileID: 2109497872}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1857733298
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1857733301}
+  - component: {fileID: 1857733300}
+  - component: {fileID: 1857733299}
+  m_Layer: 0
+  m_Name: HazardPresenter
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1857733299
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857733298}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6451d95c380326a43ab8f63ddb208264, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FakeHazardEventSource
+  player: {fileID: 0}
+  presenter: {fileID: 0}
+  updateInterval: 0.2
+  eyeHeight: 1.6
+--- !u!114 &1857733300
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857733298}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 39fdba0ce2524c14cb0c98525a755b5b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HazardPresenter
+  eventSource: {fileID: 0}
+  listener: {fileID: 0}
+  hallwayVisualizer: {fileID: 0}
+  cautionVolume: 0.5
+  speechCooldownSeconds: 4
+  nearDistance: 1.5
+  tieDistance: 0.5
+--- !u!4 &1857733301
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857733298}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -381.31268, y: 0.00001, z: 72.26989}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1909115034
 GameObject:
   m_ObjectHideFlags: 0
@@ -2933,6 +3001,9 @@ MonoBehaviour:
     m_Bits: 1
   removalDistance: 20
   maxAllowedMovementDuringCapture: 0.5
+  useCapturedProjection: 0
+  projectionTracker: {fileID: 0}
+  flipProjectionV: 0
 --- !u!114 &1926595006
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -3275,3 +3346,4 @@ SceneRoots:
   - {fileID: 751746484}
   - {fileID: 773690072}
   - {fileID: 1321952198}
+  - {fileID: 1857733301}
