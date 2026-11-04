@@ -2930,7 +2930,7 @@ MonoBehaviour:
   eventSource: {fileID: 1909115035}
   testEventSource: {fileID: 1857733299}
   listener: {fileID: 0}
-  hallwayVisualizer: {fileID: 0}
+  hallwayVisualizer: {fileID: 1207094060}
   cautionVolume: 0.5
   speechCooldownSeconds: 4
   nearDistance: 1.5
@@ -3006,7 +3006,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: cd1c784fc388d47a183ecffa8760a78c, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HazardWarningManager
-  hallwayVisualizer: {fileID: 1207094060}
   geoAnchorController: {fileID: 761129462}
   onDeviceDetector: {fileID: 1926595003}
   hallwayLength: 15
