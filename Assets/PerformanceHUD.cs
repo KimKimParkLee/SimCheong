@@ -25,10 +25,10 @@ public class PerformanceHUD : MonoBehaviour
     void Awake()
     {
         Instance = this;
-        Font font = Font.CreateDynamicFontFromOSFont("Courier New", 20); // 고정폭 폰트 - 숫자 자리가 흔들리지 않게
+        Font font = Font.CreateDynamicFontFromOSFont("Courier New", PerformanceHudLayout.BaseFontSize); // 고정폭 폰트 - 숫자 자리가 흔들리지 않게
         cachedStyle = new GUIStyle
         {
-            fontSize = 20,
+            fontSize = PerformanceHudLayout.BaseFontSize,
             normal = { textColor = Color.green },
             font = font,
             alignment = TextAnchor.UpperLeft
@@ -55,11 +55,9 @@ public class PerformanceHUD : MonoBehaviour
 
     void OnGUI()
     {
-        Rect safeArea = Screen.safeArea; // 노치/홈 인디케이터 영역을 피해서 배치
-        float panelWidth = 160f;
-        float panelHeight = 260f;
-        float panelX = safeArea.x + safeArea.width - panelWidth - 20f;
-        float panelY = safeArea.y + 500f;
+        Rect panel = PerformanceHudLayout.GetPanel(Screen.width, Screen.height, Screen.safeArea);
+        float padding = PerformanceHudLayout.GetScale(Screen.width, Screen.height) * PerformanceHudLayout.ReferencePadding;
+        cachedStyle.fontSize = PerformanceHudLayout.GetFontSize(Screen.width, Screen.height);
 
         string text =
             $"FPS:{fps:00}\n" +
@@ -69,7 +67,49 @@ public class PerformanceHUD : MonoBehaviour
             $"합계:{totalMs:0000}ms\n" +
             $"GPS:{(gpsActive ? "ON" : "OFF")}";
 
-        GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "");
-        GUI.Label(new Rect(panelX + 8, panelY + 8, panelWidth - 16, panelHeight - 16), text, cachedStyle);
+        GUI.Box(panel, "");
+        GUI.Label(new Rect(panel.x + padding, panel.y + padding, panel.width - padding * 2f, panel.height - padding * 2f), text, cachedStyle);
+    }
+}
+
+/// <summary>
+/// HUD의 크기와 위치를 정한다. 씬의 Canvas와 같은 기준(1080x2400, 가로·세로 절반씩 반영)으로 키워서
+/// 해상도가 높은 폰에서도 글씨가 작아지지 않는다. 폰 없이 테스트할 수 있게 화면 크기를 밖에서 받는다.
+/// 오른쪽 열은 위에서부터 버튼, YOLO 미리보기, 미니맵이 차지하므로 미니맵 아래에 둔다.
+/// </summary>
+public static class PerformanceHudLayout
+{
+    public const int BaseFontSize = 36;
+    public const float ReferencePadding = 8f;
+
+    private const float ReferenceWidth = 1080f;
+    private const float ReferenceHeight = 2400f;
+    private const float PanelWidth = 320f;
+    private const float PanelHeight = 300f; // 여섯 줄이 들어가는 높이
+    private const float RightMargin = 20f; // 미리보기·미니맵의 오른쪽 여백과 같다
+    private const float TopOffset = 1100f; // 미니맵 아래쪽(1080) + 간격
+
+    /// <summary>Canvas Scaler의 Scale With Screen Size(Match 0.5)와 같은 계산이다.</summary>
+    public static float GetScale(int screenWidth, int screenHeight)
+    {
+        return Mathf.Sqrt(screenWidth / ReferenceWidth * (screenHeight / ReferenceHeight));
+    }
+
+    public static int GetFontSize(int screenWidth, int screenHeight)
+    {
+        return Mathf.Max(1, Mathf.RoundToInt(BaseFontSize * GetScale(screenWidth, screenHeight)));
+    }
+
+    /// <summary>화면 좌표(왼쪽 위 0,0)의 패널 위치. 화면이 작아도 밖으로 나가지 않게 한다.</summary>
+    public static Rect GetPanel(int screenWidth, int screenHeight, Rect safeArea)
+    {
+        float scale = GetScale(screenWidth, screenHeight);
+        float width = PanelWidth * scale;
+        float height = PanelHeight * scale;
+
+        // 미리보기·미니맵과 같은 열에 맞추되, 노치 등으로 가려지는 오른쪽 영역은 피한다.
+        float x = Mathf.Min(screenWidth - (RightMargin + PanelWidth) * scale, safeArea.xMax - width);
+        float y = Mathf.Min(TopOffset * scale, screenHeight - height);
+        return new Rect(Mathf.Max(0f, x), Mathf.Max(0f, y), width, height);
     }
 }
