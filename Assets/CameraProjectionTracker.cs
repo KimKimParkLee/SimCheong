@@ -9,6 +9,7 @@ public class CameraProjectionTracker : MonoBehaviour
 {
     [SerializeField] private ARCameraManager cameraManager;
     [SerializeField] private Camera arCamera;
+    [SerializeField] private bool flipV = false; // 세로 화면에서는 좌우 방향. 폰에서 물체가 좌우 반대로 잡히면 켠다
 
     private Matrix4x4? lastProjection;
     private Matrix4x4? lastDisplay;
@@ -53,7 +54,7 @@ public class CameraProjectionTracker : MonoBehaviour
         Camera cam = arCamera != null ? arCamera : Camera.main;
         if (cam == null || !lastDisplay.HasValue || !lastProjection.HasValue) return false;
 
-        projection = CameraProjection.Capture(cam, lastProjection, lastDisplay);
+        projection = CameraProjection.Capture(cam, lastProjection, lastDisplay, flipV);
         if (!loggedFirstCapture)
         {
             // 폰 확인용: CPU 이미지와 GPU 텍스처 비율이 같은지, 세로 화면 행렬이 어떤 모양인지 남긴다.
