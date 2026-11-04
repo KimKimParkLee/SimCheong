@@ -49,6 +49,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
     private GUIStyle buttonStyle;
     private GUIStyle labelStyle;
     private DevModeToggle devModeToggle;
+    private AppModeController appStatus;
     private bool devModeSearched;
     private GeoAnchorController geoAnchor;
     private bool geoSearched;
@@ -285,13 +286,16 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         GUI.Label(new Rect(x, y, w, 200f), status, labelStyle);
     }
 
+    // 개발자 모드일 때만, 그리고 로딩이 끝난 뒤에만 보인다 (로딩 중에는 안내 글씨를 가리고, 가짜 위험을 만들어도 위치가 맞지 않음)
     private bool ShouldShowPanel()
     {
         if (!devModeSearched)
         {
             devModeToggle = FindAnyObjectByType<DevModeToggle>();
+            appStatus = FindAnyObjectByType<AppModeController>();
             devModeSearched = true;
         }
+        if (appStatus != null && appStatus.CurrentPhase != AppPhase.Guiding) return false;
         return devModeToggle == null || DevModeToggle.IsOn;
     }
 }
