@@ -17,6 +17,7 @@ public class HazardWarningManager : MonoBehaviour
     [SerializeField] private float hallwayHalfWidth = 2f;
 
     [SerializeField] private float staticImminentDistance = 5f; // 정적 물체는 복도 안 + 이 거리 이내여야 긴박 판정
+    [SerializeField] private float imminentReleaseHoldSeconds = 1f; // 긴박 판정이 풀릴 때 이 시간만큼 유지 (HazardEvaluator.ApplyImminentHold)
 
     private WorldTracker worldTracker;
 
@@ -47,7 +48,8 @@ public class HazardWarningManager : MonoBehaviour
         {
             if (track.instance == null) continue; // 아직 화면에 안 나타난(확신 후 배치 대기 중인) 트랙은 판단 대상 아님
 
-            switch (HazardEvaluator.Evaluate(track, player, hallwayLength, hallwayHalfWidth, staticImminentDistance))
+            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, hallwayLength, hallwayHalfWidth, staticImminentDistance);
+            switch (HazardEvaluator.ApplyImminentHold(track, evaluated, Time.time, imminentReleaseHoldSeconds))
             {
                 case HazardDecision.Imminent:
                     anyImminentNow = true;

@@ -59,6 +59,9 @@ public class WorldTrack
 
     // 스무딩이나 예측이 섞이지 않은 직전 관측 위치. 차량의 속도 추정과 다음 위치 예측에 쓴다.
     public Vector3 lastMeasuredPosition;
+
+    // 마지막으로 긴박 판정을 받은 시각. 긴박이 풀릴 때 잠깐 유지하는 데 쓴다 (HazardEvaluator.ApplyImminentHold).
+    public float lastImminentTime = float.NegativeInfinity;
 }
 
 /// <summary>

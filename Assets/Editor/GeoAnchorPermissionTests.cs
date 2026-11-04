@@ -45,23 +45,35 @@ public class GeoAnchorPermissionTests
 
     [TestCase(PermissionGate.Result.CameraDenied)]
     [TestCase(PermissionGate.Result.LocationDenied)]
-    public void StopsWithoutAnchoringWhenDenied(PermissionGate.Result denied)
+    public void KeepsWaitingWithoutAnchoringWhileDenied(PermissionGate.Result denied)
     {
         IEnumerator start = InvokeStart();
         Assert.IsTrue(start.MoveNext());
 
         SetPermissionState(denied);
 
-        Assert.IsFalse(((WaitUntil)start.Current).keepWaiting);
-        Assert.IsFalse(start.MoveNext());
+        Assert.IsTrue(((WaitUntil)start.Current).keepWaiting);
         Assert.IsFalse(controller.IsAnchored);
     }
 
     [Test]
     public void ContinuesToAnchoringWhenGranted()
     {
-        // 위경도가 0인 위치 컴포넌트를 넣어, 관문을 지나 폴백 좌표 확인에서 멈추는지 로그로 확인한다.
-        // 지도 초기화까지 가지 않으므로 ArcGIS 지도는 필요 없다.
+        AssertContinuesAfter(PermissionGate.Result.Granted);
+    }
+
+    // #49: 거부한 뒤 설정에서 허용하고 돌아오면 앱을 다시 켜지 않아도 이어서 시작한다.
+    [TestCase(PermissionGate.Result.CameraDenied)]
+    [TestCase(PermissionGate.Result.LocationDenied)]
+    public void ContinuesToAnchoringWhenGrantedAfterDenied(PermissionGate.Result denied)
+    {
+        AssertContinuesAfter(denied, PermissionGate.Result.Granted);
+    }
+
+    // 위경도가 0인 위치 컴포넌트를 넣어, 관문을 지나 폴백 좌표 확인에서 멈추는지 로그로 확인한다.
+    // 지도 초기화까지 가지 않으므로 ArcGIS 지도는 필요 없다.
+    private void AssertContinuesAfter(params PermissionGate.Result[] states)
+    {
         var locationObject = new GameObject("#24 Location");
         locationObject.SetActive(false);
         try
@@ -74,9 +86,14 @@ public class GeoAnchorPermissionTests
 
             IEnumerator start = InvokeStart();
             Assert.IsTrue(start.MoveNext());
+            var gate = (WaitUntil)start.Current;
 
-            SetPermissionState(PermissionGate.Result.Granted);
-            Assert.IsFalse(((WaitUntil)start.Current).keepWaiting);
+            foreach (PermissionGate.Result state in states)
+            {
+                Assert.IsTrue(gate.keepWaiting, "허용되기 전에는 기다려야 한다.");
+                SetPermissionState(state);
+            }
+            Assert.IsFalse(gate.keepWaiting);
 
             LogAssert.Expect(LogType.Log, "[GeoAnchor] GPS 미사용/실패 - Inspector 폴백 위치 사용");
             LogAssert.Expect(LogType.Error, "[GeoAnchor] 폴백 위경도가 설정 안 됨 - 중단");

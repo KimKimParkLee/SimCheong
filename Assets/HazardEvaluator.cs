@@ -41,6 +41,22 @@ public static class HazardEvaluator
         return HazardDecision.None;
     }
 
+    /// <summary>
+    /// 긴박 판정이 풀릴 때만 holdSeconds 동안 유지한다. 들어갈 때는 지연이 없다.
+    /// 서 있는 사람이 살짝 움직이면 정차 판정이 바로 풀리는데, 유지가 없으면 위험과 주의를 오가며
+    /// 그때마다 깜빡임과 음성이 다시 시작된다. 정차 판정 자체를 늘리면 위치 고정까지 길어지므로 결과에만 적용한다.
+    /// </summary>
+    public static HazardDecision ApplyImminentHold(WorldTrack track, HazardDecision decision, float now, float holdSeconds)
+    {
+        if (decision == HazardDecision.Imminent)
+        {
+            track.lastImminentTime = now;
+            return decision;
+        }
+
+        return now - track.lastImminentTime < holdSeconds ? HazardDecision.Imminent : decision;
+    }
+
     // 최근 위치 이력(최대 5개, WorldTracker가 관리) 중 가장 오래된 것과 가장 최신 것을 비교해,
     // 플레이어와의 거리가 실제로 줄어들고 있는지를 판단한다. 0.2m의 여유값은 관측 노이즈로
     // 인한 미세한 거리 변화를 "다가옴"으로 오판하지 않기 위한 완충.
