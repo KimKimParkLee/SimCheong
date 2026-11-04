@@ -59,6 +59,7 @@ public class GeoAnchorController : MonoBehaviour
 
     public bool IsAnchored => anchored;
     public Transform PlayerTransform => playerLocation.transform;
+    public Transform ArTracker => arTracker; // 에디터에서 사용자를 움직일 때 FakeHazardDriver가 쓴다
     public Quaternion CurrentPlayerRotation => playerLocation.transform.rotation;
     public float CurrentYawOffset => yawOffsetDegrees;
 

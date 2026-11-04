@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
@@ -122,30 +121,5 @@ public class ContractsTests
         Assert.AreEqual(DetectionStatus.Success, received[0].Status);
         Assert.AreEqual(0, received[1].Results.Count);
         Assert.AreEqual(DetectionStatus.Failed, received[1].Status);
-    }
-
-    // 계약대로 구현할 수 있는지 확인하는 최소 구현. 합의 후 B-3 FakeDetector로 발전시킨다.
-    private class FakeDetector : IObjectDetector
-    {
-        private long? pendingFrameId;
-
-        public bool IsReady => true;
-        public Texture2D LatestRotatedTexture => null;
-        public event Action<DetectionFrame> OnFrame;
-
-        public bool TryRequest(long frameId)
-        {
-            if (pendingFrameId.HasValue) return false;
-            pendingFrameId = frameId;
-            return true;
-        }
-
-        public void Complete(DetectionStatus status)
-        {
-            long frameId = pendingFrameId.Value;
-            pendingFrameId = null;
-            OnFrame?.Invoke(new DetectionFrame(frameId, 1.0, 1.1, new Vector2Int(480, 640), status, new List<DetectionResult>(),
-                new Dictionary<string, ModelRunStatus>(), null));
-        }
     }
 }
