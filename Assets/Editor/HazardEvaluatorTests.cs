@@ -171,7 +171,7 @@ public class HazardEvaluatorTests
     [TestCase(0f, -3f, HazardDecision.None)]
     public void StaticObstacleUsesHallwayAndDistance(float x, float z, HazardDecision expected)
     {
-        WorldTrack track = ObserveTimes("Bollard", new Vector3(x, 0f, z), 2);
+        WorldTrack track = ObserveTimes("bollard", new Vector3(x, 0f, z), 2);
 
         Assert.AreEqual(expected, Evaluate(track));
     }

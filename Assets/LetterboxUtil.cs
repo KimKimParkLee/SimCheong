@@ -14,7 +14,7 @@ public static class LetterboxUtil
     /// <summary>
     /// source: 회전까지 끝난, 실제 비율 그대로인 이미지
     /// 반환: targetSize x targetSize 레터박스 처리된 RGBA32 바이트 배열
-    /// scale/padX/padY: OnDeviceDetector.ProcessOutput이 bbox를 역변환할 때 사용
+    /// scale/padX/padY: 탐지기(DetectionMapping)가 bbox를 역변환할 때 사용
     /// </summary>
     public static byte[] ToLetterboxedBytes(Texture2D source, int targetSize, out float scale, out int padX, out int padY)
     {

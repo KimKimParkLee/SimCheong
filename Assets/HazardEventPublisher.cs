@@ -94,7 +94,7 @@ public class HazardEventPublisher : IHazardEventSource
             wasActive ? last.Level : HazardLevel.None,
             evidence,
             HazardClearReason.None,
-            wasActive ? last.Label : ToContractLabel(track.label),
+            track.label,
             track.BehavesStatic,
             offset.magnitude,
             GetBearing(player, offset),
@@ -177,12 +177,5 @@ public class HazardEventPublisher : IHazardEventSource
         Vector3 velocity = track.velocity;
         velocity.y = 0f;
         return -Vector3.Dot(velocity, horizontalOffset.normalized);
-    }
-
-    // 트래커 라벨은 아직 모델 이름 그대로라(Bollard, Bike) 계약 라벨(DetectionLabels)로 바꿔서 보낸다.
-    private static string ToContractLabel(string label)
-    {
-        string lower = (label ?? "").ToLowerInvariant();
-        return lower == "bike" ? DetectionLabels.Bicycle : lower;
     }
 }

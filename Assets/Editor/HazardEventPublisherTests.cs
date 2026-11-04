@@ -51,7 +51,7 @@ public class HazardEventPublisherTests
     public void RaisedOnceWithValuesWhenHazardAppears()
     {
         Vector3 position = new Vector3(0f, 0f, 3f);
-        WorldTrack track = AddTrack("Bollard", position);
+        WorldTrack track = AddTrack("bollard", position);
 
         Tick();
 
@@ -70,7 +70,7 @@ public class HazardEventPublisherTests
     [Test]
     public void TrackBeforeVisualsSpawnIsNotReported()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 3f)).visualsSpawned = false;
+        AddTrack("bollard", new Vector3(0f, 0f, 3f)).visualsSpawned = false;
 
         Tick();
 
@@ -80,7 +80,7 @@ public class HazardEventPublisherTests
     [Test]
     public void SafeTrackSendsNothing()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 10f));
+        AddTrack("bollard", new Vector3(0f, 0f, 10f));
 
         Tick();
 
@@ -90,7 +90,7 @@ public class HazardEventPublisherTests
     [Test]
     public void SameLevelSendsValuesOnlyAtInterval()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        AddTrack("bollard", new Vector3(0f, 0f, 3f));
         Tick();
 
         player.position += Vector3.forward * 0.5f;
@@ -132,7 +132,7 @@ public class HazardEventPublisherTests
     [Test]
     public void ClearedAsResolvedOnlyAfterImminentHold()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        AddTrack("bollard", new Vector3(0f, 0f, 3f));
         Tick();
         player.rotation = Quaternion.Euler(0f, 180f, 0f); // 뒤돌면 복도에서 벗어난다
 
@@ -154,7 +154,7 @@ public class HazardEventPublisherTests
     [Test]
     public void TrackRemovedFromTrackerIsClearedAsExpired()
     {
-        WorldTrack track = AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        WorldTrack track = AddTrack("bollard", new Vector3(0f, 0f, 3f));
         Tick();
 
         tracks.Clear();
@@ -171,8 +171,8 @@ public class HazardEventPublisherTests
     [Test]
     public void ClearAllSendsReasonForEveryActiveHazardOnce()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
-        AddTrack("Bollard", new Vector3(1f, 0f, 3f));
+        AddTrack("bollard", new Vector3(0f, 0f, 3f));
+        AddTrack("bollard", new Vector3(1f, 0f, 3f));
         Tick();
         events.Clear();
 
@@ -189,7 +189,7 @@ public class HazardEventPublisherTests
     {
         var counts = new List<int>();
         publisher.HazardChanged += e => counts.Add(publisher.ActiveHazards.Count);
-        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        AddTrack("bollard", new Vector3(0f, 0f, 3f));
         Tick();
 
         tracks.Clear();
@@ -235,7 +235,7 @@ public class HazardEventPublisherTests
     [Test]
     public void LabelStaticTrackUnseenForLongIsLostButStillWarns()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 4f));
+        AddTrack("bollard", new Vector3(0f, 0f, 4f));
         Tick();
         Assert.AreEqual(HazardEvidence.Observed, events.Single().Evidence);
 
@@ -266,7 +266,7 @@ public class HazardEventPublisherTests
     [Test]
     public void DistanceIsHorizontalNotFromEyeHeight()
     {
-        AddTrack("Bollard", new Vector3(0f, 0f, 1f));
+        AddTrack("bollard", new Vector3(0f, 0f, 1f));
 
         Tick();
 
@@ -278,7 +278,7 @@ public class HazardEventPublisherTests
     [TestCase(-1.5f, 0f, 1.5f, -45f)]
     public void BearingIsPositiveToTheRight(float x, float y, float z, float expected)
     {
-        AddTrack("Bollard", new Vector3(x, y, z));
+        AddTrack("bollard", new Vector3(x, y, z));
 
         Tick();
 
@@ -292,7 +292,7 @@ public class HazardEventPublisherTests
     public void BearingFollowsPlayerRotationOnce(float x, float y, float z, float expected)
     {
         player.rotation = Quaternion.Euler(0f, 90f, 0f); // +X를 본다. 오른쪽은 -Z다
-        AddTrack("Bollard", new Vector3(x, y, z));
+        AddTrack("bollard", new Vector3(x, y, z));
 
         Tick();
 
@@ -332,19 +332,6 @@ public class HazardEventPublisherTests
         Assert.AreEqual(now + RealtimeOffset - 0.25, e.ObservedAtSeconds, Tolerance);
     }
 
-    [TestCase("Bollard", "bollard")]
-    [TestCase("Stairs", "stairs")]
-    [TestCase("Bike", "bicycle")]
-    [TestCase("car", "car")]
-    public void LabelIsConvertedToContractLabel(string trackLabel, string expected)
-    {
-        AddTrack(trackLabel, new Vector3(0f, 0f, 3f));
-
-        Tick();
-
-        Assert.AreEqual(expected, events.Single().Label);
-    }
-
     // 차량이 잠깐 안 보여도 같은 id로 경고가 이어지고, 추적이 끝나야 안전 확인 없이 해제된다.
     [Test]
     public void ApproachingCarStaysOneHazardUntilTrackExpires()
@@ -382,7 +369,7 @@ public class HazardEventPublisherTests
     {
         const float walkSpeed = 1.4f;
         const float obstacleZ = 10f;
-        WorldTrack track = AddTrack("Bollard", new Vector3(0f, 0f, obstacleZ));
+        WorldTrack track = AddTrack("bollard", new Vector3(0f, 0f, obstacleZ));
         track.visualsSpawned = false;
 
         while (player.position.z < obstacleZ + 3f)
@@ -405,11 +392,11 @@ public class HazardEventPublisherTests
     public void MissingSubscriberIsLoggedOnce()
     {
         var unsubscribed = new HazardEventPublisher();
-        AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+        AddTrack("bollard", new Vector3(0f, 0f, 3f));
         LogAssert.Expect(LogType.Error, new Regex("위험 이벤트를 받는 쪽이 없어"));
 
         unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
-        AddTrack("Bollard", new Vector3(1f, 0f, 3f));
+        AddTrack("bollard", new Vector3(1f, 0f, 3f));
         now += Interval;
         unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
 
@@ -431,7 +418,7 @@ public class HazardEventPublisherTests
             typeof(HazardPresenter).GetMethod("OnEnable", Private).Invoke(presenter, null);
             var managerPublisher = (HazardEventPublisher)typeof(HazardWarningManager).GetField("publisher", Private).GetValue(manager);
 
-            AddTrack("Bollard", new Vector3(0f, 0f, 3f));
+            AddTrack("bollard", new Vector3(0f, 0f, 3f));
             managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset);
             Assert.AreEqual(HazardLevel.Imminent, presenter.ActiveHazards.Single().Level);
             Assert.AreEqual(1, manager.ActiveHazards.Count);

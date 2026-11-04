@@ -1,0 +1,150 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+/// <summary>
+/// B-1: 탐지 결과 한 프레임을 3D 위치로 바꿔 WorldTracker에 넣는다. 카메라와 모델은 모른다 (A의 IObjectDetector).
+/// 순서: 경고할 라벨인지 -> 상자 크기 -> 발밑 4곳 raycast의 중앙값 -> 거리 판정 -> 추적.
+/// MonoBehaviour가 아니고 raycast를 밖에서 받아서 폰 없이 테스트할 수 있다.
+/// </summary>
+public class DetectionFrameProcessor
+{
+    /// <summary>Bounds 좌표의 한 점에서 지면까지 raycast한다.</summary>
+    public delegate bool GroundRaycast(in DetectionFrame frame, Vector2 boundsPoint, out Vector3 hitPosition, out float distance);
+
+    // 모델이 잡는 클래스 중 보행 안전과 관련된 라벨만 경고까지 보낸다 (A-9). 고정물은 길에 너무 많아 경고 피로를 만든다.
+    private static readonly HashSet<string> relevantStockLabels = new HashSet<string>
+    {
+        DetectionLabels.Person, DetectionLabels.Bicycle, DetectionLabels.Car,
+        DetectionLabels.Motorcycle, DetectionLabels.Truck, DetectionLabels.Bus,
+    };
+    private static readonly HashSet<string> relevantCustomLabels = new HashSet<string>
+    {
+        DetectionLabels.Bollard, DetectionLabels.Stairs,
+    };
+
+    private const float MaxBoxDiagonalPixels = 900f; // 이보다 크면 화면 대부분을 덮은 것이라 위치를 믿을 수 없다
+    private const float MinDistanceMeters = 1.5f; // 안전 마진보다 가까우면 계산 오류일 가능성이 더 높다고 보고 버린다
+    private const float MaxSpreadRatio = 1.5f;
+    private const float ExtendedSampleRatio = 0.08f; // 물체 발밑을 더 안정적으로 잡으려고 상자 아래로 조금 더 본다
+    private const float MaxExtendedSamplePixels = 20f;
+    private static readonly float[] BottomSampleFractions = { 0.2f, 0.5f, 0.8f };
+
+    private readonly WorldTracker tracker;
+    private readonly GroundRaycast raycast;
+    private readonly Action<WorldTrack> onObserved;
+    private readonly List<Vector3> hits = new List<Vector3>();
+    private readonly List<float> distances = new List<float>();
+
+    public DetectionFrameProcessor(WorldTracker tracker, GroundRaycast raycast, Action<WorldTrack> onObserved = null)
+    {
+        this.tracker = tracker;
+        this.raycast = raycast;
+        this.onObserved = onObserved;
+    }
+
+    public static bool IsRelevant(string modelKey, string label)
+    {
+        if (modelKey == ModelKeys.Stock) return relevantStockLabels.Contains(label);
+        if (modelKey == ModelKeys.Custom) return relevantCustomLabels.Contains(label);
+        return false;
+    }
+
+    /// <summary>
+    /// 라벨별 최소 상자 대각선(픽셀). 이보다 작으면 너무 멀리서 잡힌 것이라 믿지 않는다.
+    /// 차량류는 물리적으로 커서 멀어도 크게 잡히므로 기준을 낮춘다.
+    /// </summary>
+    private static float GetMinBoxDiagonalPixels(string label)
+    {
+        if (label == DetectionLabels.Car || label == DetectionLabels.Truck || label == DetectionLabels.Bus) return 15f;
+        if (label == DetectionLabels.Person || label == DetectionLabels.Bicycle) return 20f;
+        return 30f;
+    }
+
+    /// <summary>frame.Results는 OnFrame 안에서만 유효하므로 저장하지 않고 이 호출 안에서 모두 처리한다.</summary>
+    public void Process(in DetectionFrame frame, Vector3 playerPosition)
+    {
+        if (frame.Results == null || frame.ImageSize.x <= 0 || frame.ImageSize.y <= 0) return;
+
+        for (int i = 0; i < frame.Results.Count; i++)
+        {
+            DetectionResult result = frame.Results[i];
+            if (!IsRelevant(result.ModelKey, result.Label)) continue;
+
+            float widthPixels = result.Bounds.width * frame.ImageSize.x;
+            float heightPixels = result.Bounds.height * frame.ImageSize.y;
+            float diagonal = Mathf.Sqrt(widthPixels * widthPixels + heightPixels * heightPixels);
+            if (diagonal < GetMinBoxDiagonalPixels(result.Label) || diagonal > MaxBoxDiagonalPixels) continue;
+
+            SampleGround(frame, result.Bounds, heightPixels);
+            if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
+
+            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition);
+            onObserved?.Invoke(track);
+        }
+    }
+
+    // 상자 아래쪽 세 곳과 그보다 조금 아래 한 곳을 raycast한다. 한 곳만 쓰면 지형 경계나 물체 가장자리에서 결과가 튄다.
+    private void SampleGround(in DetectionFrame frame, Rect bounds, float heightPixels)
+    {
+        hits.Clear();
+        distances.Clear();
+
+        foreach (float fraction in BottomSampleFractions)
+        {
+            AddSample(frame, new Vector2(bounds.xMin + bounds.width * fraction, bounds.yMax));
+        }
+
+        float extendedPixels = Mathf.Min(heightPixels * ExtendedSampleRatio, MaxExtendedSamplePixels);
+        AddSample(frame, new Vector2(bounds.center.x, bounds.yMax + extendedPixels / frame.ImageSize.y));
+    }
+
+    private void AddSample(in DetectionFrame frame, Vector2 boundsPoint)
+    {
+        if (raycast(frame, boundsPoint, out Vector3 hit, out float distance))
+        {
+            hits.Add(hit);
+            distances.Add(distance);
+        }
+    }
+
+    // 거리의 중앙값을 고른다. 샘플끼리 거리가 크게 엇갈리면 이 관측 자체를 믿을 수 없다고 보고 버린다.
+    private bool TryPickGroundPoint(string label, out Vector3 ground)
+    {
+        ground = default;
+        if (hits.Count == 0) return false; // 모두 지형에 안 맞았다 (허공 등)
+
+        float nearest = float.MaxValue, farthest = float.MinValue;
+        for (int i = 0; i < distances.Count; i++)
+        {
+            nearest = Mathf.Min(nearest, distances[i]);
+            farthest = Mathf.Max(farthest, distances[i]);
+        }
+
+        int median = MedianIndex();
+        float distance = distances[median];
+        if (hits.Count >= 2 && (farthest - nearest) / Mathf.Max(distance, 0.5f) > MaxSpreadRatio) return false;
+
+        if (distance > ObstaclePlacer.GetMaxDistanceForLabel(label, ObstaclePlacer.IsStaticClass(label))) return false;
+        if (distance < MinDistanceMeters) return false;
+
+        ground = hits[median];
+        return true;
+    }
+
+    // 짝수 개면 둘 중 먼 쪽이다. 정렬하지 않고 순위를 세서, 탐지마다 할당이 생기지 않게 한다.
+    private int MedianIndex()
+    {
+        int targetRank = distances.Count / 2;
+        for (int i = 0; i < distances.Count; i++)
+        {
+            int rank = 0;
+            for (int j = 0; j < distances.Count; j++)
+            {
+                if (distances[j] < distances[i] || (distances[j] == distances[i] && j < i)) rank++;
+            }
+            if (rank == targetRank) return i;
+        }
+        return 0;
+    }
+}

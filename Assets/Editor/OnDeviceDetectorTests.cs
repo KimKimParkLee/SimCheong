@@ -1,0 +1,280 @@
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Esri.ArcGISMapsSDK.Components;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+using UnityEngine.UI;
+
+// B-1: FakeDetector를 실제 경로에 연결해 검증한다. 지면 raycast와 카메라 광선(예전 경로)은 진짜를 쓴다.
+// 사용자와 카메라는 눈높이 1.5m에서 +Z를 본다. 동기·비동기 탐지기를 둘 다 견뎌야 한다 (#67 리뷰).
+public class OnDeviceDetectorTests
+{
+    private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+
+    private GameObject root;
+    private GameObject ground;
+    private GameObject cameraObject;
+    private GameObject sceneCamera;
+    private GameObject prefab;
+    private OnDeviceDetector component;
+    private FakeDetector fake;
+
+    [SetUp]
+    public void SetUp()
+    {
+        root = new GameObject("#B1 Root");
+        root.SetActive(false);
+        root.transform.position = new Vector3(0f, 1.5f, 0f);
+
+        var location = root.AddComponent<ArcGISLocationComponent>();
+        var anchor = root.AddComponent<GeoAnchorController>();
+        Set(anchor, "playerLocation", location);
+        Set(anchor, "anchored", true);
+
+        // 테스트 씬의 기본 Main Camera(0, 1, -10)가 잡히지 않게 잠깐 끈다.
+        sceneCamera = Camera.main != null ? Camera.main.gameObject : null;
+        if (sceneCamera != null) sceneCamera.SetActive(false);
+
+        cameraObject = new GameObject("#B1 Camera") { tag = "MainCamera" };
+        cameraObject.transform.position = root.transform.position;
+        cameraObject.AddComponent<Camera>().fieldOfView = 60f;
+
+        ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+        ground.transform.localScale = new Vector3(20f, 1f, 20f);
+        Physics.SyncTransforms();
+
+        prefab = new GameObject("#B1 Prefab");
+        fake = new FakeDetector();
+
+        component = root.AddComponent<OnDeviceDetector>();
+        Set(component, "detector", fake);
+        Set(component, "cylinderPrefab", prefab);
+        Set(component, "geoAnchorController", anchor);
+        Set(component, "inferInterval", 0f);
+        Set(component, "terrainLayerMask", (LayerMask)~0);
+        Set(component, "removalDistance", 30f);
+        Invoke("Awake");
+        Invoke("OnEnable");
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        Invoke("OnDisable");
+        foreach (WorldTrack track in component.GetWorldTracker().GetAllTracks())
+        {
+            HazardView.Unregister(track.id);
+            if (track.instance != null) Object.DestroyImmediate(track.instance);
+        }
+        Object.DestroyImmediate(root);
+        Object.DestroyImmediate(ground);
+        Object.DestroyImmediate(cameraObject);
+        Object.DestroyImmediate(prefab);
+        if (sceneCamera != null) sceneCamera.SetActive(true);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void CarAheadBecomesATrackOnTheGround(bool respondImmediately)
+    {
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), respondImmediately);
+
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Assert.AreEqual(1, component.GetWorldTracker().GetAllTracks().Count);
+        Assert.AreEqual(DetectionLabels.Car, track.label);
+        Assert.That(track.position.z, Is.InRange(3f, 8f), "화면 아래쪽 상자는 앞쪽 바닥에 놓여야 한다.");
+        Assert.AreEqual(0f, track.position.y, 0.01f);
+        Assert.AreEqual(0f, track.position.x, 0.5f);
+    }
+
+    // 좌우가 뒤집히면 반대쪽으로 위험을 알리게 된다.
+    [TestCase(0.65f, true)]
+    [TestCase(0.15f, false)]
+    public void ObjectStaysOnTheSameSide(float boundsX, bool expectRight)
+    {
+        DetectCar(new Rect(boundsX, 0.55f, 0.2f, 0.2f), true);
+
+        float x = component.GetWorldTracker().GetAllTracks()[0].position.x;
+        Assert.AreEqual(expectRight, x > 0f, $"x={x}");
+        Assert.That(Mathf.Abs(x), Is.GreaterThan(0.3f));
+    }
+
+    [Test]
+    public void BollardFromCustomModelIsTrackedAsStatic()
+    {
+        fake.RespondImmediately = true;
+        fake.ImmediateResults = new[]
+        {
+            new DetectionResult(ModelKeys.Custom, 1, DetectionLabels.Bollard, 0.9f, new Rect(0.45f, 0.72f, 0.1f, 0.2f)),
+        };
+
+        Invoke("Update");
+
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Assert.AreEqual(DetectionLabels.Bollard, track.label);
+        Assert.IsTrue(track.isStatic);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void FailedFrameAddsNothing(bool respondImmediately)
+    {
+        fake.RespondImmediately = respondImmediately;
+        fake.ImmediateStatus = DetectionStatus.Failed;
+
+        Invoke("Update");
+        if (!respondImmediately) fake.Complete(DetectionStatus.Failed);
+
+        CollectionAssert.IsEmpty(component.GetWorldTracker().GetAllTracks());
+    }
+
+    [Test]
+    public void DoesNotRequestWhileDetectorIsNotReady()
+    {
+        int frames = 0;
+        fake.OnFrame += _ => frames++;
+        fake.RespondImmediately = true;
+        fake.IsReady = false;
+
+        Invoke("Update");
+
+        Assert.AreEqual(0, frames);
+    }
+
+    [Test]
+    public void DoesNotRequestBeforeAnchoring()
+    {
+        int frames = 0;
+        fake.OnFrame += _ => frames++;
+        fake.RespondImmediately = true;
+        Set(root.GetComponent<GeoAnchorController>(), "anchored", false);
+
+        Invoke("Update");
+
+        Assert.AreEqual(0, frames);
+    }
+
+    [Test]
+    public void BusyDetectorOnlySkipsThisCycle()
+    {
+        fake.ImmediateResults = new DetectionResult[0];
+
+        Invoke("Update");
+        Invoke("Update"); // 이전 요청이 안 끝나서 TryRequest가 false다
+
+        Assert.DoesNotThrow(() => fake.Complete(DetectionStatus.Success));
+        Assert.Throws<System.InvalidOperationException>(() => fake.Complete(DetectionStatus.Success), "요청은 한 번만 들어가야 한다.");
+    }
+
+    // 탐지가 끊겨도 오래된 트랙 정리는 계속돼야 한다.
+    [Test]
+    public void TracksAreStillCleanedUpWhenDetectorFails()
+    {
+        fake.RespondImmediately = true;
+        fake.ImmediateStatus = DetectionStatus.Failed;
+        component.GetWorldTracker().Update(DetectionLabels.Car, new Vector3(0f, 0f, 500f), false, root.transform.position);
+
+        Invoke("Update");
+
+        CollectionAssert.IsEmpty(component.GetWorldTracker().GetAllTracks());
+    }
+
+    [Test]
+    public void DisabledComponentIgnoresLateFrames()
+    {
+        Invoke("Update");
+        Invoke("OnDisable");
+
+        fake.Complete(DetectionStatus.Success, CarResult(new Rect(0.4f, 0.55f, 0.2f, 0.2f)));
+
+        CollectionAssert.IsEmpty(component.GetWorldTracker().GetAllTracks());
+        Invoke("OnEnable");
+    }
+
+    [Test]
+    public void RecordingAndPreviewUseDetectorTexture()
+    {
+        var texture = new Texture2D(4, 4);
+        var previewObject = new GameObject("#B1 Preview");
+        try
+        {
+            var preview = previewObject.AddComponent<RawImage>();
+            Set(component, "previewImage", preview);
+            fake.LatestRotatedTexture = texture;
+
+            Invoke("Update");
+
+            Assert.AreSame(texture, preview.texture);
+            Assert.AreSame(texture, component.GetLatestRotatedTex());
+        }
+        finally
+        {
+            Object.DestroyImmediate(previewObject);
+            Object.DestroyImmediate(texture);
+        }
+    }
+
+    [Test]
+    public void FindsDetectorOnTheSameObject()
+    {
+        var host = new GameObject("#B1 Host");
+        host.SetActive(false);
+        try
+        {
+            var detector = host.AddComponent<CameraObjectDetector>();
+            var found = host.AddComponent<OnDeviceDetector>();
+
+            typeof(OnDeviceDetector).GetMethod("Awake", Private).Invoke(found, null);
+
+            Assert.AreSame(detector, typeof(OnDeviceDetector).GetField("detector", Private).GetValue(found));
+        }
+        finally
+        {
+            Object.DestroyImmediate(host);
+        }
+    }
+
+    // 조용히 넘어가면 앱은 켜져 있는데 위험 경고가 하나도 나오지 않는다.
+    [Test]
+    public void MissingDetectorIsLoggedAsError()
+    {
+        var host = new GameObject("#B1 Host");
+        host.SetActive(false);
+        try
+        {
+            var found = host.AddComponent<OnDeviceDetector>();
+            LogAssert.Expect(LogType.Error, new Regex("탐지기\\(IObjectDetector\\)를 찾지 못해"));
+
+            typeof(OnDeviceDetector).GetMethod("Awake", Private).Invoke(found, null);
+        }
+        finally
+        {
+            Object.DestroyImmediate(host);
+        }
+    }
+
+    private void DetectCar(Rect bounds, bool respondImmediately)
+    {
+        fake.RespondImmediately = respondImmediately;
+        fake.ImmediateResults = new[] { CarResult(bounds) };
+
+        Invoke("Update");
+        if (!respondImmediately) fake.Complete(DetectionStatus.Success, CarResult(bounds));
+    }
+
+    private static DetectionResult CarResult(Rect bounds)
+    {
+        return new DetectionResult(ModelKeys.Stock, 2, DetectionLabels.Car, 0.9f, bounds);
+    }
+
+    private void Invoke(string method)
+    {
+        typeof(OnDeviceDetector).GetMethod(method, Private).Invoke(component, null);
+    }
+
+    private static void Set(object target, string field, object value)
+    {
+        target.GetType().GetField(field, Private).SetValue(target, value);
+    }
+}

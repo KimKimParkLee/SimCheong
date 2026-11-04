@@ -2,9 +2,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
-using UnityEngine;
 
-// #27: 기본 모델 탐지 필터가 A-9 결정과 일치하는지 검증한다. 모델 추론이나 AR은 실행하지 않는다.
+// #27: 탐지 필터가 A-9 결정과 일치하는지 검증한다. 모델 추론이나 AR은 실행하지 않는다.
 public class OnDeviceDetectorFilterTests
 {
     [TestCase("person")]
@@ -15,7 +14,7 @@ public class OnDeviceDetectorFilterTests
     [TestCase("bus")]
     public void HazardLabelPassesFilter(string label)
     {
-        Assert.That(ReadFilter(), Does.Contain(label));
+        Assert.IsTrue(DetectionFrameProcessor.IsRelevant(ModelKeys.Stock, label));
         Assert.That(ReadStockLabels(), Does.Contain(label), "모델 라벨에 없는 이름은 필터에 넣어도 동작하지 않는다.");
     }
 
@@ -26,30 +25,33 @@ public class OnDeviceDetectorFilterTests
     [TestCase("potted plant")]
     public void FixedObjectStaysFiltered(string label)
     {
-        Assert.That(ReadFilter(), Does.Not.Contain(label));
+        Assert.IsFalse(DetectionFrameProcessor.IsRelevant(ModelKeys.Stock, label));
     }
 
-    private static HashSet<string> ReadFilter()
+    // 커스텀 모델은 볼라드와 계단만 쓴다. 멀틱스 README와 지금까지의 동작이 같다.
+    [TestCase(DetectionLabels.Bollard, true)]
+    [TestCase(DetectionLabels.Stairs, true)]
+    [TestCase(DetectionLabels.Kickboard, false)]
+    [TestCase(DetectionLabels.Pillar, false)]
+    [TestCase(DetectionLabels.Hole, false)]
+    [TestCase(DetectionLabels.Curb, false)]
+    public void CustomModelKeepsOnlyBollardAndStairs(string label, bool expected)
     {
-        var field = typeof(OnDeviceDetector).GetField("relevantStockLabels", BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.That(field, Is.Not.Null);
-        return (HashSet<string>)field.GetValue(null);
+        Assert.AreEqual(expected, DetectionFrameProcessor.IsRelevant(ModelKeys.Custom, label));
+    }
+
+    [Test]
+    public void LabelsAreTiedToTheirModel()
+    {
+        Assert.IsFalse(DetectionFrameProcessor.IsRelevant(ModelKeys.Stock, DetectionLabels.Bollard));
+        Assert.IsFalse(DetectionFrameProcessor.IsRelevant(ModelKeys.Custom, DetectionLabels.Car));
+        Assert.IsFalse(DetectionFrameProcessor.IsRelevant("other", DetectionLabels.Car));
     }
 
     private static List<string> ReadStockLabels()
     {
-        var host = new GameObject("#27 Detector");
-        host.SetActive(false);
-        try
-        {
-            var detector = host.AddComponent<OnDeviceDetector>();
-            var field = typeof(OnDeviceDetector).GetField("stockLabels", BindingFlags.NonPublic | BindingFlags.Instance);
-            Assert.That(field, Is.Not.Null);
-            return ((string[])field.GetValue(detector)).ToList();
-        }
-        finally
-        {
-            Object.DestroyImmediate(host);
-        }
+        var field = typeof(CameraObjectDetector).GetField("stockLabels", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.That(field, Is.Not.Null);
+        return ((string[])field.GetValue(null)).ToList();
     }
 }

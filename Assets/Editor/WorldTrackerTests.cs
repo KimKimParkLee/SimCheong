@@ -280,8 +280,8 @@ public class WorldTrackerTests
     public void StaticObstacleIsNotRemovedOverTime()
     {
         Vector3 position = new Vector3(0f, 0f, 3f);
-        RunCycle(("Bollard", position));
-        RunCycle(("Bollard", position));
+        RunCycle(("bollard", position));
+        RunCycle(("bollard", position));
 
         for (int i = 0; i < 20; i++) RunCycle();
 
@@ -294,8 +294,8 @@ public class WorldTrackerTests
     {
         Vector3 actual = new Vector3(0f, 0f, 3f);
 
-        RunCycle(("Bollard", actual + Vector3.right * 1.2f));
-        for (int i = 0; i < 3; i++) RunCycle(("Bollard", actual));
+        RunCycle(("bollard", actual + Vector3.right * 1.2f));
+        for (int i = 0; i < 3; i++) RunCycle(("bollard", actual));
 
         Assert.That(Vector3.Distance(actual, SingleTrack().position), Is.LessThan(0.01f));
     }
@@ -304,10 +304,10 @@ public class WorldTrackerTests
     public void ConfirmedStaticObstacleKeepsPosition()
     {
         Vector3 actual = new Vector3(0f, 0f, 3f);
-        for (int i = 0; i < 4; i++) RunCycle(("Bollard", actual));
+        for (int i = 0; i < 4; i++) RunCycle(("bollard", actual));
         SingleTrack().positionConfirmed = true;
 
-        for (int i = 0; i < 3; i++) RunCycle(("Bollard", actual + Vector3.right * 1f));
+        for (int i = 0; i < 3; i++) RunCycle(("bollard", actual + Vector3.right * 1f));
 
         Assert.That(Vector3.Distance(actual, SingleTrack().position), Is.LessThan(0.01f));
     }
