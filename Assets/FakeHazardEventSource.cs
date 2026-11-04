@@ -296,7 +296,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             appStatus = FindAnyObjectByType<AppModeController>();
             devModeSearched = true;
         }
-        if (appStatus != null && appStatus.CurrentPhase != AppPhase.Guiding) return false;
+        if (appStatus != null && !appStatus.IsLoadingDone) return false;
         return devModeToggle == null || DevModeToggle.IsOn;
     }
 }

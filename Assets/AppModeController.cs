@@ -16,6 +16,7 @@ using TMPro;
 /// S2·S3 중 어느 단계인지는 GeoAnchorController.AnchorPhase가 알려준다 (C-17).
 /// 권한이 거부되면(E1), GPS를 못 잡으면(E2) 로딩 문구 대신 오류 문구를 보여주고 주기적으로 다시 안내한다.
 /// 허용되거나 GPS를 잡으면 이어서 진행한다.
+/// 안내 중 AR 추적이 끊기면(E3, ArTrackingMonitor) 알리고, 다시 잡히면 "다시 안내합니다"로 이어간다 (C-19).
 ///
 /// B-1 계약의 IAppStatusSource를 구현해서, 다른 쪽이 지금 앱 단계(AppPhase)를 알 수 있게 한다.
 /// </summary>
@@ -32,6 +33,10 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     // 에디터에서 권한 거부 화면을 확인할 때만 켠다 (재생 중 끄면 이어서 진행). 폰 빌드에서는 무시된다.
     // #if UNITY_EDITOR로 감싸면 빌드와 직렬화 구조가 달라져 경고가 나므로, 필드는 두고 쓰는 곳에서만 막는다.
     [SerializeField] private bool editorSimulatePermissionDenied = false;
+    [SerializeField] private float trackingLostRepeatSeconds = 5f; // 추적 끊김 안내를 다시 말하는 간격
+    [SerializeField] private int trackingLostMaxSpeeches = 3; // 끊김이 길어져도 이만큼만 말한다 (계속 말하면 주변 소리를 가린다)
+    // 에디터에서 추적 끊김 안내를 확인할 때만 켠다 (재생 중 켜고 끄기). 에디터에는 AR 추적이 없어서 실제로는 끊기지 않는다.
+    [SerializeField] private bool editorSimulateTrackingLost = false;
 
     // 음성 문구 (C-1 설계서 7.5). 화면 문구는 같은 내용을 줄을 나눠 크게 보여준다.
     private const string StartSpeech = "심청을 시작합니다.";
@@ -41,6 +46,8 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     private const string GpsFailedSpeech = "위치를 찾지 못했어요. 하늘이 트인 곳으로 이동해 주세요.";
     private const string WalkingSpeech = "앞으로 네 걸음 정도 천천히 걸어 주세요.";
     private const string ReadySpeech = "안내를 시작합니다.";
+    private const string TrackingLostSpeech = "주변 인식이 끊겼어요. 휴대폰을 앞으로 들어 주세요.";
+    private const string TrackingRecoveredSpeech = "다시 안내합니다.";
     private const string CameraDeniedSpeech = "카메라 권한이 없어서 안내할 수 없어요. 설정에서 카메라를 허용해 주세요.";
     private const string LocationDeniedSpeech = "위치 권한이 없어서 안내할 수 없어요. 설정에서 위치를 허용해 주세요.";
 
@@ -57,6 +64,12 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
 
     public AppPhase CurrentPhase { get; private set; } = AppPhase.Starting;
     public event Action<AppPhase> PhaseChanged;
+
+    /// <summary>로딩이 끝나 탐지를 시작했으면 true. 추적이 끊긴 동안(TrackingLost)에도 true다.</summary>
+    public bool IsLoadingDone { get; private set; }
+
+    /// <summary>안내 중 AR 추적이 끊겼는지. 에디터에서는 시뮬레이션 값을 쓴다.</summary>
+    public bool IsTrackingLost => SimulatingTrackingLost || ArTrackingMonitor.IsTrackingLost;
 
     void Start()
     {
@@ -164,7 +177,43 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         if (mainARUI != null) mainARUI.SetActive(true);
 
         detector.enabled = true;
+        IsLoadingDone = true;
         Debug.Log("[AppModeController] 로딩 완료, 탐지 시작");
+
+        yield return WatchTracking();
+    }
+
+    // E3: 안내 중 AR 추적이 끊기면 알리고, 다시 잡히면 이어서 안내한다.
+    // 끊긴 동안 위험은 모두 Stale로 와서(B #88) 비프·음성이 멈추므로, 사용자가 "안전하다"로 오해하지 않게 이유를 말해준다.
+    private IEnumerator WatchTracking()
+    {
+        while (true)
+        {
+            if (!IsTrackingLost)
+            {
+                yield return null;
+                continue;
+            }
+
+            SetPhase(AppPhase.TrackingLost);
+            int spoken = 0;
+            float nextSpeech = 0f;
+            while (IsTrackingLost)
+            {
+                if (spoken < trackingLostMaxSpeeches && Time.time >= nextSpeech)
+                {
+                    Say(TrackingLostSpeech, interruptPrevious: spoken == 0);
+                    HapticsBridge.Vibrate(HapticsBridge.Error);
+                    spoken++;
+                    nextSpeech = Time.time + trackingLostRepeatSeconds;
+                }
+                yield return null;
+            }
+
+            SetPhase(AppPhase.Guiding);
+            Say(TrackingRecoveredSpeech, interruptPrevious: true);
+            HapticsBridge.Vibrate(HapticsBridge.Notice);
+        }
     }
 
     // 앵커링 전 단계는 위치 찾기·멈추기·GPS 실패 셋으로만 안내한다. 권한 대기 같은 그 밖의 값은 위치 찾기로 본다.
@@ -238,6 +287,8 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     }
 
     private bool SimulatingDenied => Application.isEditor && editorSimulatePermissionDenied;
+
+    private bool SimulatingTrackingLost => Application.isEditor && editorSimulateTrackingLost;
 
     private bool IsPermissionResolved() => SimulatingDenied || PermissionGate.IsResolved;
 
