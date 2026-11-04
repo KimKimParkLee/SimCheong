@@ -43,7 +43,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
 
     private readonly List<FakeHazard> hazards = new List<FakeHazard>();
     private readonly Dictionary<int, HazardEvent> lastEvents = new Dictionary<int, HazardEvent>();
-    private int nextId = 1000;
+    private int nextId = 1000000; // 실제 트랙 id(WorldTracker)는 1부터 늘어나므로 겹치지 않게 크게 띄운다
     private float nextUpdateTime;
 
     private GUIStyle buttonStyle;

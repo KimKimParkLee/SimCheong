@@ -17,12 +17,15 @@ using UnityEngine;
 ///   - Lost/Predicted는 안 보일 뿐 안전하다는 뜻이 아니라서 경고를 유지하고, Stale(입력 자체가 오래됨)은 비프에서 뺀다.
 ///   - Cleared는 이유와 상관없이 비프·깜빡임만 멈춘다. "지나갔어요" 같은 안내는 하지 않는다.
 ///
-/// 이벤트 소스는 Inspector에 넣거나, 비워두면 씬에서 IHazardEventSource를 구현한 컴포넌트를 찾는다.
-/// B-2 전까지는 HazardWarningManager가 실제 탐지 경고를 직접 내므로, 이 컴포넌트는 가짜 이벤트(FakeHazardEventSource)로만 쓴다.
+/// 이벤트 소스는 두 칸이다 (C-14).
+///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 아직 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
+///   - Test Event Source: 개발자 모드의 가짜 시나리오 버튼(FakeHazardEventSource). 실제 경고와 같이 받는다.
+/// B-2 전에는 HazardWarningManager가 아직 소스가 아니라서 가짜 이벤트만 들어온다.
 /// </summary>
 public class HazardPresenter : MonoBehaviour
 {
-    [SerializeField] private MonoBehaviour eventSource; // IHazardEventSource를 구현한 컴포넌트. 비우면 씬에서 찾는다
+    [SerializeField] private MonoBehaviour eventSource; // 실제 위험 경고 (HazardWarningManager). 비우면 씬에서 찾는다
+    [SerializeField] private MonoBehaviour testEventSource; // 가짜 시나리오 버튼 (FakeHazardEventSource). 버튼은 개발자 모드에서만 보인다
     [SerializeField] private Transform listener; // 비프 위치 계산 기준(사용자). 비우면 GeoAnchorController.PlayerTransform, 없으면 메인 카메라
     [SerializeField] private HallwayVisualizer hallwayVisualizer; // B-2 전에는 비워둔다 - HazardWarningManager도 매 프레임 복도 색을 바꾸기 때문
     [SerializeField] private float cautionVolume = 0.5f; // 주의 비프는 위험보다 작게 (C-1 4장)
@@ -46,7 +49,7 @@ public class HazardPresenter : MonoBehaviour
         public bool near;
     }
 
-    private IHazardEventSource source;
+    private readonly List<IHazardEventSource> sources = new List<IHazardEventSource>();
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly Dictionary<string, float> lastSpokenTimeByLabel = new Dictionary<string, float>();
     private readonly Dictionary<int, Announcement> announced = new Dictionary<int, Announcement>();
@@ -78,25 +81,29 @@ public class HazardPresenter : MonoBehaviour
 
     void OnEnable()
     {
-        source = ResolveSource();
-        if (source == null)
+        ResolveSources();
+        if (sources.Count == 0)
         {
             Debug.LogWarning("[HazardPresenter] 위험 이벤트 소스(IHazardEventSource)를 찾지 못함");
             return;
         }
 
-        source.HazardChanged += Apply;
-
-        // 늦게 켜졌으면 지금 활성인 위험부터 받는다. 음성·진동은 Update에서 1등 대상 기준으로 정한다.
-        if (source.ActiveHazards != null)
+        foreach (var source in sources)
         {
-            foreach (var e in source.ActiveHazards) Apply(e);
+            source.HazardChanged += Apply;
+
+            // 늦게 켜졌으면 지금 활성인 위험부터 받는다. 음성·진동은 Update에서 1등 대상 기준으로 정한다.
+            if (source.ActiveHazards != null)
+            {
+                foreach (var e in source.ActiveHazards) Apply(e);
+            }
         }
     }
 
     void OnDisable()
     {
-        if (source != null) source.HazardChanged -= Apply;
+        foreach (var source in sources) source.HazardChanged -= Apply;
+        sources.Clear();
 
         foreach (var id in active.Keys) HazardView.Show(id, HazardLevel.None);
         active.Clear();
@@ -368,15 +375,24 @@ public class HazardPresenter : MonoBehaviour
         beepingTrackId = -1;
     }
 
-    private IHazardEventSource ResolveSource()
+    // 실제 소스 하나 + 가짜 버튼 소스. 둘이 같은 컴포넌트면 한 번만 구독한다 (이벤트가 두 번 들어오지 않게).
+    private void ResolveSources()
     {
-        if (eventSource is IHazardEventSource assigned) return assigned;
+        sources.Clear();
+        var test = testEventSource as IHazardEventSource;
 
-        foreach (var behaviour in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+        IHazardEventSource main = eventSource as IHazardEventSource;
+        if (main == null)
         {
-            if (behaviour is IHazardEventSource found) return found;
+            // 실제 소스 칸이 비었거나 아직 소스가 아니면(B-2 전 HazardWarningManager) 가짜 버튼이 아닌 다른 소스를 찾는다
+            foreach (var behaviour in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+            {
+                if (behaviour is IHazardEventSource found && !ReferenceEquals(found, test)) { main = found; break; }
+            }
         }
-        return null;
+
+        if (main != null) sources.Add(main);
+        if (test != null && !ReferenceEquals(test, main)) sources.Add(test);
     }
 
     private Transform ResolveListener()
