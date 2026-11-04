@@ -2927,7 +2927,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 39fdba0ce2524c14cb0c98525a755b5b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HazardPresenter
-  eventSource: {fileID: 0}
+  eventSource: {fileID: 1909115035}
+  testEventSource: {fileID: 1857733299}
   listener: {fileID: 0}
   hallwayVisualizer: {fileID: 0}
   cautionVolume: 0.5
@@ -2975,6 +2976,7 @@ MonoBehaviour:
   eyeHeight: 1.5
   labelHeight: 2
   labelFontSize: 4
+  discSizeMultiplier: 1.6
 --- !u!1 &1909115034
 GameObject:
   m_ObjectHideFlags: 0
@@ -3010,6 +3012,7 @@ MonoBehaviour:
   hallwayLength: 15
   hallwayHalfWidth: 1.25
   staticImminentDistance: 5
+  imminentReleaseHoldSeconds: 1
 --- !u!4 &1909115036
 Transform:
   m_ObjectHideFlags: 0

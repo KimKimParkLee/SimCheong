@@ -23,8 +23,7 @@ public static class CoreMLBridge
     private static extern int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity);
 #else
     // CoreML 네이티브 코드는 iOS에만 있다. 다른 플랫폼(안드로이드, 에디터)에서는 같은 입출력 형식의
-    // Sentis 추론기(SentisDetector)로 넘긴다. 호출하는 쪽(OnDeviceDetector)은 플랫폼을 몰라도 된다.
-    // B-1 계약(IObjectDetector)이 생기면 이 분기는 그쪽 구현체로 옮길 예정.
+    // Sentis 추론기(SentisDetector)로 넘긴다. 호출하는 쪽(CameraObjectDetector)은 플랫폼을 몰라도 된다.
     private static bool _YoloCoreML_LoadModels(string stockPath, string customPath) => SentisDetector.LoadModels();
 
     private static int _YoloCoreML_RunInference(byte[] pixelData, int width, int height, bool isCustom, float[] resultOut, int resultCapacity)
@@ -77,5 +76,25 @@ public static class CoreMLBridge
         float[] result = new float[count];
         Array.Copy(buffer, result, count);
         return result;
+    }
+
+    /// <summary>
+    /// RunInference와 같은 추론인데, RunInference는 실패와 "모델 없음"을 모두 null로 돌려줘서 구분할 수 없다.
+    /// 탐지 계약(IObjectDetector)은 셋을 구분해야 해서 이쪽을 쓴다. 성공이면 output은 null이 아니다.
+    /// </summary>
+    public static ModelRunStatus Run(byte[] pixelData, int width, int height, bool isCustom, out float[] output)
+    {
+        output = null;
+        if (!EnsureModelsLoaded()) return ModelRunStatus.Failed;
+
+#if UNITY_IOS && !UNITY_EDITOR
+        // 네이티브 쪽은 실패해도 0을 돌려준다. 모델 출력 개수를 모르니 0개를 빈 성공으로 치지 않고 실패로 본다.
+        output = RunInference(pixelData, width, height, isCustom);
+        return output != null ? ModelRunStatus.Succeeded : ModelRunStatus.Failed;
+#else
+        if (isCustom && !SentisDetector.IsCustomLoaded) return ModelRunStatus.NotConfigured;
+        output = SentisDetector.RunInference(pixelData, isCustom);
+        return output != null ? ModelRunStatus.Succeeded : ModelRunStatus.Failed;
+#endif
     }
 }

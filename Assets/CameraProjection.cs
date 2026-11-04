@@ -26,9 +26,11 @@ public readonly struct CameraProjection
     public readonly Matrix4x4 projection;
     public readonly Matrix4x4 display;
     public readonly bool hasDisplay;
+    public readonly bool flipV; // 폰 확인용 스위치. 세로 화면에서 텍스처 v는 좌우 방향이다 (BoundsPointToTextureUv)
 
-    public CameraProjection(Vector3 position, Quaternion rotation, Matrix4x4 projection, Matrix4x4? display)
+    public CameraProjection(Vector3 position, Quaternion rotation, Matrix4x4 projection, Matrix4x4? display, bool flipV = false)
     {
+        this.flipV = flipV;
         this.position = position;
         this.rotation = rotation;
         this.projection = projection;
@@ -37,10 +39,10 @@ public readonly struct CameraProjection
     }
 
     /// <summary>지금 카메라 상태를 저장한다. 프레임 정보가 없으면 카메라의 투영 행렬을 쓴다.</summary>
-    public static CameraProjection Capture(Camera camera, Matrix4x4? frameProjection, Matrix4x4? frameDisplay)
+    public static CameraProjection Capture(Camera camera, Matrix4x4? frameProjection, Matrix4x4? frameDisplay, bool flipV = false)
     {
         Transform t = camera.transform;
-        return new CameraProjection(t.position, t.rotation, frameProjection ?? camera.projectionMatrix, frameDisplay);
+        return new CameraProjection(t.position, t.rotation, frameProjection ?? camera.projectionMatrix, frameDisplay, flipV);
     }
 
     /// <summary>
@@ -90,16 +92,33 @@ public readonly struct CameraProjection
     }
 
     /// <summary>
-    /// 새 경로 viewport가 예전 경로와 좌우 반대인지 (폰에서 실제 displayMatrix 부호가 가정과 다를 때 잡으려고).
-    /// 화면 가운데 근처(예전 경로 x가 0.5 ± centerMargin 안)는 잘림 때문에 갈릴 수 있어서 판단하지 않고 false.
+    /// DetectionResult.Bounds 안의 점(세로 화면 방향 0~1, 왼쪽 위 0,0) → 예전 경로가 쓰는 viewport.
+    /// Bounds는 전체 영상 기준이라 잘림은 반영되지 않는다 (예전 경로가 원래 그렇다).
     /// </summary>
-    public bool IsMirroredFromLegacy(Vector2 point, int imageWidth, int imageHeight, bool flipV, float centerMargin = 0.15f)
+    public static Vector2 BoundsPointToLegacyViewport(Vector2 boundsPoint)
     {
-        float legacyX = LegacyViewport(point, imageWidth, imageHeight).x - 0.5f;
-        if (Mathf.Abs(legacyX) < centerMargin) return false;
+        return new Vector2(boundsPoint.x, 1f - boundsPoint.y);
+    }
 
-        Vector2 uv = DetectorPointToTextureUv(point, imageWidth, imageHeight, flipV);
-        if (!TryTextureToViewport(uv, out Vector2 viewport)) return false;
+    /// <summary>
+    /// DetectionResult.Bounds 안의 점 → 카메라 텍스처 UV. 텍스처는 가로 센서 방향이라 축이 바뀐다:
+    /// 화면 아래로 갈수록 u가 커지고, 화면 오른쪽으로 갈수록 v가 작아진다.
+    /// DetectorPointToTextureUv와 같은 위치를 가리키는지는 CameraProjectionTests가 확인한다.
+    /// </summary>
+    public Vector2 BoundsPointToTextureUv(Vector2 boundsPoint)
+    {
+        return new Vector2(boundsPoint.y, flipV ? boundsPoint.x : 1f - boundsPoint.x);
+    }
+
+    /// <summary>
+    /// Bounds 안의 점에 대한 새 경로 viewport가 예전 경로와 좌우 반대인지 (폰에서 실제 displayMatrix 부호가 가정과 다를 때 잡으려고).
+    /// 화면 가운데 근처(x가 0.5 ± centerMargin 안)는 잘림 때문에 갈릴 수 있어서 판단하지 않고 false.
+    /// </summary>
+    public bool IsMirroredFromLegacy(Vector2 boundsPoint, float centerMargin = 0.15f)
+    {
+        float legacyX = boundsPoint.x - 0.5f;
+        if (Mathf.Abs(legacyX) < centerMargin) return false;
+        if (!TryTextureToViewport(BoundsPointToTextureUv(boundsPoint), out Vector2 viewport)) return false;
         return Mathf.Sign(viewport.x - 0.5f) != Mathf.Sign(legacyX);
     }
 
