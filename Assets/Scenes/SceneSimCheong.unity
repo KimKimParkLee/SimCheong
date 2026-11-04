@@ -1365,6 +1365,7 @@ MonoBehaviour:
   loadingText: {fileID: 343444066}
   guideRepeatSeconds: 10
   errorRepeatSeconds: 30
+  holdRepeatSeconds: 5
   editorSimulatePermissionDenied: 0
 --- !u!4 &837674288
 Transform:
@@ -3343,8 +3344,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CameraObjectDetector
   cameraManager: {fileID: 1926595009}
-  stockConfThreshold: 0.7
-  customConfThreshold: 0.5
+  stockConfThreshold: 0.5
+  customConfThreshold: 0.7
   useCapturedProjection: 0
   projectionTracker: {fileID: 0}
 --- !u!1 &2109497868
