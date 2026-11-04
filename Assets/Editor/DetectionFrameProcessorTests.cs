@@ -1,0 +1,222 @@
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+
+// B-1: 탐지 결과가 라벨·크기·거리 필터를 거쳐 트래커에 들어가는지 검증한다. raycast는 가짜로 대신한다.
+public class DetectionFrameProcessorTests
+{
+    private static readonly Vector2Int PortraitImage = new Vector2Int(480, 640);
+    private const float Tolerance = 0.0001f;
+
+    private float now;
+    private WorldTracker tracker;
+    private DetectionFrameProcessor processor;
+    private List<Vector2> rayPoints;
+    private Queue<float?> rayDistances;
+    private List<WorldTrack> observed;
+
+    [SetUp]
+    public void SetUp()
+    {
+        now = 10f;
+        tracker = new WorldTracker(() => now);
+        rayPoints = new List<Vector2>();
+        rayDistances = new Queue<float?>();
+        observed = new List<WorldTrack>();
+        processor = new DetectionFrameProcessor(tracker, FakeRaycast, observed.Add);
+    }
+
+    // 큐에 넣은 거리를 차례로 돌려주고, 비었으면 5m를 돌려준다. null은 지면에 안 맞은 경우다.
+    private bool FakeRaycast(in DetectionFrame frame, Vector2 boundsPoint, out Vector3 hit, out float distance)
+    {
+        rayPoints.Add(boundsPoint);
+        float? next = rayDistances.Count > 0 ? rayDistances.Dequeue() : 5f;
+        hit = new Vector3(boundsPoint.x, 0f, next ?? 0f);
+        distance = next ?? 0f;
+        return next.HasValue;
+    }
+
+    [Test]
+    public void IrrelevantLabelIsNotRaycast()
+    {
+        Process(Stock("bench", new Rect(0.3f, 0.3f, 0.4f, 0.4f)));
+
+        CollectionAssert.IsEmpty(rayPoints);
+        CollectionAssert.IsEmpty(tracker.GetAllTracks());
+    }
+
+    [TestCase(DetectionLabels.Car, ModelKeys.Stock, 10f, false)] // 대각선 14.1
+    [TestCase(DetectionLabels.Car, ModelKeys.Stock, 12f, true)] // 대각선 17
+    [TestCase(DetectionLabels.Person, ModelKeys.Stock, 12f, false)]
+    [TestCase(DetectionLabels.Person, ModelKeys.Stock, 16f, true)] // 대각선 22.6
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 16f, false)]
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 25f, true)] // 대각선 35.4
+    public void SmallBoxesAreIgnoredByLabel(string label, string modelKey, float sidePixels, bool expected)
+    {
+        var bounds = new Rect(0.4f, 0.4f, sidePixels / PortraitImage.x, sidePixels / PortraitImage.y);
+        EnqueueDistances(3f, 3f, 3f, 3f); // 고정물 거리 제한(3.5m) 안에서 크기 조건만 본다
+
+        Process(new DetectionResult(modelKey, 0, label, 0.9f, bounds));
+
+        Assert.AreEqual(expected, tracker.GetAllTracks().Count == 1);
+    }
+
+    [Test]
+    public void HugeBoxIsIgnored()
+    {
+        var frame = Frame(new Vector2Int(1080, 1440), Stock(DetectionLabels.Car, new Rect(0f, 0f, 1f, 1f)));
+
+        processor.Process(frame, Vector3.zero);
+
+        CollectionAssert.IsEmpty(tracker.GetAllTracks());
+    }
+
+    [Test]
+    public void SamplesThreeBottomPointsAndOneBelow()
+    {
+        Process(Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        Assert.AreEqual(4, rayPoints.Count);
+        AssertPoint(0.28f, 0.8f, rayPoints[0]);
+        AssertPoint(0.40f, 0.8f, rayPoints[1]);
+        AssertPoint(0.52f, 0.8f, rayPoints[2]);
+        AssertPoint(0.40f, 0.8f + 20f / PortraitImage.y, rayPoints[3]); // 8%는 25.6픽셀이라 상한 20픽셀에 걸린다
+    }
+
+    [Test]
+    public void ExtendedSampleIsEightPercentOfASmallBox()
+    {
+        Process(Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.1f)));
+
+        AssertPoint(0.40f, 0.4f + 0.1f * 0.08f, rayPoints[3]);
+    }
+
+    [Test]
+    public void MedianDistanceBecomesTheTrackPosition()
+    {
+        EnqueueDistances(5f, 4f, 6f, 7f); // 정렬하면 4, 5, 6, 7이고 중앙값은 먼 쪽인 6이다
+
+        Process(Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        Assert.AreEqual(6f, tracker.GetAllTracks()[0].position.z, Tolerance);
+    }
+
+    [Test]
+    public void WidelySpreadSamplesAreDiscarded()
+    {
+        EnqueueDistances(2f, 2f, 2f, 20f);
+
+        Process(Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        CollectionAssert.IsEmpty(tracker.GetAllTracks());
+    }
+
+    [Test]
+    public void OneHitIsEnough()
+    {
+        rayDistances.Enqueue(null);
+        rayDistances.Enqueue(null);
+        rayDistances.Enqueue(6f);
+        rayDistances.Enqueue(null);
+
+        Process(Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        Assert.AreEqual(6f, tracker.GetAllTracks()[0].position.z, Tolerance);
+    }
+
+    [Test]
+    public void NoHitAddsNothing()
+    {
+        for (int i = 0; i < 4; i++) rayDistances.Enqueue(null);
+
+        Process(Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        CollectionAssert.IsEmpty(tracker.GetAllTracks());
+    }
+
+    [TestCase(DetectionLabels.Car, ModelKeys.Stock, 1.4f, false)] // 너무 가까우면 계산 오류로 본다
+    [TestCase(DetectionLabels.Car, ModelKeys.Stock, 14.9f, true)]
+    [TestCase(DetectionLabels.Car, ModelKeys.Stock, 15.1f, false)]
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 3.4f, true)] // 고정물은 가까이서만 믿는다
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 3.6f, false)]
+    public void DistanceLimitsFollowLabel(string label, string modelKey, float distance, bool expected)
+    {
+        EnqueueDistances(distance, distance, distance, distance);
+
+        Process(new DetectionResult(modelKey, 0, label, 0.9f, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        Assert.AreEqual(expected, tracker.GetAllTracks().Count == 1);
+    }
+
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, true)]
+    [TestCase(DetectionLabels.Stairs, ModelKeys.Custom, true)]
+    [TestCase(DetectionLabels.Car, ModelKeys.Stock, false)]
+    public void ContractLabelsDecideWhetherTrackIsStatic(string label, string modelKey, bool expected)
+    {
+        EnqueueDistances(3f, 3f, 3f, 3f);
+
+        Process(new DetectionResult(modelKey, 0, label, 0.9f, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        WorldTrack track = tracker.GetAllTracks()[0];
+        Assert.AreEqual(label, track.label);
+        Assert.AreEqual(expected, track.isStatic);
+    }
+
+    // 소문자 전환 뒤에도 차량 판정이 살아 있어야 한다. 한 번만 봐도 바로 확정된다.
+    [TestCase(DetectionLabels.Bicycle)]
+    [TestCase(DetectionLabels.Motorcycle)]
+    [TestCase(DetectionLabels.Truck)]
+    public void VehicleLabelsConfirmOnFirstObservation(string label)
+    {
+        Process(Stock(label, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+
+        Assert.AreEqual(WorldTrackState.Confirmed, tracker.GetAllTracks()[0].state);
+    }
+
+    [Test]
+    public void EachResultIsTrackedAndReported()
+    {
+        Process(
+            Stock(DetectionLabels.Car, new Rect(0.1f, 0.3f, 0.2f, 0.4f)),
+            Stock(DetectionLabels.Person, new Rect(0.6f, 0.3f, 0.2f, 0.4f)));
+
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+        Assert.AreEqual(2, observed.Count);
+        Assert.AreEqual(DetectionLabels.Car, observed[0].label);
+        Assert.AreEqual(DetectionLabels.Person, observed[1].label);
+    }
+
+    [Test]
+    public void FrameWithoutImageSizeIsIgnored()
+    {
+        processor.Process(Frame(Vector2Int.zero, Stock(DetectionLabels.Car, new Rect(0.2f, 0.3f, 0.4f, 0.5f))), Vector3.zero);
+
+        CollectionAssert.IsEmpty(rayPoints);
+    }
+
+    private void Process(params DetectionResult[] results)
+    {
+        processor.Process(Frame(PortraitImage, results), Vector3.zero);
+    }
+
+    private void EnqueueDistances(params float[] distances)
+    {
+        foreach (float distance in distances) rayDistances.Enqueue(distance);
+    }
+
+    private static DetectionResult Stock(string label, Rect bounds)
+    {
+        return new DetectionResult(ModelKeys.Stock, 0, label, 0.9f, bounds);
+    }
+
+    private static DetectionFrame Frame(Vector2Int imageSize, params DetectionResult[] results)
+    {
+        return new DetectionFrame(1, 1.0, 1.1, imageSize, DetectionStatus.Success, results, new Dictionary<string, ModelRunStatus>(), null);
+    }
+
+    private static void AssertPoint(float x, float y, Vector2 actual)
+    {
+        Assert.AreEqual(x, actual.x, Tolerance);
+        Assert.AreEqual(y, actual.y, Tolerance);
+    }
+}

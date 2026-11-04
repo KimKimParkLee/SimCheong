@@ -252,7 +252,7 @@ public class WorldTracker
         switch (label)
         {
             case "car": case "truck": case "bus":
-            case "motorcycle": case "bicycle": case "Bike":
+            case "motorcycle": case "bicycle":
                 return true;
             default:
                 return false;

@@ -2,7 +2,7 @@ using UnityEngine;
 
 /// <summary>
 /// 실기기에서 성능(FPS, 각 파이프라인 단계별 소요시간, GPS 상태)을 화면 구석에
-/// 실시간으로 보여주는 디버그 오버레이. OnDeviceDetector, GeoAnchorController가
+/// 실시간으로 보여주는 디버그 오버레이. 탐지기, GeoAnchorController가
 /// 이 클래스의 static Instance를 통해 매 프레임/매 추론마다 수치를 보고한다.
 ///
 /// UI Canvas 대신 레거시 OnGUI를 쓰는 이유: 별도의 UI 오브젝트 설정 없이,
@@ -35,7 +35,7 @@ public class PerformanceHUD : MonoBehaviour
         };
     }
 
-    // OnDeviceDetector.RunBothModels()가 매 추론 사이클마다 각 단계 소요시간(ms)을 보고
+    // 탐지기가 매 추론 사이클마다 각 단계 소요시간(ms)을 보고
     public void ReportTiming(float preprocess, float stockInfer, float customInfer, float postprocess, float total)
     {
         preprocessMs = preprocess;

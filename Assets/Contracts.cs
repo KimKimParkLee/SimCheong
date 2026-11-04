@@ -24,7 +24,6 @@ public static class ModelKeys
 
 /// <summary>
 /// 탐지 라벨. A가 소문자로 통일해서 보낸다. 어떤 라벨을 경고까지 보낼지는 B가 정한다.
-/// 커스텀 라벨은 지금 코드(ObstaclePlacer 등)에 대문자로 있으므로, 전환은 판정 코드 수정과 같은 PR로 한다.
 /// </summary>
 public static class DetectionLabels
 {

@@ -19,12 +19,12 @@ public static class ObstaclePlacer
             case "truck": return 1.3f;
             case "bus": return 1.5f;
             case "motorcycle": return 0.7f;
-            case "bicycle": case "Bike": return 0.7f;
-            case "Bollard": return 0.4f;
-            case "Kickboard": return 0.5f;
-            case "Pillar": return 0.5f;
-            case "Stairs": return 1.2f;
-            case "Curb": return 0.3f;
+            case "bicycle": return 0.7f;
+            case "bollard": return 0.4f;
+            case "kickboard": return 0.5f;
+            case "pillar": return 0.5f;
+            case "stairs": return 1.2f;
+            case "curb": return 0.3f;
             default: return 0.6f;
         }
     }
@@ -37,12 +37,12 @@ public static class ObstaclePlacer
             case "car": return 1.5f;
             case "truck": return 2.2f;
             case "bus": return 2.8f;
-            case "Bollard": return 0.8f;
-            case "Pillar": return 1.8f;
-            case "Stairs": return 0.5f;
-            case "Curb": return 0.15f;
-            case "Kickboard": return 1.0f;
-            case "bicycle": case "Bike": case "motorcycle": return 1.1f;
+            case "bollard": return 0.8f;
+            case "pillar": return 1.8f;
+            case "stairs": return 0.5f;
+            case "curb": return 0.15f;
+            case "kickboard": return 1.0f;
+            case "bicycle": case "motorcycle": return 1.1f;
             case "fire hydrant": return 0.7f;
             case "traffic light": return 2.5f;
             case "stop sign": return 2.0f;
@@ -58,12 +58,12 @@ public static class ObstaclePlacer
         {
             case "person": return Color.yellow;
             case "car": case "truck": case "bus": return Color.blue;
-            case "Bollard": return Color.black;
-            case "Curb": return Color.gray;
-            case "Kickboard": return Color.green;
-            case "Pillar": return Color.gray;
-            case "Stairs": return new Color(0.55f, 0.35f, 0.2f); // 갈색 (Unity Color엔 brown이 없음)
-            case "bicycle": case "Bike": case "motorcycle": return Color.cyan;
+            case "bollard": return Color.black;
+            case "curb": return Color.gray;
+            case "kickboard": return Color.green;
+            case "pillar": return Color.gray;
+            case "stairs": return new Color(0.55f, 0.35f, 0.2f); // 갈색 (Unity Color엔 brown이 없음)
+            case "bicycle": case "motorcycle": return Color.cyan;
             case "traffic light": return Color.gray;
             case "fire hydrant": return Color.red;
             case "stop sign": return Color.red;
@@ -92,7 +92,7 @@ public static class ObstaclePlacer
     {
         switch (label)
         {
-            case "Bollard": case "Curb": case "Pillar": case "Stairs": case "Hole":
+            case "bollard": case "curb": case "pillar": case "stairs": case "hole":
             case "traffic light": case "fire hydrant": case "stop sign":
             case "parking meter": case "bench": case "potted plant":
                 return true;

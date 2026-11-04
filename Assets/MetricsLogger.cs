@@ -36,7 +36,7 @@ public class MetricsLogger : MonoBehaviour
         host.AddComponent<MetricsLogger>();
     }
 
-    /// <summary>OnDeviceDetector가 탐지 한 주기를 마칠 때 호출한다. 단위는 ms이고 순서는 PerformanceHUD.ReportTiming과 같다.</summary>
+    /// <summary>탐지기가 한 주기를 마칠 때 호출한다. 단위는 ms이고 순서는 PerformanceHUD.ReportTiming과 같다.</summary>
     public static void ReportDetection(float preprocess, float stockInfer, float customInfer, float postprocess, float total)
     {
         if (instance == null || instance.recorder == null) return;

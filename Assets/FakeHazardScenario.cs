@@ -58,7 +58,7 @@ public sealed class FakeHazardScenario
     /// <summary>정면 3m의 볼라드. 라벨은 지금 판정 코드에 맞춰 대문자다(소문자 전환은 판정 코드와 함께 한다).</summary>
     public static FakeHazardScenario Bollard(Vector3 origin, Vector3 forward)
     {
-        return new FakeHazardScenario("볼라드", "Bollard", origin + forward * 3f, Vector3.zero, WalkPaceLimitSeconds);
+        return new FakeHazardScenario("볼라드", DetectionLabels.Bollard, origin + forward * 3f, Vector3.zero, WalkPaceLimitSeconds);
     }
 }
 #endif

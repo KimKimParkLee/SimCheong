@@ -56,7 +56,7 @@ public class RecordingManager : MonoBehaviour
 
     /// <summary>
     /// 두 종류의 프레임을 각각 인코딩해서 메모리에 추가한다.
-    ///   - "현실 카메라": OnDeviceDetector가 이미 매 추론마다 갱신해두는 rotatedTex를
+    ///   - "현실 카메라": 탐지기가 이미 매 추론마다 갱신해두는 회전 영상을
     ///     그대로 읽어간다 (별도 캡처 없이 재사용).
     ///   - "화면에 보이는 것": TopDownView.mainDisplay.texture를 그대로 읽는다.
     ///     이게 1인칭이든 3인칭 추적 뷰든, "지금 사용자가 실제로 보고 있는 화면 전체"를
