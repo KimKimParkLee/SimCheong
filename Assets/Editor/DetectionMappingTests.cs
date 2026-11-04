@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
@@ -209,6 +210,29 @@ public class DetectionMappingTests
         finally
         {
             Object.DestroyImmediate(host);
+        }
+    }
+
+    [Test]
+    public void Detector_WithoutCamera_DoesNotReportTimings()
+    {
+        var loggerHost = new GameObject("A4 Logger");
+        var detectorHost = new GameObject("A4 Detector");
+        var csv = new StringWriter();
+        try
+        {
+            var logger = loggerHost.AddComponent<MetricsLogger>();
+            logger.Begin(csv, () => new MetricsMemory(0, 0, 0), 0f);
+
+            Assert.That(detectorHost.AddComponent<CameraObjectDetector>().TryRequest(1), Is.True);
+
+            Assert.That(csv.ToString(), Does.Not.Contain("detect,"), "추론까지 안 간 주기를 측정값에 섞으면 안 된다");
+            logger.End();
+        }
+        finally
+        {
+            Object.DestroyImmediate(detectorHost);
+            Object.DestroyImmediate(loggerHost);
         }
     }
 
