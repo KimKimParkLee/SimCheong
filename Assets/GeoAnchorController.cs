@@ -28,6 +28,12 @@ public class GeoAnchorController : MonoBehaviour
     [SerializeField] private float eyeHeight = 1.6f;
     [SerializeField] private double extentRadiusMeters = 1000.0;
     [SerializeField] private float gpsWaitTimeoutSeconds = 10f;
+    [SerializeField] private float gpsRetryIntervalSeconds = 5f; // GPS를 못 잡았을 때 다시 시도하기까지 기다리는 시간
+
+    // 시연 전용. 켜면 GPS를 못 잡아도 저장된 좌표로 안내를 시작한다. 실제 위치가 아니므로 사용자 빌드에서는 켜지 않는다 (C-1 Q8).
+    [SerializeField] private bool allowFallbackLocation = false;
+    // 에디터에서 GPS 실패 안내를 확인할 때만 켠다 (재생 중 끄면 이어서 진행). 폰 빌드에서는 무시된다.
+    [SerializeField] private bool editorSimulateGpsFailure = false;
 
     // 이 지역의 나침반 자기편차(magnetic declination) 등을 보정하기 위한 고정 오프셋.
     // 실측을 통해 결정된 값이라, 다른 지역에서 쓸 땐 재조정이 필요할 수 있음.
@@ -56,6 +62,7 @@ public class GeoAnchorController : MonoBehaviour
     private double startLon, startLat;
     private float yawOffsetDegrees; // AR 좌표계 yaw와 실제 나침반 방향 사이의 고정 오프셋
     private bool anchored = false;
+    private (double lon, double lat, double heading)? gpsFix; // 비어 있으면 아직 GPS를 못 잡았다
 
     public bool IsAnchored => anchored;
     public Transform PlayerTransform => playerLocation.transform;
@@ -66,6 +73,35 @@ public class GeoAnchorController : MonoBehaviour
     // 앵커링뿐 아니라, 방향 재확정까지 끝나야 true. 로딩 화면이 이 값을 보고 넘어감.
     public bool IsFullyReady => anchored && headingRecalculated;
 
+    // 앵커링 전 단계. 앵커링 뒤의 단계는 anchored와 headingRecalculated로 정해진다 (AnchorPhase).
+    private AppPhase preAnchorPhase = AppPhase.CheckingPermission;
+
+    /// <summary>
+    /// 위치 쪽 앱 단계. 앱 상태 발행은 C의 AppModeController가 하고, 여기서는 그 재료를 알려준다.
+    /// CheckingPermission(권한 대기) -> LocatingGps(S2) -> HoldingStill(S3) -> WalkingToAlign(S4) -> Guiding(S5로 넘어가도 됨).
+    /// GPS를 못 잡으면 GpsFailed(E2)에 머물며 다시 시도하고, 잡으면 HoldingStill로 이어간다.
+    /// </summary>
+    public AppPhase AnchorPhase
+    {
+        get
+        {
+            if (!anchored) return preAnchorPhase;
+            return headingRecalculated ? AppPhase.Guiding : AppPhase.WalkingToAlign;
+        }
+    }
+
+    /// <summary>시연 설정이나 에디터에서 Inspector의 폴백 좌표로 진행 중이면 true. 사용자의 실제 위치가 아니다.</summary>
+    public bool IsUsingFallbackLocation { get; private set; }
+
+    private bool SimulatingGpsFailure => Application.isEditor && editorSimulateGpsFailure;
+
+    /// <summary>GPS를 못 잡았을 때 저장된 좌표로 진행해도 되는지. 시연 설정, GPS를 끈 설정, 에디터에서만 허용한다.</summary>
+    public static bool CanUseFallback(bool allowFallbackLocation, bool useGps, bool isEditor, bool simulatingGpsFailure)
+    {
+        if (simulatingGpsFailure) return false;
+        return allowFallbackLocation || !useGps || isEditor;
+    }
+
     IEnumerator Start()
     {
         // 안드로이드 첫 실행에서 권한 창이 떠 있는 동안 GPS를 켜면 실패하고 폴백 좌표로 넘어간다.
@@ -73,96 +109,31 @@ public class GeoAnchorController : MonoBehaviour
         // 설정에서 허용하고 앱으로 돌아오면 PermissionGate가 Granted로 바꾸고, 앱을 다시 켜지 않아도 이어서 시작한다.
         yield return new WaitUntil(() => PermissionGate.IsGranted);
 
-        double lon = 0, lat = 0, heading = 0;
-        bool gotGps = false;
+        preAnchorPhase = AppPhase.LocatingGps;
 
-        if (useGps && Input.location.isEnabledByUser)
+        // 실제 사용자에게는 저장된 좌표로 안내하지 않는다 (C-1 Q8). 사용자는 다른 곳 기준으로 경고가 나오는 걸 알 수 없다.
+        // GPS를 잡을 때까지 다시 시도하고, 그동안 AnchorPhase로 실패를 알린다.
+        while (true)
         {
-            Input.location.Start(1f, 0.1f);
-            Input.compass.enabled = true;
+            if (useGps && !SimulatingGpsFailure && Input.location.isEnabledByUser) yield return AcquireGps();
+            if (gpsFix.HasValue || CanUseFallback(allowFallbackLocation, useGps, Application.isEditor, SimulatingGpsFailure)) break;
 
-            // GPS가 "초기화 중" 상태를 벗어날 때까지 대기 (최대 gpsWaitTimeoutSeconds)
-            float waited = 0f;
-            while (Input.location.status == LocationServiceStatus.Initializing && waited < gpsWaitTimeoutSeconds)
+            if (preAnchorPhase != AppPhase.GpsFailed)
             {
-                yield return new WaitForSeconds(0.5f);
-                waited += 0.5f;
+                preAnchorPhase = AppPhase.GpsFailed;
+                Debug.LogWarning("[GeoAnchor] GPS 실패 - 안내를 시작하지 않고 다시 시도");
             }
-
-            if (Input.location.status == LocationServiceStatus.Running)
-            {
-                // 단발성 측정 대신, 일정 시간 동안 여러 샘플을 모아 품질 기준을 통과한 것만 채택.
-                // 위치와 방향을 서로 독립적인 품질 게이트로 각각 판단한다.
-                List<(double lon, double lat)> locSamples = new List<(double, double)>();
-                List<double> headingSamples = new List<double>();
-
-                float sampleTimer = 0f;
-                while (sampleTimer < gpsSampleWindowSeconds)
-                {
-                    var data = Input.location.lastData;
-                    if (data.horizontalAccuracy > 0f && data.horizontalAccuracy <= maxAcceptableHorizontalAccuracy)
-                    {
-                        locSamples.Add((data.longitude, data.latitude));
-                    }
-
-                    float headAcc = Input.compass.headingAccuracy;
-                    if (headAcc >= 0f && headAcc <= maxAcceptableHeadingAccuracy)
-                    {
-                        headingSamples.Add(Input.compass.trueHeading);
-                    }
-
-                    yield return new WaitForSeconds(gpsSampleInterval);
-                    sampleTimer += gpsSampleInterval;
-                }
-
-                // 위치: 품질 통과 샘플의 평균. 통과한 게 하나도 없으면 마지막 raw 값으로 폴백(경고 로그)
-                if (locSamples.Count > 0)
-                {
-                    lon = 0; lat = 0;
-                    foreach (var s in locSamples) { lon += s.lon; lat += s.lat; }
-                    lon /= locSamples.Count;
-                    lat /= locSamples.Count;
-                }
-                else
-                {
-                    var data = Input.location.lastData;
-                    lon = data.longitude;
-                    lat = data.latitude;
-                    Debug.LogWarning($"[GeoAnchor] 위치 정확도 기준 미달 - raw 값 사용 (정확도={data.horizontalAccuracy:F1}m)");
-                }
-
-                // 방향: 각도는 단순 평균이 안 되므로(0도/360도 경계 문제), sin/cos 성분을 따로
-                // 더한 뒤 다시 각도로 되돌리는 "원형 평균"을 사용한다.
-                if (headingSamples.Count > 0)
-                {
-                    double sumSin = 0, sumCos = 0;
-                    foreach (var h in headingSamples)
-                    {
-                        sumSin += System.Math.Sin(h * System.Math.PI / 180.0);
-                        sumCos += System.Math.Cos(h * System.Math.PI / 180.0);
-                    }
-                    heading = System.Math.Atan2(sumSin, sumCos) * 180.0 / System.Math.PI;
-                    if (heading < 0) heading += 360.0;
-                }
-                else
-                {
-                    heading = Input.compass.trueHeading;
-                    Debug.LogWarning("[GeoAnchor] 방향 정확도 기준 미달 - raw 값 사용");
-                }
-
-                heading += compassCorrectionDegrees;
-                heading = ((heading % 360.0) + 360.0) % 360.0;
-
-                gotGps = true;
-                Debug.Log($"[GeoAnchor] GPS 획득: lon={lon:F6}, lat={lat:F6}, heading(보정후)={heading:F1}, 위치샘플={locSamples.Count}, 방향샘플={headingSamples.Count}");
-                PerformanceHUD.Instance?.ReportGps(true);
-            }
+            yield return new WaitForSeconds(gpsRetryIntervalSeconds);
         }
 
-        // GPS를 아예 못 쓰거나 실패한 경우, Inspector에 미리 세팅해둔 좌표로 폴백.
-        // (주로 에디터 테스트용이지만, 실기기에서 GPS가 완전히 죽었을 때의 최후 안전망이기도 함)
-        if (!gotGps)
+        double lon, lat, heading;
+        if (gpsFix.HasValue)
         {
+            (lon, lat, heading) = gpsFix.Value;
+        }
+        else
+        {
+            // 에디터 테스트와 시연 전용. Inspector에 미리 세팅해둔 좌표를 쓴다.
             Debug.Log("[GeoAnchor] GPS 미사용/실패 - Inspector 폴백 위치 사용");
             var fallback = playerLocation.Position;
             lon = fallback.X;
@@ -171,8 +142,10 @@ public class GeoAnchorController : MonoBehaviour
             if (lon == 0 && lat == 0)
             {
                 Debug.LogError("[GeoAnchor] 폴백 위경도가 설정 안 됨 - 중단");
+                preAnchorPhase = AppPhase.GpsFailed;
                 yield break;
             }
+            IsUsingFallbackLocation = true;
         }
 
         startLon = lon;
@@ -189,6 +162,9 @@ public class GeoAnchorController : MonoBehaviour
 
         playerLocation.Position = new ArcGISPoint(lon, lat, eyeHeight, ArcGISSpatialReference.WGS84());
         playerLocation.Rotation = new ArcGISRotation(heading, 0, 0);
+
+        // 지도 로딩 전에 미리 알린다. 안내를 듣고 멈출 시간이 있어야 아래 안정화 확인이 빨리 끝난다.
+        preAnchorPhase = AppPhase.HoldingStill;
 
         yield return new WaitForSeconds(1.5f); // 지도/타일 로딩 시간 확보
 
@@ -231,6 +207,102 @@ public class GeoAnchorController : MonoBehaviour
         headingWaitStartTime = Time.time;
 
         Debug.Log($"[GeoAnchor] XR Origin 앵커링 완료: pos={xrOrigin.position}, rot={xrOrigin.eulerAngles}, yawOffset={yawOffsetDegrees:F1}");
+    }
+
+    // GPS와 나침반을 잠깐 샘플링해서 gpsFix에 넣는다. 신호를 못 잡으면 gpsFix는 비어 있다.
+    private IEnumerator AcquireGps()
+    {
+        double lon = 0, lat = 0, heading = 0;
+
+        // 다시 시도할 때 이미 켜져 있으면 그대로 둔다. 실패했거나 꺼져 있을 때만 다시 켠다.
+        LocationServiceStatus status = Input.location.status;
+        if (status != LocationServiceStatus.Running && status != LocationServiceStatus.Initializing)
+        {
+            Input.location.Start(1f, 0.1f);
+        }
+        Input.compass.enabled = true;
+
+        // GPS가 "초기화 중" 상태를 벗어날 때까지 대기 (최대 gpsWaitTimeoutSeconds)
+        float waited = 0f;
+        while (Input.location.status == LocationServiceStatus.Initializing && waited < gpsWaitTimeoutSeconds)
+        {
+            yield return new WaitForSeconds(0.5f);
+            waited += 0.5f;
+        }
+
+        if (Input.location.status == LocationServiceStatus.Running)
+        {
+            // 단발성 측정 대신, 일정 시간 동안 여러 샘플을 모아 품질 기준을 통과한 것만 채택.
+            // 위치와 방향을 서로 독립적인 품질 게이트로 각각 판단한다.
+            List<(double lon, double lat)> locSamples = new List<(double, double)>();
+            List<double> headingSamples = new List<double>();
+
+            float sampleTimer = 0f;
+            while (sampleTimer < gpsSampleWindowSeconds)
+            {
+                var data = Input.location.lastData;
+                if (data.horizontalAccuracy > 0f && data.horizontalAccuracy <= maxAcceptableHorizontalAccuracy)
+                {
+                    locSamples.Add((data.longitude, data.latitude));
+                }
+
+                float headAcc = Input.compass.headingAccuracy;
+                if (headAcc >= 0f && headAcc <= maxAcceptableHeadingAccuracy)
+                {
+                    headingSamples.Add(Input.compass.trueHeading);
+                }
+
+                yield return new WaitForSeconds(gpsSampleInterval);
+                sampleTimer += gpsSampleInterval;
+            }
+
+            // 위치: 품질 통과 샘플의 평균. 통과한 게 하나도 없으면 마지막 raw 값으로 폴백(경고 로그)
+            if (locSamples.Count > 0)
+            {
+                lon = 0; lat = 0;
+                foreach (var s in locSamples) { lon += s.lon; lat += s.lat; }
+                lon /= locSamples.Count;
+                lat /= locSamples.Count;
+            }
+            else
+            {
+                var data = Input.location.lastData;
+                if (data.horizontalAccuracy <= 0f || (data.longitude == 0f && data.latitude == 0f))
+                {
+                    Debug.LogWarning("[GeoAnchor] 위치 신호를 아직 못 잡음");
+                    yield break;
+                }
+                lon = data.longitude;
+                lat = data.latitude;
+                Debug.LogWarning($"[GeoAnchor] 위치 정확도 기준 미달 - raw 값 사용 (정확도={data.horizontalAccuracy:F1}m)");
+            }
+
+            // 방향: 각도는 단순 평균이 안 되므로(0도/360도 경계 문제), sin/cos 성분을 따로
+            // 더한 뒤 다시 각도로 되돌리는 "원형 평균"을 사용한다.
+            if (headingSamples.Count > 0)
+            {
+                double sumSin = 0, sumCos = 0;
+                foreach (var h in headingSamples)
+                {
+                    sumSin += System.Math.Sin(h * System.Math.PI / 180.0);
+                    sumCos += System.Math.Cos(h * System.Math.PI / 180.0);
+                }
+                heading = System.Math.Atan2(sumSin, sumCos) * 180.0 / System.Math.PI;
+                if (heading < 0) heading += 360.0;
+            }
+            else
+            {
+                heading = Input.compass.trueHeading;
+                Debug.LogWarning("[GeoAnchor] 방향 정확도 기준 미달 - raw 값 사용");
+            }
+
+            heading += compassCorrectionDegrees;
+            heading = ((heading % 360.0) + 360.0) % 360.0;
+
+            gpsFix = (lon, lat, heading);
+            Debug.Log($"[GeoAnchor] GPS 획득: lon={lon:F6}, lat={lat:F6}, heading(보정후)={heading:F1}, 위치샘플={locSamples.Count}, 방향샘플={headingSamples.Count}");
+            PerformanceHUD.Instance?.ReportGps(true);
+        }
     }
 
     /// <summary>

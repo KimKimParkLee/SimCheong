@@ -1365,6 +1365,7 @@ MonoBehaviour:
   loadingText: {fileID: 343444066}
   guideRepeatSeconds: 10
   errorRepeatSeconds: 30
+  holdRepeatSeconds: 5
   editorSimulatePermissionDenied: 0
 --- !u!4 &837674288
 Transform:
@@ -2930,7 +2931,7 @@ MonoBehaviour:
   eventSource: {fileID: 1909115035}
   testEventSource: {fileID: 1857733299}
   listener: {fileID: 0}
-  hallwayVisualizer: {fileID: 0}
+  hallwayVisualizer: {fileID: 1207094060}
   cautionVolume: 0.5
   speechCooldownSeconds: 4
   nearDistance: 1.5
@@ -3006,7 +3007,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: cd1c784fc388d47a183ecffa8760a78c, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HazardWarningManager
-  hallwayVisualizer: {fileID: 1207094060}
   geoAnchorController: {fileID: 761129462}
   onDeviceDetector: {fileID: 1926595003}
   hallwayLength: 15
@@ -3044,6 +3044,7 @@ GameObject:
   - component: {fileID: 1926595007}
   - component: {fileID: 1926595006}
   - component: {fileID: 1926595003}
+  - component: {fileID: 1926595012}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: Untagged
@@ -3330,6 +3331,23 @@ Camera:
   m_OcclusionCulling: 1
   m_StereoConvergence: 10
   m_StereoSeparation: 0.022
+--- !u!114 &1926595012
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1926595001}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6142f358a7c3c0242a955c9901dbc873, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CameraObjectDetector
+  cameraManager: {fileID: 1926595009}
+  stockConfThreshold: 0.5
+  customConfThreshold: 0.7
+  useCapturedProjection: 0
+  projectionTracker: {fileID: 0}
 --- !u!1 &2109497868
 GameObject:
   m_ObjectHideFlags: 0

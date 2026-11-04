@@ -4,7 +4,7 @@ using UnityEngine;
 
 // A-11: 커스텀 모델(yolo26n_custom.onnx)이 Sentis에서 돌고, 앱이 기대하는 형식으로 나오는지 확인한다.
 // bus.jpg에 커스텀 클래스 중 사람만 있어서 볼라드·계단 정확도는 여기서 알 수 없다. 실제 길 영상으로 따로 봐야 한다.
-// bus.jpg(810x1080)는 LetterboxUtil이 최근접으로 줄이면서 신뢰도가 떨어진다 (앱 기준값 0.5에 못 미침, 부드럽게 줄이면 0.85).
+// bus.jpg(810x1080)는 LetterboxUtil이 최근접으로 줄이면서 신뢰도가 떨어진다 (앱의 custom 기준값 0.7에 못 미침, 부드럽게 줄이면 0.85).
 // 폰의 CPU 이미지(640x480)는 줄이지 않으므로 그 문제가 없다. 그래서 여기서는 낮은 기준으로 "찾는지"만 본다.
 public class CustomModelTests
 {
