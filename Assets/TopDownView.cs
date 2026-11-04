@@ -13,6 +13,11 @@ using UnityEngine.UI;
 ///
 /// PlayerMarker(위치/방향 표시)는 이 클래스가 관리하지 않는다 - 별도의
 /// PlayerMarkerVisualizer가 독립적으로 GeoPlayer 위치를 따라가며 자체 관리한다.
+///
+/// 성능(C-11): 3인칭 카메라는 꼭 필요할 때만 그린다. 메인 화면이면 매 프레임, 미니맵이면 초당
+/// smallDisplayFps번, 미니맵이 숨겨져 있으면(사용자 모드, 로딩 중) 아예 그리지 않는다.
+/// 미니맵 텍스처도 화면 절반 크기 대신 실제 표시 크기로 만들어 낭비와 찌그러짐을 없앤다.
+/// 미니맵이 숨겨지면 메인 화면은 항상 1인칭으로 되돌린다.
 /// </summary>
 public class TopDownView : MonoBehaviour
 {
@@ -25,11 +30,11 @@ public class TopDownView : MonoBehaviour
     [SerializeField] private RawImage mainDisplay;  // 화면 전체를 차지하는 메인 표시 영역
     [SerializeField] private RawImage smallDisplay; // 구석의 작은 미리보기 (터치하면 메인과 교체됨)
     [SerializeField] private Camera firstPersonCamera; // GeoPlayer의 기존 1인칭 카메라
-    [SerializeField] private int smallDisplayScaleDivisor = 2; // 작은 화면 해상도를 몇 분의 1로 낮출지
-
-    
+    [SerializeField] private int smallDisplayScaleDivisor = 2; // 작은 화면 해상도를 몇 분의 1로 낮출지 (1인칭 작은 화면, 미니맵 크기를 못 읽을 때)
+    [SerializeField] private float smallDisplayFps = 10f; // 3인칭 화면이 미니맵일 때 초당 몇 번 그릴지
 
     private Camera topCam;
+    private float nextSmallRenderTime;
     private RenderTexture topRt; // 3인칭 카메라 전용 렌더 타겟
     private RenderTexture fpRt;  // 1인칭 카메라 전용 렌더 타겟
     private bool isSwapped = false;
@@ -56,8 +61,11 @@ public class TopDownView : MonoBehaviour
 
         // 각 카메라마다, "풀 해상도"와 "작은 해상도" 텍스처를 미리 하나씩 만들어둔다.
         // 상황(메인/작은창)에 따라 어느 텍스처에 그릴지만 매 프레임 바꿔 낀다.
+        // 3인칭 미니맵은 실제 표시 크기로 만든다. 1인칭 작은 화면은 화면 비율을 유지한다
+        // (1인칭 카메라는 탐지 쪽에서 화면 좌표 변환에 쓰일 수 있어서 비율을 바꾸지 않는다).
+        Vector2Int topSmallSize = GetSmallDisplayPixelSize(smallW, smallH);
         topRtFull = new RenderTexture(fullW, fullH, 16);
-        topRtSmall = new RenderTexture(smallW, smallH, 16);
+        topRtSmall = new RenderTexture(topSmallSize.x, topSmallSize.y, 16);
         fpRtFull = new RenderTexture(fullW, fullH, 16);
         fpRtSmall = new RenderTexture(smallW, smallH, 16);
 
@@ -67,7 +75,19 @@ public class TopDownView : MonoBehaviour
     // 매 프레임, 3인칭 카메라를 플레이어 뒤쪽 위에서 비스듬히 내려다보도록 배치한다.
     void LateUpdate()
     {
-        if (!geoAnchorController.IsAnchored || topCam == null) return;
+        if (topCam == null) return;
+
+        // 미니맵이 숨겨지면(사용자 모드) 메인 화면은 항상 1인칭으로 되돌린다
+        bool smallVisible = smallDisplay != null && smallDisplay.isActiveAndEnabled;
+        if (!smallVisible && isSwapped)
+        {
+            isSwapped = false;
+            ApplyDisplayState();
+        }
+
+        UpdateTopCameraRendering(smallVisible);
+
+        if (!geoAnchorController.IsAnchored) return;
 
         Transform player = geoAnchorController.PlayerTransform;
         float yaw = player.eulerAngles.y;
@@ -77,6 +97,40 @@ public class TopDownView : MonoBehaviour
 
         topCam.transform.position = pos;
         topCam.transform.rotation = Quaternion.Euler(pitchAngle, yaw, 0f);
+    }
+
+    // 카메라는 켜 둔 프레임에만 그려진다. 그래서 미니맵일 때는 그릴 차례인 프레임에만 켰다가 다음 프레임에 끈다.
+    private void UpdateTopCameraRendering(bool smallVisible)
+    {
+        if (isSwapped)
+        {
+            topCam.enabled = true; // 메인 화면이면 매 프레임
+            return;
+        }
+        if (!smallVisible)
+        {
+            topCam.enabled = false; // 안 보이면 안 그림
+            return;
+        }
+
+        bool due = Time.unscaledTime >= nextSmallRenderTime;
+        topCam.enabled = due;
+        if (due) nextSmallRenderTime = Time.unscaledTime + 1f / Mathf.Max(1f, smallDisplayFps);
+    }
+
+    // 미니맵(RawImage)이 화면에서 실제로 차지하는 픽셀 크기. 읽지 못하면 예전 방식(화면의 1/n)을 쓴다.
+    private Vector2Int GetSmallDisplayPixelSize(int fallbackW, int fallbackH)
+    {
+        if (smallDisplay == null) return new Vector2Int(fallbackW, fallbackH);
+
+        Rect rect = smallDisplay.rectTransform.rect;
+        Canvas canvas = smallDisplay.GetComponentInParent<Canvas>(true);
+        float scale = canvas != null ? canvas.scaleFactor : 1f;
+        int w = Mathf.RoundToInt(rect.width * scale);
+        int h = Mathf.RoundToInt(rect.height * scale);
+        if (w < 16 || h < 16) return new Vector2Int(fallbackW, fallbackH);
+
+        return new Vector2Int(Mathf.Min(w, Screen.width), Mathf.Min(h, Screen.height));
     }
 
     public void OnSmallDisplayClicked()

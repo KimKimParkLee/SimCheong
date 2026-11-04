@@ -2308,6 +2308,7 @@ MonoBehaviour:
   - {fileID: 503909519}
   - {fileID: 355452745}
   - {fileID: 481898960}
+  - {fileID: 937563518}
   tapsToToggle: 5
   tapWindowSeconds: 2
   cornerSizeRatio: 0.15
@@ -2627,6 +2628,7 @@ MonoBehaviour:
   smallDisplay: {fileID: 226348675}
   firstPersonCamera: {fileID: 761129467}
   smallDisplayScaleDivisor: 2
+  smallDisplayFps: 10
 --- !u!4 &1538121783
 Transform:
   m_ObjectHideFlags: 0
@@ -2877,6 +2879,8 @@ MonoBehaviour:
   speechCooldownSeconds: 4
   nearDistance: 1.5
   tieDistance: 0.5
+  repeatSeconds: 8
+  minSpeechGapSeconds: 1.5
 --- !u!4 &1857733301
 Transform:
   m_ObjectHideFlags: 0
