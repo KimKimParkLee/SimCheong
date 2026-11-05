@@ -168,6 +168,44 @@ public class GeoAnchorPhaseTests
         Assert.IsTrue(controller.IsUsingFallbackLocation);
     }
 
+    // 위치 서비스가 꺼져 있으면 하늘이 트인 곳으로 가도 해결되지 않으니 안내를 나눌 수 있어야 한다.
+    [Test]
+    public void LocationServiceOffIsReportedAsGpsFailure()
+    {
+        SetField("useGps", true);
+        SetField("editorSimulateLocationServiceOff", true);
+        location.Position = new ArcGISPoint(127.0, 36.0, 0, ArcGISSpatialReference.WGS84());
+        IEnumerator start = InvokeStart();
+        Assert.IsTrue(start.MoveNext());
+        SetPermissionState(PermissionGate.Result.Granted);
+
+        Assert.IsTrue(start.MoveNext());
+
+        Assert.AreEqual(AppPhase.GpsFailed, controller.AnchorPhase);
+        Assert.IsTrue(controller.IsLocationServiceOff);
+        Assert.IsFalse(controller.IsUsingFallbackLocation, "사용자 빌드처럼 저장된 좌표로 넘어가면 안 된다.");
+    }
+
+    // 에디터에서는 두 시뮬레이션을 따로 확인할 수 있어야 한다. 실제 위치 서비스 값은 폰에서 확인한다.
+    [Test]
+    public void GpsFailureSimulationIsNotReportedAsLocationServiceOff()
+    {
+        SetField("useGps", true);
+        SetField("editorSimulateGpsFailure", true);
+
+        Assert.IsFalse(controller.IsLocationServiceOff);
+    }
+
+    // GPS를 끈 설정에서는 위치 서비스를 켜라고 안내할 이유가 없다.
+    [Test]
+    public void LocationServiceIsNotReportedWhenGpsIsNotUsed()
+    {
+        SetField("useGps", false);
+        SetField("editorSimulateLocationServiceOff", true);
+
+        Assert.IsFalse(controller.IsLocationServiceOff);
+    }
+
     private IEnumerator StartWithGpsFailure()
     {
         location.Position = new ArcGISPoint(127.0, 36.0, 0, ArcGISSpatialReference.WGS84());
