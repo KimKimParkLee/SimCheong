@@ -10,6 +10,7 @@ using UnityEngine.UI;
 ///   - 주의: 노랑 바탕 + 검정 글씨 "주의 / 오른쪽 앞 6m 자전거" (흰 글씨는 노랑 위에서 대비가 부족함)
 ///   - 위험: 빨강 바탕 "위험 / 정면 5m 자동차", 배너가 조금 더 커진다
 ///   - 추적 끊김: 회색 바탕 "인식 끊김 / 휴대폰을 앞으로 들어 주세요" (C-19)
+///   - 탐지 입력 끊김: 회색 바탕 "탐지 멈춤 / 주의해서 걸어 주세요" (C-20)
 ///   - 위험이 있는데 모두 Stale: 회색 바탕 "탐지 멈춤 / 위험 정보를 다시 확인 중" - "위험 없음"으로 보이면 안전하다고 오해한다
 /// 색만으로 구분하지 않도록 "주의/위험" 글자를 같이 쓴다 (C-2 원칙 3).
 ///
@@ -88,6 +89,10 @@ public class HazardBanner : MonoBehaviour
         if (appMode != null && appMode.CurrentPhase == AppPhase.TrackingLost)
         {
             title = "인식 끊김"; detail = "휴대폰을 앞으로 들어 주세요"; bg = UnknownColor; fg = Color.white;
+        }
+        else if (appMode != null && appMode.CurrentPhase == AppPhase.DetectionUnavailable)
+        {
+            title = "탐지 멈춤"; detail = "주의해서 걸어 주세요"; bg = UnknownColor; fg = Color.white;
         }
         else if (top.HasValue && top.Value.Level == HazardLevel.Imminent)
         {
