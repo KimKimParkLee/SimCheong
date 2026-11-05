@@ -14,7 +14,7 @@ using TMPro;
 ///   3) 몇 걸음 걷기 (S4) - 앵커링 후 이동으로 방향을 재확정하는 동안 (안 걸으면 GeoAnchorController가 최대 25초 뒤 그냥 진행)
 ///   4) 안내 시작 (S5)
 /// S2·S3 중 어느 단계인지는 GeoAnchorController.AnchorPhase가 알려준다 (C-17).
-/// 권한이 거부되면(E1), GPS를 못 잡으면(E2) 로딩 문구 대신 오류 문구를 보여주고 주기적으로 다시 안내한다.
+/// 권한이 거부되면(E1), GPS를 못 잡으면(E2, 위치 서비스가 꺼져 있으면 켜 달라고) 로딩 문구 대신 오류 문구를 보여주고 주기적으로 다시 안내한다.
 /// 허용되거나 GPS를 잡으면 이어서 진행한다.
 /// 안내 중 AR 추적이 끊기거나(E3, ArTrackingMonitor) 탐지 입력이 끊기면(OnDeviceDetector.GetInputAgeSeconds) 알리고,
 /// 돌아오면 "다시 안내합니다"로 이어간다 (C-19, C-20).
@@ -47,6 +47,7 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     private const string LocatingAgainSpeech = "아직 위치를 찾고 있어요. 잠시 기다려 주세요.";
     private const string HoldingSpeech = "휴대폰을 앞으로 들고, 잠깐 멈춰 주세요.";
     private const string GpsFailedSpeech = "위치를 찾지 못했어요. 하늘이 트인 곳으로 이동해 주세요.";
+    private const string LocationServiceOffSpeech = "위치 서비스가 꺼져 있어요. 설정에서 위치를 켜 주세요.";
     private const string WalkingSpeech = "앞으로 네 걸음 정도 천천히 걸어 주세요.";
     private const string ReadySpeech = "안내를 시작합니다.";
     private const string TrackingLostSpeech = "주변 인식이 끊겼어요. 휴대폰을 앞으로 들어 주세요.";
@@ -59,6 +60,7 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     private const string LocatingScreen = "위치를 찾고 있어요\n잠시 기다려 주세요";
     private const string HoldingScreen = "휴대폰을 앞으로 들고\n잠깐 멈춰 주세요";
     private const string GpsFailedScreen = "위치를 찾지 못했어요\n하늘이 트인 곳으로\n이동해 주세요";
+    private const string LocationServiceOffScreen = "위치 서비스가 꺼져 있어요\n설정에서 위치를\n켜 주세요";
     private const string WalkingScreen = "앞으로 네 걸음 정도\n천천히 걸어 주세요";
     private const string ReadyScreen = "안내를 시작합니다";
     private const string CameraDeniedScreen = "카메라 권한이 없어요\n설정에서 카메라를\n허용해 주세요";
@@ -133,23 +135,27 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         }
 
         // S2·S3·E2: 위치 찾기 → 잠깐 멈추기. GPS를 못 잡으면 E2 안내를 하고, 잡으면 멈추기로 이어간다.
+        // E2 중 위치 서비스가 꺼져 있으면 "설정에서 켜 주세요"로 바꿔 말한다 (C-21). 켜고 끌 때마다 바로 다시 안내한다.
         // 처음 안내는 앞 음성(시작·권한 안내)을 끊지 않고, 단계가 바뀔 때는 예전 안내를 끊는다.
         AppPhase shown = AppPhase.Starting;
+        bool shownServiceOff = false;
         float nextGuide = 0f;
         bool holdRepeated = false;
         while (!geoAnchorController.IsAnchored)
         {
             AppPhase phase = ToLoadingPhase(geoAnchorController.AnchorPhase);
-            if (phase != shown)
+            bool serviceOff = phase == AppPhase.GpsFailed && geoAnchorController.IsLocationServiceOff;
+            if (phase != shown || serviceOff != shownServiceOff)
             {
-                ShowAnchorPhase(phase, interruptPrevious: shown != AppPhase.Starting);
+                ShowAnchorPhase(phase, serviceOff, interruptPrevious: shown != AppPhase.Starting);
                 shown = phase;
+                shownServiceOff = serviceOff;
                 holdRepeated = false;
                 nextGuide = Time.time + RepeatSecondsFor(phase);
             }
             else if (Time.time >= nextGuide && !holdRepeated)
             {
-                Say(RepeatSpeechFor(phase), interruptPrevious: false);
+                Say(RepeatSpeechFor(phase, serviceOff), interruptPrevious: false);
                 holdRepeated = phase == AppPhase.HoldingStill; // 멈추기는 한 번만 더 말한다
                 nextGuide = Time.time + RepeatSecondsFor(phase);
             }
@@ -254,14 +260,15 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         return AppPhase.LocatingGps;
     }
 
-    private void ShowAnchorPhase(AppPhase phase, bool interruptPrevious)
+    // serviceOff: GPS 실패 중 폰의 위치 서비스가 꺼져 있음. 하늘이 트인 곳으로 가도 해결되지 않아 다른 문구로 안내한다.
+    private void ShowAnchorPhase(AppPhase phase, bool serviceOff, bool interruptPrevious)
     {
         SetPhase(phase);
         switch (phase)
         {
             case AppPhase.GpsFailed:
-                ShowText(GpsFailedScreen);
-                Say(GpsFailedSpeech, interruptPrevious);
+                ShowText(serviceOff ? LocationServiceOffScreen : GpsFailedScreen);
+                Say(serviceOff ? LocationServiceOffSpeech : GpsFailedSpeech, interruptPrevious);
                 HapticsBridge.Vibrate(HapticsBridge.Error);
                 break;
             case AppPhase.HoldingStill:
@@ -285,11 +292,11 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         }
     }
 
-    private static string RepeatSpeechFor(AppPhase phase)
+    private static string RepeatSpeechFor(AppPhase phase, bool serviceOff)
     {
         switch (phase)
         {
-            case AppPhase.GpsFailed: return GpsFailedSpeech;
+            case AppPhase.GpsFailed: return serviceOff ? LocationServiceOffSpeech : GpsFailedSpeech;
             case AppPhase.HoldingStill: return HoldingSpeech;
             default: return LocatingAgainSpeech;
         }
