@@ -186,12 +186,14 @@ public class GeoAnchorPhaseTests
         Assert.IsFalse(controller.IsUsingFallbackLocation, "사용자 빌드처럼 저장된 좌표로 넘어가면 안 된다.");
     }
 
+    // 에디터에서는 두 시뮬레이션을 따로 확인할 수 있어야 한다. 실제 위치 서비스 값은 폰에서 확인한다.
     [Test]
-    public void LocationServiceStateFollowsTheDeviceWithoutSimulation()
+    public void GpsFailureSimulationIsNotReportedAsLocationServiceOff()
     {
         SetField("useGps", true);
+        SetField("editorSimulateGpsFailure", true);
 
-        Assert.AreEqual(!Input.location.isEnabledByUser, controller.IsLocationServiceOff);
+        Assert.IsFalse(controller.IsLocationServiceOff);
     }
 
     // GPS를 끈 설정에서는 위치 서비스를 켜라고 안내할 이유가 없다.

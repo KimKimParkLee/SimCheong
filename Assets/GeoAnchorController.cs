@@ -99,9 +99,8 @@ public class GeoAnchorController : MonoBehaviour
     /// 폰의 위치 서비스가 꺼져 있으면 true. AnchorPhase가 GpsFailed일 때 안내를 나누는 데 쓴다.
     /// 이때는 하늘이 트인 곳으로 가도 해결되지 않고, 사용자가 위치 서비스를 켜야 한다. 켜면 바로 false가 된다.
     /// </summary>
-    public bool IsLocationServiceOff => useGps && (SimulatingLocationServiceOff || !Input.location.isEnabledByUser);
+    public bool IsLocationServiceOff => useGps && (Application.isEditor ? editorSimulateLocationServiceOff : !Input.location.isEnabledByUser);
 
-    private bool SimulatingLocationServiceOff => Application.isEditor && editorSimulateLocationServiceOff;
     private bool SimulatingGpsFailure => Application.isEditor && (editorSimulateGpsFailure || editorSimulateLocationServiceOff);
 
     /// <summary>GPS를 못 잡았을 때 저장된 좌표로 진행해도 되는지. 시연 설정, GPS를 끈 설정, 에디터에서만 허용한다.</summary>
