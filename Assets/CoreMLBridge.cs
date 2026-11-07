@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.IO;
 using System.Runtime.InteropServices;
 using UnityEngine;
@@ -55,6 +56,19 @@ public static class CoreMLBridge
             Debug.LogError("[CoreMLBridge] 모델 로드 실패");
         }
         return modelsLoaded;
+    }
+
+    /// <summary>
+    /// 첫 탐지가 느리지 않게 로딩 중에 모델을 미리 돌린다. Sentis에서 첫 추론이 느려서 필요하다.
+    /// iOS는 첫 추론 시간을 재 보지 못해서 동작을 바꾸지 않는다.
+    /// </summary>
+    public static IEnumerator WarmUp()
+    {
+#if UNITY_IOS && !UNITY_EDITOR
+        yield break;
+#else
+        return SentisDetector.WarmUp();
+#endif
     }
 
     /// <summary>

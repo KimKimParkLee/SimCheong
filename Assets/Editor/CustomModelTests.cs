@@ -59,6 +59,24 @@ public class CustomModelTests
         Assert.That(people, Is.GreaterThanOrEqualTo(1), "사진 속 사람을 하나도 못 찾음");
     }
 
+    // 워밍업 뒤에도 같은 Worker로 진짜 추론이 정상이어야 한다. 얼마나 빨라지는지는 폰에서만 알 수 있다.
+    [Test]
+    public void WarmUp_FinishesAndModelsStillFindPeople()
+    {
+        System.Collections.IEnumerator warmUp = CoreMLBridge.WarmUp();
+        while (warmUp.MoveNext()) { }
+
+        float[] output = SentisDetector.RunInference(LoadInput(), isCustom: true);
+
+        Assert.That(output, Is.Not.Null);
+        int people = 0;
+        for (int i = 0; i < output.Length; i += 6)
+        {
+            if (output[i + 4] >= 0.25f && Mathf.RoundToInt(output[i + 5]) == PersonClass) people++;
+        }
+        Assert.That(people, Is.GreaterThanOrEqualTo(1), "워밍업 뒤 진짜 입력에서 사람을 못 찾음");
+    }
+
     [Test]
     public void Bridge_ReturnsCustomModelOutput()
     {

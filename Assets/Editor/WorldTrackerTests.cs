@@ -411,6 +411,43 @@ public class WorldTrackerTests
         Assert.AreEqual(WorldTrackState.Confirmed, track.state);
     }
 
+    // #113 리뷰: 서 있던 사람이 떠나면, 그 자리의 트랙은 놓친 탐지 몇 번 뒤에 지워져야 한다(예전 방식은 32초).
+    // 잠깐 가려진 정도로는 지워지면 안 된다.
+    [Test]
+    public void SlowDetectionStoppedPersonWhoLeftIsRemovedAfterFewMissedDetections()
+    {
+        UseSlowDetection();
+        Vector3 spot = new Vector3(0f, 0f, 4f);
+        for (int i = 0; i < 4; i++) RunCycle(("person", spot));
+        Assert.IsTrue(SingleTrack().BehavesStatic);
+
+        for (int i = 0; i < 3; i++) RunCycle();
+        Assert.AreEqual(1, tracker.GetAllTracks().Count, "탐지 세 번(6초) 가려진 정도로는 남아 있어야 한다.");
+
+        for (int i = 0; i < 5; i++) RunCycle();
+        Assert.AreEqual(0, tracker.GetAllTracks().Count, "16초 안에 지워져야 한다.");
+    }
+
+    [Test]
+    public void StillTimeoutFollowsMissedDetections()
+    {
+        Assert.AreEqual(3f, tracker.StillLostTimeoutSeconds, 0.0001f);
+
+        tracker.SetDetectionInterval(PhoneInterval);
+
+        Assert.AreEqual(6f, tracker.StillLostTimeoutSeconds, 0.0001f);
+    }
+
+    // #113 리뷰: 탐지가 빠르면 사람의 첫 위치를 이력에 넣지 않는다. 두 번째 관측의 위치 흔들림만으로 긴박이 되지 않게 한다.
+    [Test]
+    public void PersonAtNormalSpeedDoesNotKeepFirstPosition()
+    {
+        RunCycle(("person", new Vector3(0f, 0f, 9f)));
+        RunCycle(("person", new Vector3(0f, 0f, 8.6f)));
+
+        Assert.AreEqual(1, SingleTrack().positionHistory.Count);
+    }
+
     private void UseSlowDetection()
     {
         cycleTime = PhoneInterval;

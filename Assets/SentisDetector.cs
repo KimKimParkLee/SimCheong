@@ -1,3 +1,4 @@
+using System.Collections;
 using Unity.InferenceEngine;
 using UnityEngine;
 
@@ -24,6 +25,9 @@ public static class SentisDetector
     static bool loadAttempted;
     static float[] inputBuffer;
 
+    // 워밍업이 한 프레임에 쓸 시간(초). 로딩 안내 음성과 AR이 끊기지 않게 짧게 나눈다.
+    const float WarmUpFrameBudgetSeconds = 0.02f;
+
     public static bool IsStockLoaded => stockWorker != null;
     public static bool IsCustomLoaded => customWorker != null;
 
@@ -47,6 +51,38 @@ public static class SentisDetector
         // GPU 컴퓨트가 안 되는 기기(일부 구형 안드로이드)는 CPU로 돌린다
         var backend = SystemInfo.supportsComputeShaders ? BackendType.GPUCompute : BackendType.CPU;
         return new Worker(ModelLoader.Load(asset), backend);
+    }
+
+    /// <summary>
+    /// 빈 입력으로 모델을 한 번씩 돌린다. 폰에서 첫 추론은 약 11초 걸려서(A-5), 안내가 시작된 뒤에 멈추지 않게 로딩 중에 미리 돌린다.
+    /// 레이어를 나눠 실행하고 프레임마다 돌려준다. 코루틴으로 돌려도 되고, 끝까지 MoveNext를 불러도 된다.
+    /// </summary>
+    public static IEnumerator WarmUp()
+    {
+        if (!LoadModels()) yield break;
+
+        float startedAt = Time.realtimeSinceStartup;
+        foreach (Worker worker in new[] { stockWorker, customWorker })
+        {
+            if (worker == null) continue;
+
+            using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize)))
+            {
+                float frameStart = Time.realtimeSinceStartup;
+                IEnumerator layers = worker.ScheduleIterable(input);
+                while (layers.MoveNext())
+                {
+                    if (Time.realtimeSinceStartup - frameStart < WarmUpFrameBudgetSeconds) continue;
+                    yield return null;
+                    frameStart = Time.realtimeSinceStartup;
+                }
+
+                // GPU 작업이 끝날 때까지 기다린다. 첫 실행 비용은 대부분 앞에서 치렀고, 로딩 중이라 잠깐 멈춰도 괜찮다.
+                (worker.PeekOutput() as Tensor<float>)?.DownloadToArray();
+            }
+            yield return null;
+        }
+        Debug.Log($"[SentisDetector] 워밍업 완료: {Time.realtimeSinceStartup - startedAt:F1}초");
     }
 
     /// <summary>
