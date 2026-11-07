@@ -295,6 +295,60 @@ public class DetectionMappingTests
         }
     }
 
+    // B-11: 비동기 추론은 결과가 늦게 와서, 예전 경로를 캡처 시점 카메라로 고정한 스냅샷을 프레임에 담는다.
+    // 카메라가 그대로면 예전 경로(지금 카메라의 ViewportPointToRay)와 같아야 한다. 폰에서 검증된 방향을 바꾸지 않는다.
+    [Test]
+    public void Rays_LegacySnapshot_MatchesOldPathWhenCameraStill()
+    {
+        var cameraObject = new GameObject("B11 Camera");
+        try
+        {
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.aspect = 9f / 20f;
+            cameraObject.transform.SetPositionAndRotation(new Vector3(1f, 1.6f, 2f), Quaternion.Euler(10f, 30f, 0f));
+
+            CameraProjection snapshot = CameraProjection.CaptureLegacy(camera);
+            Assert.IsTrue(DetectionRays.TryCreate(FrameWith(snapshot), new Vector2(0.2f, 0.9f), out Ray ray));
+
+            Ray expected = camera.ViewportPointToRay(new Vector3(0.2f, 0.1f, 0f)); // y는 화면 아래가 0
+            Assert.That(Vector3.Dot(expected.direction, ray.direction), Is.GreaterThan(0.99999f));
+            Assert.That(Vector3.Distance(expected.origin, ray.origin), Is.LessThan(1e-3f));
+        }
+        finally
+        {
+            Object.DestroyImmediate(cameraObject);
+        }
+    }
+
+    [Test]
+    public void Rays_LegacySnapshot_UsesCaptureTimeCamera()
+    {
+        var cameraObject = new GameObject("B11 Camera");
+        try
+        {
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.aspect = 9f / 20f;
+            cameraObject.transform.SetPositionAndRotation(new Vector3(1f, 1.6f, 2f), Quaternion.Euler(10f, 30f, 0f));
+
+            CameraProjection snapshot = CameraProjection.CaptureLegacy(camera);
+            Ray expected = camera.ViewportPointToRay(new Vector3(0.2f, 0.1f, 0f));
+
+            // 추론을 기다리는 동안 폰이 돌고 걸어감
+            cameraObject.transform.Rotate(0f, 40f, 0f);
+            cameraObject.transform.position += new Vector3(0f, 0f, 1f);
+            Ray now = camera.ViewportPointToRay(new Vector3(0.2f, 0.1f, 0f));
+
+            Assert.IsTrue(DetectionRays.TryCreate(FrameWith(snapshot), new Vector2(0.2f, 0.9f), out Ray ray));
+            Assert.That(Vector3.Dot(expected.direction, ray.direction), Is.GreaterThan(0.99999f));
+            Assert.That(Vector3.Distance(expected.origin, ray.origin), Is.LessThan(1e-3f));
+            Assert.That(Vector3.Dot(now.direction, ray.direction), Is.LessThan(0.99f), "지금 카메라가 아니라 캡처 시점 카메라여야 한다");
+        }
+        finally
+        {
+            Object.DestroyImmediate(cameraObject);
+        }
+    }
+
     [Test]
     public void Rays_MirroredProjection_FallsBackToOldPath()
     {

@@ -77,6 +77,22 @@ public class CustomModelTests
         Assert.That(people, Is.GreaterThanOrEqualTo(1), "워밍업 뒤 진짜 입력에서 사람을 못 찾음");
     }
 
+    // B-11: 비동기 추론도 동기 추론과 같은 결과를 내야 한다. 폰에서 멈춤이 사라지는지는 폰에서만 알 수 있다.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RunAsync_MatchesSyncInference(bool isCustom)
+    {
+        byte[] input = LoadInput();
+        float[] expected = SentisDetector.RunInference(input, isCustom);
+
+        var result = new SentisDetector.AsyncResult();
+        System.Collections.IEnumerator run = SentisDetector.RunAsync(input, isCustom, result);
+        while (run.MoveNext()) { }
+
+        Assert.That(result.Status, Is.EqualTo(ModelRunStatus.Succeeded));
+        Assert.That(result.Output, Is.EqualTo(expected).Within(1e-4f));
+    }
+
     [Test]
     public void Bridge_ReturnsCustomModelOutput()
     {
