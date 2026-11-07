@@ -359,6 +359,76 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(1, component.GetWorldTracker().GetAllTracks().Count);
     }
 
+    // #110: 폰처럼 탐지가 2초에 한 번이어도 결과가 계속 오면 끊긴 것이 아니다.
+    [Test]
+    public void SlowButSteadyDetectorIsNotStale()
+    {
+        RespondEvery(2.0, 4);
+
+        Assert.AreEqual(3.0, component.GetInputStaleAfterSeconds(), 0.0001);
+        Assert.IsFalse(component.IsInputStale(captureClock + 1.9), "다음 결과를 기다리는 동안 끊김이 되면 안 된다.");
+    }
+
+    [Test]
+    public void StoppedDetectorBecomesStale()
+    {
+        RespondEvery(2.0, 4);
+
+        Assert.IsTrue(component.IsInputStale(captureClock + 3.1));
+    }
+
+    // 실패가 이어지면 간격은 그대로이고 성공 시각만 멀어진다. 간격이 늘어나 끊김을 감추면 안 된다.
+    [Test]
+    public void RepeatedFailuresStillBecomeStale()
+    {
+        RespondEvery(2.0, 2);
+        fake.ImmediateStatus = DetectionStatus.Failed;
+        RespondEvery(2.0, 3);
+
+        Assert.AreEqual(3.0, component.GetInputStaleAfterSeconds(), 0.0001);
+        Assert.IsTrue(component.IsInputStale(captureClock + 0.1));
+    }
+
+    [TestCase(0.3, 1.5)]
+    [TestCase(10.0, 5.0)]
+    public void StaleThresholdStaysWithinLimits(double interval, double expected)
+    {
+        RespondEvery(interval, 3);
+
+        Assert.AreEqual(expected, component.GetInputStaleAfterSeconds(), 0.0001);
+    }
+
+    [Test]
+    public void ThresholdIsMinimumBeforeIntervalIsKnown()
+    {
+        RespondEvery(2.0, 1);
+
+        Assert.AreEqual(OnDeviceDetector.MinInputStaleSeconds, component.GetInputStaleAfterSeconds(), 0.0001);
+    }
+
+    // 결과가 도착한 시각으로 잰다. 캡처부터 도착까지 1.75초가 걸려도 도착 직후는 끊김이 아니다.
+    [Test]
+    public void InputAgeStartsWhenResultArrives()
+    {
+        fake.RespondImmediately = false;
+        Invoke("Update");
+        captureClock = 101.75;
+        fake.Complete(DetectionStatus.Success);
+
+        Assert.AreEqual(0.0, component.GetInputAgeSeconds(101.75), 0.0001);
+        Assert.IsFalse(component.IsInputStale(101.75));
+    }
+
+    private void RespondEvery(double interval, int count)
+    {
+        fake.RespondImmediately = true;
+        for (int i = 0; i < count; i++)
+        {
+            captureClock += interval;
+            Invoke("Update");
+        }
+    }
+
     private void DetectCar(Rect bounds, bool respondImmediately)
     {
         fake.RespondImmediately = respondImmediately;

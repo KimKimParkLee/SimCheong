@@ -51,7 +51,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             imminentReleaseHoldSeconds,
             Time.time,
             realtimeNow,
-            onDeviceDetector.GetInputAgeSeconds(realtimeNow),
+            onDeviceDetector.IsInputStale(realtimeNow),
             ArTrackingMonitor.IsTrackingLost);
     }
 

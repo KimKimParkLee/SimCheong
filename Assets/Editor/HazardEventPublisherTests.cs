@@ -20,7 +20,7 @@ public class HazardEventPublisherTests
     private const float Tolerance = 0.001f;
 
     private float now;
-    private double inputAge;
+    private bool inputStale;
     private bool trackingLost;
     private int nextId;
     private HazardEventPublisher publisher;
@@ -33,7 +33,7 @@ public class HazardEventPublisherTests
     public void SetUp()
     {
         now = 10f;
-        inputAge = 0.0;
+        inputStale = false;
         trackingLost = false;
         nextId = 1;
         publisher = new HazardEventPublisher();
@@ -399,10 +399,10 @@ public class HazardEventPublisherTests
         AddTrack("bollard", new Vector3(0f, 0f, 3f));
         LogAssert.Expect(LogType.Error, new Regex("위험 이벤트를 받는 쪽이 없어"));
 
-        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
+        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
         AddTrack("bollard", new Vector3(1f, 0f, 3f));
         now += Interval;
-        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
+        unsubscribed.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
 
         Assert.AreEqual(2, unsubscribed.ActiveHazards.Count);
     }
@@ -423,13 +423,13 @@ public class HazardEventPublisherTests
             var managerPublisher = (HazardEventPublisher)typeof(HazardWarningManager).GetField("publisher", Private).GetValue(manager);
 
             AddTrack("bollard", new Vector3(0f, 0f, 3f));
-            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
+            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
             Assert.AreEqual(HazardLevel.Imminent, presenter.ActiveHazards.Single().Level);
             Assert.AreEqual(1, manager.ActiveHazards.Count);
 
             tracks.Clear();
             now += FrameTime;
-            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
+            managerPublisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
             CollectionAssert.IsEmpty(presenter.ActiveHazards);
 
             typeof(HazardPresenter).GetMethod("OnDisable", Private).Invoke(presenter, null);
@@ -449,7 +449,7 @@ public class HazardEventPublisherTests
         Tick();
         Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
 
-        inputAge = HazardEventPublisher.InputStaleSeconds + 0.1;
+        inputStale = true;
         now += FrameTime;
         Tick();
 
@@ -467,7 +467,7 @@ public class HazardEventPublisherTests
         AddTrack("bollard", position);
         Tick();
 
-        inputAge = 60.0;
+        inputStale = true;
         player.position += Vector3.forward * 1f;
         now += Interval;
         Tick();
@@ -484,7 +484,7 @@ public class HazardEventPublisherTests
     {
         WorldTrack track = AddTrack("car", new Vector3(0f, 0f, 3f));
         track.stillFrameCount = 3;
-        inputAge = HazardEventPublisher.InputStaleSeconds + 0.1;
+        inputStale = true;
 
         Tick();
 
@@ -496,25 +496,13 @@ public class HazardEventPublisherTests
     [Test]
     public void StaticObstacleCanStillBeRaisedWhileInputIsDown()
     {
-        inputAge = 60.0;
+        inputStale = true;
         AddTrack("bollard", new Vector3(0f, 0f, 3f));
 
         Tick();
 
         Assert.AreEqual(HazardChange.Raised, events.Single().Change);
         Assert.AreEqual(HazardEvidence.Lost, events.Single().Evidence);
-    }
-
-    [TestCase(1.4, HazardEvidence.Observed)]
-    [TestCase(1.6, HazardEvidence.Stale)]
-    public void InputIsStaleOnlyAfterThreshold(double age, HazardEvidence expected)
-    {
-        AddTrack("car", new Vector3(0f, 0f, 8f));
-        inputAge = age;
-
-        Tick();
-
-        Assert.AreEqual(expected, events.Single().Evidence);
     }
 
     [Test]
@@ -524,7 +512,7 @@ public class HazardEventPublisherTests
         Tick();
 
         tracks.Clear();
-        inputAge = HazardEventPublisher.InputStaleSeconds + 0.1;
+        inputStale = true;
         now += FrameTime;
         Tick();
 
@@ -536,11 +524,11 @@ public class HazardEventPublisherTests
     public void EvidenceReturnsToObservedWhenInputRecovers()
     {
         AddTrack("car", new Vector3(0f, 0f, 8f));
-        inputAge = HazardEventPublisher.InputStaleSeconds + 0.1;
+        inputStale = true;
         Tick();
         Assert.AreEqual(HazardEvidence.Stale, events.Last().Evidence);
 
-        inputAge = 0.0;
+        inputStale = false;
         now += FrameTime;
         Tick();
 
@@ -559,20 +547,20 @@ public class HazardEventPublisherTests
 
         for (int cycle = 0; cycle < 6; cycle++)
         {
-            inputAge = now - lastInput;
+            inputStale = now - lastInput > OnDeviceDetector.MinInputStaleSeconds;
             RunFrames(tracker, framesPerCycle, inferInterval / framesPerCycle);
             var (track, _) = tracker.Update("car", new Vector3(0f, 0f, 14f - 0.6f * cycle), false, player.position);
             track.visualsSpawned = true;
             lastInput = now;
-            inputAge = 0.0;
+            inputStale = false;
             tracker.UpdateStatesAndRemove(30f, player.position, null);
         }
 
         for (int cycle = 0; cycle < 8; cycle++)
         {
-            inputAge = now - lastInput;
+            inputStale = now - lastInput > OnDeviceDetector.MinInputStaleSeconds;
             RunFrames(tracker, framesPerCycle, inferInterval / framesPerCycle);
-            inputAge = now - lastInput;
+            inputStale = now - lastInput > OnDeviceDetector.MinInputStaleSeconds;
             tracker.UpdateStatesAndRemove(30f, player.position, null);
         }
         RunFrames(tracker, 1, FrameTime);
@@ -664,12 +652,12 @@ public class HazardEventPublisherTests
         {
             now += frameTime;
             tracker.ExtrapolateLostTracks(frameTime);
-            publisher.Tick(tracker.GetAllTracks(), player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
+            publisher.Tick(tracker.GetAllTracks(), player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
         }
     }
 
     private void Tick()
     {
-        publisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputAge, trackingLost);
+        publisher.Tick(tracks, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
     }
 }

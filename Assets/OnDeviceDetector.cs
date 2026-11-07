@@ -27,15 +27,35 @@ public class OnDeviceDetector : MonoBehaviour
     private IObjectDetector detector;
     private float nextInferTime;
     private long nextFrameId = 1;
-    private double? lastInputSeconds; // 마지막 성공 프레임의 캡처 시각. 탐지를 시작하기 전에는 비어 있다
+    // 탐지 입력 끊김은 결과가 마지막으로 도착한 뒤 지난 시간을 최근 탐지 간격과 비교해서 정한다.
+    // 폰에서는 탐지 한 번이 2초 가까이 걸려(B-9), 캡처 시각과 고정 기준으로 재면 결과가 계속 와도 끊김이 된다.
+    public const double MinInputStaleSeconds = 1.5;
+    public const double MaxInputStaleSeconds = 5.0;
+    private const double StaleIntervalFactor = 1.5; // 결과가 한 번 늦거나 빠져도 끊김으로 보지 않는다
+    private const double IntervalSmoothing = 0.3; // 간격 이동 평균에서 새 간격의 비중
+
+    private double? lastInputSeconds; // 마지막 성공 결과가 도착한 시각. 탐지를 시작하기 전에는 비어 있다
+    private double? lastArrivalSeconds; // 실패를 포함해 마지막 결과가 도착한 시각
+    private double? typicalIntervalSeconds; // 결과 사이 간격의 이동 평균. 실패도 넣어서, 실패가 이어질 때 간격이 늘어나 끊김을 감추지 않게 한다
     private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
     public GameObject CylinderPrefab => cylinderPrefab;    // 에디터에서 가짜 위험을 띄울 때 FakeHazardDriver가 쓴다
     public Texture2D GetLatestRotatedTex() => detector?.LatestRotatedTexture; // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
 
-    /// <summary>마지막으로 탐지에 성공한 뒤 지난 시간(초). 탐지를 시작하기 전에는 0이다. 결과가 0개인 성공 프레임도 입력이 살아 있는 것이다.</summary>
+    /// <summary>마지막 성공 결과가 도착한 뒤 지난 시간(초). 탐지를 시작하기 전에는 0이다. 결과가 0개인 성공 프레임도 입력이 살아 있는 것이다.</summary>
     public double GetInputAgeSeconds(double realtimeNow) => lastInputSeconds.HasValue ? realtimeNow - lastInputSeconds.Value : 0.0;
+
+    /// <summary>입력이 이 시간보다 오래되면 끊긴 것으로 본다. 최근 탐지 간격의 1.5배이고, 1.5초~5초로 제한한다.</summary>
+    public double GetInputStaleAfterSeconds()
+    {
+        if (!typicalIntervalSeconds.HasValue) return MinInputStaleSeconds;
+        double scaled = typicalIntervalSeconds.Value * StaleIntervalFactor;
+        return scaled < MinInputStaleSeconds ? MinInputStaleSeconds : scaled > MaxInputStaleSeconds ? MaxInputStaleSeconds : scaled;
+    }
+
+    /// <summary>탐지 입력이 끊겼는지. 느리지만 결과가 계속 오면 끊긴 것이 아니다.</summary>
+    public bool IsInputStale(double realtimeNow) => GetInputAgeSeconds(realtimeNow) > GetInputStaleAfterSeconds();
 
     /// <summary>탐지기를 거치지 않고 트래커에 위치를 넣는 쪽(FakeHazardDriver)이 입력이 살아 있다고 알린다.</summary>
     public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
@@ -95,10 +115,27 @@ public class OnDeviceDetector : MonoBehaviour
     private void HandleFrame(DetectionFrame frame)
     {
         // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
+        // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
+        RecordArrival(frame.CompletedAtSeconds);
         if (isTrackingLost()) return;
 
-        if (frame.Status != DetectionStatus.Failed) lastInputSeconds = frame.CapturedAtSeconds;
+        if (frame.Status != DetectionStatus.Failed) lastInputSeconds = frame.CompletedAtSeconds;
         processor.Process(frame, geoAnchorController.PlayerTransform.position);
+    }
+
+    private void RecordArrival(double arrivedAt)
+    {
+        if (lastArrivalSeconds.HasValue)
+        {
+            double interval = arrivedAt - lastArrivalSeconds.Value;
+            if (interval > 0.0)
+            {
+                typicalIntervalSeconds = typicalIntervalSeconds.HasValue
+                    ? typicalIntervalSeconds.Value + (interval - typicalIntervalSeconds.Value) * IntervalSmoothing
+                    : interval;
+            }
+        }
+        lastArrivalSeconds = arrivedAt;
     }
 
     private bool CastToGround(in DetectionFrame frame, Vector2 boundsPoint, out Vector3 hitPosition, out float distance)

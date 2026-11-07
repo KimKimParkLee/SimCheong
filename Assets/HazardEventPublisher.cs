@@ -18,9 +18,6 @@ public class HazardEventPublisher : IHazardEventSource
 {
     public const float UpdateIntervalSeconds = 0.2f; // C가 가짜 이벤트(FakeHazardEventSource)로 테스트한 주기와 같다
 
-    // 성공 프레임이 이 시간 동안 없으면 탐지 입력이 오래된 것으로 본다. 추론 주기(0.3~0.5초)의 세 번 이상이다.
-    public const float InputStaleSeconds = 1.5f;
-
     // 이보다 오래 안 보였으면 Observed가 아니다. 트래커가 멈춘 물체를 Lost로 바꾸는 기준(3초)과 같다.
     // 라벨이 정적인 물체(볼라드 등)는 트래커가 Lost로 바꾸지 않아서 이 값으로 판단한다.
     private const float ObservedMaxAgeSeconds = 3f;
@@ -36,7 +33,7 @@ public class HazardEventPublisher : IHazardEventSource
 
     /// <param name="now">트래커와 같은 시계(Time.time). 판정과 유지 시간에 쓴다.</param>
     /// <param name="realtimeNow">이벤트에 넣는 계약 시각(Time.realtimeSinceStartupAsDouble).</param>
-    /// <param name="inputAgeSeconds">마지막으로 탐지에 성공한 뒤 지난 시간. OnDeviceDetector.GetInputAgeSeconds를 넘긴다.</param>
+    /// <param name="inputStale">탐지 입력이 끊겼는지. OnDeviceDetector.IsInputStale을 넘긴다.</param>
     /// <param name="trackingLost">AR 트래킹이 끊겼는지. ArTrackingMonitor.IsTrackingLost를 넘긴다.</param>
     public void Tick(
         IReadOnlyList<WorldTrack> tracks,
@@ -47,10 +44,9 @@ public class HazardEventPublisher : IHazardEventSource
         float holdSeconds,
         float now,
         double realtimeNow,
-        double inputAgeSeconds,
+        bool inputStale,
         bool trackingLost)
     {
-        bool inputStale = inputAgeSeconds > InputStaleSeconds;
         bool sendValues = now >= nextUpdateTime;
         if (sendValues) nextUpdateTime = now + UpdateIntervalSeconds;
 
