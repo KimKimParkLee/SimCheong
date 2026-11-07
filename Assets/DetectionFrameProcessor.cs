@@ -30,6 +30,21 @@ public class DetectionFrameProcessor
     private const float MaxExtendedSamplePixels = 20f;
     private static readonly float[] BottomSampleFractions = { 0.2f, 0.5f, 0.8f };
 
+    /// <summary>탐지 결과가 어느 단계에서 빠졌는지 센 값. 폰에서 "탐지는 되는데 경고가 없다"의 원인을 찾을 때 쓴다(#114).</summary>
+    public struct StageCounts
+    {
+        public int Relevant; // 경고할 라벨
+        public int BoxSize; // 상자가 너무 작거나 커서 버림
+        public int NoGround; // 발밑 샘플이 하나도 지면에 안 맞음
+        public int Spread; // 샘플 거리가 크게 엇갈려 버림
+        public int TooFar;
+        public int TooNear;
+        public int Accepted; // 모든 기준을 지나 트래커에 넣음
+        public float LastAcceptedDistance; // 마지막으로 넣은 관측의 거리(m)
+    }
+
+    private StageCounts counts;
+
     private readonly WorldTracker tracker;
     private readonly GroundRaycast raycast;
     private readonly Action<WorldTrack> onObserved;
@@ -61,6 +76,14 @@ public class DetectionFrameProcessor
         return 30f;
     }
 
+    /// <summary>지금까지 센 값을 돌려주고 0부터 다시 센다.</summary>
+    public StageCounts TakeCounts()
+    {
+        StageCounts taken = counts;
+        counts = default;
+        return taken;
+    }
+
     /// <summary>frame.Results는 OnFrame 안에서만 유효하므로 저장하지 않고 이 호출 안에서 모두 처리한다.</summary>
     public void Process(in DetectionFrame frame, Vector3 playerPosition)
     {
@@ -70,11 +93,16 @@ public class DetectionFrameProcessor
         {
             DetectionResult result = frame.Results[i];
             if (!IsRelevant(result.ModelKey, result.Label)) continue;
+            counts.Relevant++;
 
             float widthPixels = result.Bounds.width * frame.ImageSize.x;
             float heightPixels = result.Bounds.height * frame.ImageSize.y;
             float diagonal = Mathf.Sqrt(widthPixels * widthPixels + heightPixels * heightPixels);
-            if (diagonal < GetMinBoxDiagonalPixels(result.Label) || diagonal > MaxBoxDiagonalPixels) continue;
+            if (diagonal < GetMinBoxDiagonalPixels(result.Label) || diagonal > MaxBoxDiagonalPixels)
+            {
+                counts.BoxSize++;
+                continue;
+            }
 
             SampleGround(frame, result.Bounds, heightPixels);
             if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
@@ -112,7 +140,11 @@ public class DetectionFrameProcessor
     private bool TryPickGroundPoint(string label, out Vector3 ground)
     {
         ground = default;
-        if (hits.Count == 0) return false; // 모두 지형에 안 맞았다 (허공 등)
+        if (hits.Count == 0) // 모두 지형에 안 맞았다 (허공 등)
+        {
+            counts.NoGround++;
+            return false;
+        }
 
         float nearest = float.MaxValue, farthest = float.MinValue;
         for (int i = 0; i < distances.Count; i++)
@@ -123,11 +155,25 @@ public class DetectionFrameProcessor
 
         int median = MedianIndex();
         float distance = distances[median];
-        if (hits.Count >= 2 && (farthest - nearest) / Mathf.Max(distance, 0.5f) > MaxSpreadRatio) return false;
+        if (hits.Count >= 2 && (farthest - nearest) / Mathf.Max(distance, 0.5f) > MaxSpreadRatio)
+        {
+            counts.Spread++;
+            return false;
+        }
 
-        if (distance > ObstaclePlacer.GetMaxDistanceForLabel(label, ObstaclePlacer.IsStaticClass(label))) return false;
-        if (distance < MinDistanceMeters) return false;
+        if (distance > ObstaclePlacer.GetMaxDistanceForLabel(label, ObstaclePlacer.IsStaticClass(label)))
+        {
+            counts.TooFar++;
+            return false;
+        }
+        if (distance < MinDistanceMeters)
+        {
+            counts.TooNear++;
+            return false;
+        }
 
+        counts.Accepted++;
+        counts.LastAcceptedDistance = distance;
         ground = hits[median];
         return true;
     }

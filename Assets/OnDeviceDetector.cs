@@ -40,6 +40,21 @@ public class OnDeviceDetector : MonoBehaviour
     private double? lastFrameRealtime; // 지난 프레임의 실제 시각. Lost 트랙 위치 예측에 쓴다
     private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
+    /// <summary>진단 로그용으로 센 값(#114). 탐지 결과가 어느 단계에서 빠지는지 본다.</summary>
+    public struct PipelineDiagnostics
+    {
+        public int Frames; // 받은 결과 프레임
+        public int FailedFrames;
+        public int TrackingLostFrames; // 트래킹이 끊겨 버린 프레임
+        public int Results; // 모든 라벨의 탐지 수
+        public int WallSamples; // 지면 대신 벽처럼 가파른 면에 맞은 발밑 샘플
+        public int MissSamples; // 아무것도 안 맞은 발밑 샘플
+        public int NoRaySamples; // 광선을 만들지 못한 샘플 (카메라 없음)
+        public DetectionFrameProcessor.StageCounts Stages;
+    }
+
+    private PipelineDiagnostics diagnostics;
+
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
     public GameObject CylinderPrefab => cylinderPrefab;    // 에디터에서 가짜 위험을 띄울 때 FakeHazardDriver가 쓴다
     public Texture2D GetLatestRotatedTex() => detector?.LatestRotatedTexture; // RecordingManager가 "현실 카메라 프레임" 녹화용으로 읽어감
@@ -57,6 +72,15 @@ public class OnDeviceDetector : MonoBehaviour
 
     /// <summary>탐지 입력이 끊겼는지. 느리지만 결과가 계속 오면 끊긴 것이 아니다.</summary>
     public bool IsInputStale(double realtimeNow) => GetInputAgeSeconds(realtimeNow) > GetInputStaleAfterSeconds();
+
+    /// <summary>지금까지 센 값을 돌려주고 0부터 다시 센다.</summary>
+    public PipelineDiagnostics TakeDiagnostics()
+    {
+        PipelineDiagnostics taken = diagnostics;
+        taken.Stages = processor != null ? processor.TakeCounts() : default;
+        diagnostics = default;
+        return taken;
+    }
 
     /// <summary>탐지기를 거치지 않고 트래커에 위치를 넣는 쪽(FakeHazardDriver)이 입력이 살아 있다고 알린다.</summary>
     public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
@@ -123,7 +147,14 @@ public class OnDeviceDetector : MonoBehaviour
         // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
         // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
         RecordArrival(frame.CompletedAtSeconds);
-        if (isTrackingLost()) return;
+        diagnostics.Frames++;
+        if (frame.Status == DetectionStatus.Failed) diagnostics.FailedFrames++;
+        if (isTrackingLost())
+        {
+            diagnostics.TrackingLostFrames++;
+            return;
+        }
+        diagnostics.Results += frame.Results != null ? frame.Results.Count : 0;
 
         if (frame.Status != DetectionStatus.Failed) lastInputSeconds = frame.CompletedAtSeconds;
         processor.Process(frame, geoAnchorController.PlayerTransform.position);
@@ -149,8 +180,17 @@ public class OnDeviceDetector : MonoBehaviour
     {
         hitPosition = default;
         distance = 0f;
-        if (!DetectionRays.TryCreate(frame, boundsPoint, out Ray ray)) return false;
-        return TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, maxRaycastDistance, out hitPosition, out distance);
+        if (!DetectionRays.TryCreate(frame, boundsPoint, out Ray ray))
+        {
+            diagnostics.NoRaySamples++;
+            return false;
+        }
+        if (TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, maxRaycastDistance, out hitPosition, out distance)) return true;
+
+        // 진단용: 실패가 벽(3D 건물 등)에 막힌 것인지, 아무것도 없는 것인지 나눈다. 실패할 때만 한 번 더 쏜다.
+        if (Physics.Raycast(ray, maxRaycastDistance, terrainLayerMask)) diagnostics.WallSamples++;
+        else diagnostics.MissSamples++;
+        return false;
     }
 
     private void ApplyVisuals(WorldTrack track)
