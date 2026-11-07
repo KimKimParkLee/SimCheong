@@ -58,8 +58,8 @@ public static class HazardEvaluator
     }
 
     // 최근 위치 이력(최대 5개, WorldTracker가 관리) 중 가장 오래된 것과 가장 최신 것을 비교해,
-    // 플레이어와의 거리가 실제로 줄어들고 있는지를 판단한다. 0.2m의 여유값은 관측 노이즈로
-    // 인한 미세한 거리 변화를 "다가옴"으로 오판하지 않기 위한 완충.
+    // 플레이어와의 거리가 실제로 줄어들고 있는지를 판단한다. 여유값은 관측 노이즈로
+    // 인한 미세한 거리 변화를 "다가옴"으로 오판하지 않기 위한 완충(ApproachMargin).
     private static bool IsApproaching(WorldTrack track, Transform player)
     {
         if (track.positionHistory.Count < 2) return false;
@@ -70,7 +70,15 @@ public static class HazardEvaluator
         float distOld = Vector3.Distance(oldest, player.position);
         float distNew = Vector3.Distance(newest, player.position);
 
-        return distNew < distOld - 0.2f;
+        return distNew < distOld - ApproachMargin(track, distNew);
+    }
+
+    // 차량은 0.2m 그대로다. 사람은 위치 흔들림보다 크게 가까워져야 한다(#121).
+    // 3.5m 앞에 서 있는 사람이 흔들림 때문에 다가오는 것으로 판정돼 위험·주의를 오갔다.
+    private static float ApproachMargin(WorldTrack track, float distance)
+    {
+        if (WorldTracker.IsFastVehicle(track.label)) return 0.2f;
+        return Mathf.Max(0.2f, WorldTracker.PositionNoise(distance));
     }
 
     // 지금은 복도 밖에 있는 동적 물체가, 최근 이동 방향을 그대로 5m 더 연장했을 때
@@ -84,7 +92,11 @@ public static class HazardEvaluator
         Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
         Vector3 movement = newest - oldest;
 
-        if (movement.magnitude < 0.3f) return false; // 거의 안 움직였으면 방향 자체가 무의미
+        // 거의 안 움직였으면 방향 자체가 무의미하다. 사람은 위치 흔들림만큼은 움직여야 방향을 믿는다(#121).
+        float minMovement = WorldTracker.IsFastVehicle(track.label)
+            ? 0.3f
+            : Mathf.Max(0.3f, WorldTracker.PositionNoise(Vector3.Distance(newest, player.position)));
+        if (movement.magnitude < minMovement) return false;
 
         Vector3 dir = movement.normalized;
         Vector3 projectedPos = newest + dir * 5f;

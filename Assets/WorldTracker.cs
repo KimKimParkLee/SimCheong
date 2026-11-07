@@ -60,6 +60,11 @@ public class WorldTrack
     // 스무딩이나 예측이 섞이지 않은 직전 관측 위치. 차량의 속도 추정과 다음 위치 예측에 쓴다.
     public Vector3 lastMeasuredPosition;
 
+    // 사람의 멈춤 판정 기준점(#121). 관측 위치를 시간(약 1초)으로 평균낸 값이다.
+    // 서 있는 사람은 위치가 흔들려도 이 점 근처에 머물고, 걷는 사람은 이 점보다 (속도 × 약 1초) 앞서 간다.
+    public Vector3 stillAnchor;
+    public float stillSince; // 지금 이어지는 "멈춤" 관측이 시작된 시각
+
     // 마지막으로 긴박 판정을 받은 시각. 긴박이 풀릴 때 잠깐 유지하는 데 쓴다 (HazardEvaluator.ApplyImminentHold).
     public float lastImminentTime = float.NegativeInfinity;
 }
@@ -94,6 +99,14 @@ public class WorldTracker
     private const int confirmHitCount = 2; // 몇 번 연속 관측돼야 Confirmed로 승격할지 (탈것류는 예외, 아래 참고)
     private const float stillThreshold = 0.3f; // 이 거리 이하로 움직이면 "가만히 있었다"로 판정
 
+    // 탐지 위치의 흔들림(#121). 폰(Z Flip5, 실내)에서 3.5m 앞에 서 있는 사람이 탐지마다 약 0.7m 범위로 흔들렸다.
+    // 멀수록 커지므로 거리의 20%로 보되, 걷는 사람과 구분이 안 될 만큼 커지지 않게 0.8m에서 멈춘다.
+    private const float positionNoiseRatio = 0.2f;
+    private const float maxPositionNoise = 0.8f;
+    private const float stillAnchorTimeConstant = 1f; // 사람의 멈춤 기준점이 관측을 따라가는 시간(초)
+    private const float stillBreakFactor = 1.25f; // 멈춘 뒤에는 기준의 이 배수를 넘어야 다시 움직인다고 본다. 한 번 튄 관측에 풀리지 않게 한다
+    private const float slowWalkSpeed = 0.8f; // 이 속도로 걷는 사람도 흔들림 크기만큼 움직일 시간이 지나야 멈춘 것으로 본다(m/s)
+
     // 아래 시간 기준값은 탐지 간격 0.5초에 맞춰 정했다. 폰처럼 탐지가 느리면(B-9: 약 2초) 그 비율만큼 늘린다.
     // 줄이지는 않는다. 그보다 느리면 입력 끊김으로 처리되므로 6배(3초 간격)까지만 늘린다.
     // 멈춘 물체만은 비율 대신 놓친 탐지 횟수로 정한다(아래 stillMissedDetections).
@@ -117,6 +130,9 @@ public class WorldTracker
     private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
     private const float gateMaxElapsed = 0.6f; // 오래 놓친 트랙의 게이트가 끝없이 넓어지지 않게 하는 상한(초)
     private const float vehicleSingleSightingMaxAge = 1f; // 한 번만 본 차량을 같은 차 후보로 넓게 보는 시간(초). 한두 주기를 놓쳐도 이어지게 한다
+
+    /// <summary>이 거리(m)에서 탐지 위치가 흔들리는 정도(m). 차량이 아닌 동적 물체의 멈춤·다가옴 판정에 쓴다.</summary>
+    public static float PositionNoise(float distance) => Mathf.Min(positionNoiseRatio * distance, maxPositionNoise);
 
     /// <summary>최근 탐지 간격(초)을 알려 준다. OnDeviceDetector가 결과가 올 때마다 부른다.</summary>
     public void SetDetectionInterval(float seconds)
@@ -151,7 +167,7 @@ public class WorldTracker
             Vector3 expected = t.position;
             float trackGate = gate;
             if (isFastVehicle) GetVehicleGate(t, now, out expected, out trackGate);
-            else if (!isStatic) GetPedestrianGate(t, now, out expected, out trackGate);
+            else if (!isStatic) GetPedestrianGate(t, now, playerPos, out expected, out trackGate);
             float dist = Vector3.Distance(expected, measuredPos);
             if (dist < trackGate && dist < bestDist) { bestDist = dist; best = t; }
         }
@@ -165,12 +181,20 @@ public class WorldTracker
             // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
             // 예측이 정확할수록 "가만히 있었다"로 잘못 판정된다.
-            Vector3 stillReference = isFastVehicle && !best.BehavesStatic ? best.lastMeasuredPosition : best.position;
-            float movedSinceLastUpdate = Vector3.Distance(stillReference, measuredPos);
-            if (movedSinceLastUpdate < stillThreshold)
-                best.stillFrameCount++;
+            // 사람은 위치 흔들림을 견디는 별도 판정을 쓴다(#121).
+            if (!isFastVehicle && !isStatic)
+            {
+                UpdatePedestrianStillness(best, measuredPos, playerPos, now);
+            }
             else
-                best.stillFrameCount = 0;
+            {
+                Vector3 stillReference = isFastVehicle && !best.BehavesStatic ? best.lastMeasuredPosition : best.position;
+                float movedSinceLastUpdate = Vector3.Distance(stillReference, measuredPos);
+                if (movedSinceLastUpdate < stillThreshold)
+                    best.stillFrameCount++;
+                else
+                    best.stillFrameCount = 0;
+            }
 
             // 위치가 이미 확정(정적+confirmed, 또는 동적인데 행동상 정적)됐으면 더 이상 흔들지 않는다.
             // 그 외에는 라벨 성격에 맞게 스무딩해서 위치를 갱신한다.
@@ -244,6 +268,7 @@ public class WorldTracker
             label = label,
             position = measuredPos,
             lastMeasuredPosition = measuredPos,
+            stillAnchor = measuredPos,
             lastUpdateTime = now,
             isStatic = isStatic,
             hitCount = 1,
@@ -288,13 +313,14 @@ public class WorldTracker
     // 그보다 오래 못 봤으면 늘어난 시간 동안 최고 속도로 갈 수 있는 만큼 넓힌다. 폰에서는 2초 사이에 걷는 사람이 약 2.8m를 간다(B-9).
     // 스무딩된 position은 걷는 동안 한 걸음만큼 뒤처지므로 직전 관측과 비교한다.
     // 같은 프레임에 이미 갱신된 트랙은 경과 시간이 0이라 기본 거리로 좁아져, 나란히 걷는 두 사람이 합쳐지지 않는다.
-    private void GetPedestrianGate(WorldTrack t, float now, out Vector3 expected, out float trackGate)
+    private void GetPedestrianGate(WorldTrack t, float now, Vector3 playerPos, out Vector3 expected, out float trackGate)
     {
         // 서 있는 사람은 위치가 고정돼 있으니 근처 관측만 같은 사람으로 본다.
+        // 다시 걷기 시작하면 멈춤이 풀리기 전에 고정된 위치에서 멀어지므로, 풀리는 거리만큼 더 넓혀 같은 사람으로 잇는다(#121).
         if (t.BehavesStatic)
         {
             expected = t.position;
-            trackGate = dynamicGating;
+            trackGate = dynamicGating + stillBreakFactor * StillTolerance(HorizontalDistance(t.position, playerPos));
             return;
         }
 
@@ -303,8 +329,42 @@ public class WorldTracker
         trackGate = dynamicGating + maxPedestrianSpeed * Mathf.Max(0f, cappedElapsed - referenceDetectionInterval);
     }
 
+    // 사람의 멈춤 판정(#121). 직전 위치와 0.3m로 비교하면 위치 흔들림(3.5m에서 약 0.7m)이 기준을 넘어서,
+    // 서 있는 사람이 멈춘 것으로 판정되지 않았다. 그러면 '이동'으로 남아 흔들림이 '다가옴'으로 잡히고 위험·주의를 오갔다.
+    // 그래서 관측 위치의 시간 평균(기준점)과 비교하고, 기준을 흔들림 크기만큼 키운다.
+    // 탐지가 빠르면 몇 번의 관측 동안 느린 걸음도 흔들림 안에 머물 수 있어서, 멈춤이 이어진 시간도 본다.
+    private static void UpdatePedestrianStillness(WorldTrack t, Vector3 measuredPos, Vector3 playerPos, float now)
+    {
+        float tolerance = StillTolerance(HorizontalDistance(measuredPos, playerPos));
+        float limit = t.BehavesStatic ? tolerance * stillBreakFactor : tolerance;
+
+        if (HorizontalDistance(measuredPos, t.stillAnchor) < limit)
+        {
+            if (t.stillFrameCount == 0) t.stillSince = t.lastUpdateTime;
+            int next = t.stillFrameCount + 1;
+            if (next >= 3 && now - t.stillSince < tolerance / slowWalkSpeed) next = 2;
+            t.stillFrameCount = next;
+        }
+        else
+        {
+            t.stillFrameCount = 0;
+        }
+
+        float follow = 1f - Mathf.Exp(-Mathf.Max(0f, now - t.lastUpdateTime) / stillAnchorTimeConstant);
+        t.stillAnchor += (measuredPos - t.stillAnchor) * follow;
+    }
+
+    private static float StillTolerance(float distance) => Mathf.Max(stillThreshold, PositionNoise(distance));
+
+    private static float HorizontalDistance(Vector3 a, Vector3 b)
+    {
+        a.y = 0f;
+        b.y = 0f;
+        return Vector3.Distance(a, b);
+    }
+
     // 위험도가 높아 짧은 관측만으로도 신뢰하고, 위치도 빠르게 따라가야 하는 라벨들.
-    private bool IsFastVehicle(string label)
+    public static bool IsFastVehicle(string label)
     {
         switch (label)
         {

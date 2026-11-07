@@ -448,6 +448,50 @@ public class WorldTrackerTests
         Assert.AreEqual(1, SingleTrack().positionHistory.Count);
     }
 
+    // #121: 폰에서 3.5m 앞에 서 있는 사람의 위치가 탐지마다 약 0.7m 범위로 흔들렸다. 그래도 멈춘 것으로 봐야 한다.
+    [Test]
+    public void StandingPersonWithJitterIsJudgedStill()
+    {
+        for (int i = 0; i < 8; i++) RunCycle(("person", new Vector3(0f, 0f, 3.5f + (i % 2 == 0 ? -0.35f : 0.35f))));
+
+        Assert.IsTrue(SingleTrack().BehavesStatic);
+    }
+
+    [Test]
+    public void SlowDetectionStandingPersonWithJitterIsJudgedStill()
+    {
+        UseSlowDetection();
+        for (int i = 0; i < 4; i++) RunCycle(("person", new Vector3(0f, 0f, 3.5f + (i % 2 == 0 ? 0f : 0.3f) - (i == 2 ? 0.3f : 0f))));
+
+        Assert.IsTrue(SingleTrack().BehavesStatic);
+    }
+
+    // 흔들림을 견디게 하면서 걷는 사람까지 멈춘 것으로 보면 안 된다. 탐지가 빠를 때가 더 어렵다.
+    [TestCase(1.2f)]
+    [TestCase(1.4f)]
+    public void WalkingPersonIsNotJudgedStill(float speed)
+    {
+        for (int i = 0; i < 12; i++)
+        {
+            RunCycle(("person", new Vector3(0f, 0f, 9f - speed * InferInterval * i)));
+            Assert.IsFalse(SingleTrack().BehavesStatic, $"{i}번째 관측에서 멈춘 것으로 봤다.");
+        }
+    }
+
+    [Test]
+    public void StandingPersonWhoStartsWalkingKeepsOneTrack()
+    {
+        Vector3 spot = new Vector3(0f, 0f, 4f);
+        for (int i = 0; i < 8; i++) RunCycle(("person", spot));
+        Assert.IsTrue(SingleTrack().BehavesStatic);
+
+        for (int i = 1; i <= 8; i++) RunCycle(("person", spot + Vector3.forward * (WalkingSpeed * InferInterval * i)));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(16, track.hitCount);
+        Assert.IsFalse(track.BehavesStatic);
+    }
+
     private void UseSlowDetection()
     {
         cycleTime = PhoneInterval;
