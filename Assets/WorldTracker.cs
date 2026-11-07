@@ -96,14 +96,19 @@ public class WorldTracker
 
     // 아래 시간 기준값은 탐지 간격 0.5초에 맞춰 정했다. 폰처럼 탐지가 느리면(B-9: 약 2초) 그 비율만큼 늘린다.
     // 줄이지는 않는다. 그보다 느리면 입력 끊김으로 처리되므로 6배(3초 간격)까지만 늘린다.
+    // 멈춘 물체만은 비율 대신 놓친 탐지 횟수로 정한다(아래 stillMissedDetections).
     private const float referenceDetectionInterval = 0.5f;
     private const float maxIntervalScale = 6f;
     private float intervalScale = 1f;
+    private float detectionInterval = referenceDetectionInterval;
 
     private const float movingLostTimeout = 0.3f; // 움직이는 물체는 한 번만 놓쳐도 Lost로 바꿔 위치 예측을 시작한다
     private const float movingDeleteTimeout = 1.5f; // Lost 뒤 예측하며 버티는 시간 (기존 0.6 → 1.5)
     private const float stillLostTimeout = 3f; // 정적이거나 멈춘 물체는 여유 있게 기다린다
     private const float stillDeleteTimeout = 5f;
+    // 탐지가 느리면 멈춘 물체는 이 횟수만큼 놓칠 때까지 기다린다. 비율로 늘리면 2초 간격에 12초 + 20초가 되어,
+    // 서 있던 사람이 떠난 자리에 경고가 30초 넘게 남는다(#113 리뷰). 2초 간격이면 6초 + 6초다.
+    private const float stillMissedDetections = 3f;
 
     private const float maxPedestrianSpeed = 2.5f; // 사람 등 차량이 아닌 동적 물체의 최고 속도(m/s, 빠른 걸음~가벼운 달리기)
 
@@ -114,12 +119,18 @@ public class WorldTracker
     private const float vehicleSingleSightingMaxAge = 1f; // 한 번만 본 차량을 같은 차 후보로 넓게 보는 시간(초). 한두 주기를 놓쳐도 이어지게 한다
 
     /// <summary>최근 탐지 간격(초)을 알려 준다. OnDeviceDetector가 결과가 올 때마다 부른다.</summary>
-    public void SetDetectionInterval(float seconds) => intervalScale = Mathf.Clamp(seconds / referenceDetectionInterval, 1f, maxIntervalScale);
+    public void SetDetectionInterval(float seconds)
+    {
+        detectionInterval = Mathf.Clamp(seconds, referenceDetectionInterval, referenceDetectionInterval * maxIntervalScale);
+        intervalScale = detectionInterval / referenceDetectionInterval;
+    }
 
     public float IntervalScale => intervalScale;
 
     /// <summary>멈춘 물체를 Lost로 바꾸는 기준(초). HazardEventPublisher가 고정물을 Observed로 보는 최대 시간으로 쓴다.</summary>
-    public float StillLostTimeoutSeconds => stillLostTimeout * intervalScale;
+    public float StillLostTimeoutSeconds => Mathf.Max(stillLostTimeout, stillMissedDetections * detectionInterval);
+
+    private float StillDeleteTimeoutSeconds => Mathf.Max(stillDeleteTimeout, stillMissedDetections * detectionInterval);
 
     /// <summary>
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
@@ -238,8 +249,10 @@ public class WorldTracker
             hitCount = 1,
             state = requiredHits <= 1 ? WorldTrackState.Confirmed : WorldTrackState.Tentative
         };
-        // 동적 물체는 두 번째 관측부터 "다가오는지" 판단할 수 있게 첫 위치도 이력에 남긴다. 폰에서는 관측 한 번이 약 2초다.
-        if (!isStatic) newTrack.positionHistory.Add(measuredPos);
+        // 차량과, 탐지가 느릴 때의 동적 물체는 두 번째 관측부터 "다가오는지" 판단할 수 있게 첫 위치도 이력에 남긴다.
+        // 폰에서는 관측 한 번이 1~2초라 한 번 늦어지는 만큼 크다. 탐지가 빠르면 기다려도 늦지 않으니,
+        // 사람은 스무딩된 위치끼리 비교해 위치 흔들림을 다가옴으로 볼 가능성을 줄인다(#113 리뷰).
+        if (isFastVehicle || (!isStatic && intervalScale > 1f)) newTrack.positionHistory.Add(measuredPos);
         tracks.Add(newTrack);
         return (newTrack, true);
     }
@@ -351,8 +364,8 @@ public class WorldTracker
 
     // 행동상 정적으로 판정된 트랙(예: 정차한 차)은 여유 있게, 진짜 움직이는 건 빠르게 포기한다.
     // "동적 물체는 눈에 안 보이면 바로 정리한다" - 스폰 목적이 '경고 한 번'이지 화면에 오래 남겨두는 게 아니기 때문.
-    private float LostTimeout(WorldTrack t) => (t.BehavesStatic ? stillLostTimeout : movingLostTimeout) * intervalScale;
-    private float DeleteTimeout(WorldTrack t) => (t.BehavesStatic ? stillDeleteTimeout : movingDeleteTimeout) * intervalScale;
+    private float LostTimeout(WorldTrack t) => t.BehavesStatic ? StillLostTimeoutSeconds : movingLostTimeout * intervalScale;
+    private float DeleteTimeout(WorldTrack t) => t.BehavesStatic ? StillDeleteTimeoutSeconds : movingDeleteTimeout * intervalScale;
 
     public List<WorldTrack> GetAllTracks() => tracks;
 
