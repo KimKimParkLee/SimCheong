@@ -76,11 +76,13 @@ public class WorldTracker
 {
     private readonly List<WorldTrack> tracks = new List<WorldTrack>();
     private int nextId = 1;
-    private readonly System.Func<float> clock; // 테스트에서 시간을 직접 넣을 수 있게 분리. 기본값은 Time.time
+    private readonly System.Func<float> clock; // 테스트에서 시간을 직접 넣을 수 있게 분리. 기본값은 실제 시간
 
     public WorldTracker(System.Func<float> clock = null)
     {
-        this.clock = clock ?? (() => Time.time);
+        // Time.time은 한 프레임에 최대 0.333초만 늘어난다(Maximum Allowed Timestep). 폰에서 추론 프레임이 1.77초 걸리면
+        // 실제 2초가 0.5초로 줄어 속도가 약 4배로 계산된다(B-9). 그래서 실제 시간으로 잰다.
+        this.clock = clock ?? (() => Time.realtimeSinceStartup);
     }
 
     // 같은 라벨의 새 관측이 기존 트랙과 이 거리 이내면 "같은 물체"로 병합한다.
@@ -92,11 +94,32 @@ public class WorldTracker
     private const int confirmHitCount = 2; // 몇 번 연속 관측돼야 Confirmed로 승격할지 (탈것류는 예외, 아래 참고)
     private const float stillThreshold = 0.3f; // 이 거리 이하로 움직이면 "가만히 있었다"로 판정
 
+    // 아래 시간 기준값은 탐지 간격 0.5초에 맞춰 정했다. 폰처럼 탐지가 느리면(B-9: 약 2초) 그 비율만큼 늘린다.
+    // 줄이지는 않는다. 그보다 느리면 입력 끊김으로 처리되므로 6배(3초 간격)까지만 늘린다.
+    private const float referenceDetectionInterval = 0.5f;
+    private const float maxIntervalScale = 6f;
+    private float intervalScale = 1f;
+
+    private const float movingLostTimeout = 0.3f; // 움직이는 물체는 한 번만 놓쳐도 Lost로 바꿔 위치 예측을 시작한다
+    private const float movingDeleteTimeout = 1.5f; // Lost 뒤 예측하며 버티는 시간 (기존 0.6 → 1.5)
+    private const float stillLostTimeout = 3f; // 정적이거나 멈춘 물체는 여유 있게 기다린다
+    private const float stillDeleteTimeout = 5f;
+
+    private const float maxPedestrianSpeed = 2.5f; // 사람 등 차량이 아닌 동적 물체의 최고 속도(m/s, 빠른 걸음~가벼운 달리기)
+
     // 차량은 추론 한 주기에도 고정 게이팅(1.2m)보다 멀리 움직이므로 속도를 반영해 판단한다.
     private const float maxVehicleSpeed = 17f; // 물리적으로 같은 차로 볼 수 있는 최고 속도(m/s, 약 60km/h)
     private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
-    private const float vehicleGateMaxElapsed = 0.6f; // 오래 놓친 트랙의 게이트가 끝없이 넓어지지 않게 하는 상한(초)
+    private const float gateMaxElapsed = 0.6f; // 오래 놓친 트랙의 게이트가 끝없이 넓어지지 않게 하는 상한(초)
     private const float vehicleSingleSightingMaxAge = 1f; // 한 번만 본 차량을 같은 차 후보로 넓게 보는 시간(초). 한두 주기를 놓쳐도 이어지게 한다
+
+    /// <summary>최근 탐지 간격(초)을 알려 준다. OnDeviceDetector가 결과가 올 때마다 부른다.</summary>
+    public void SetDetectionInterval(float seconds) => intervalScale = Mathf.Clamp(seconds / referenceDetectionInterval, 1f, maxIntervalScale);
+
+    public float IntervalScale => intervalScale;
+
+    /// <summary>멈춘 물체를 Lost로 바꾸는 기준(초). HazardEventPublisher가 고정물을 Observed로 보는 최대 시간으로 쓴다.</summary>
+    public float StillLostTimeoutSeconds => stillLostTimeout * intervalScale;
 
     /// <summary>
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
@@ -117,6 +140,7 @@ public class WorldTracker
             Vector3 expected = t.position;
             float trackGate = gate;
             if (isFastVehicle) GetVehicleGate(t, now, out expected, out trackGate);
+            else if (!isStatic) GetPedestrianGate(t, now, out expected, out trackGate);
             float dist = Vector3.Distance(expected, measuredPos);
             if (dist < trackGate && dist < bestDist) { bestDist = dist; best = t; }
         }
@@ -166,7 +190,8 @@ public class WorldTracker
                     }
                     else if (dt > 0.001f)
                     {
-                        Vector3 rawVelocity = (measuredPos - best.position) / dt;
+                        // 직전 관측과 비교한다. 스무딩된 position은 걷는 동안 한 걸음만큼 뒤처져서 속도가 약 2배로 나온다.
+                        Vector3 rawVelocity = (measuredPos - best.lastMeasuredPosition) / dt;
                         // 순간 노이즈로 속도가 크게 튀는 걸 막기 위해 부드럽게 갱신
                         best.velocity = Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
                     }
@@ -213,8 +238,8 @@ public class WorldTracker
             hitCount = 1,
             state = requiredHits <= 1 ? WorldTrackState.Confirmed : WorldTrackState.Tentative
         };
-        // 차량은 두 번째 관측부터 "다가오는지" 판단할 수 있게 첫 위치도 이력에 남긴다.
-        if (isFastVehicle) newTrack.positionHistory.Add(measuredPos);
+        // 동적 물체는 두 번째 관측부터 "다가오는지" 판단할 수 있게 첫 위치도 이력에 남긴다. 폰에서는 관측 한 번이 약 2초다.
+        if (!isStatic) newTrack.positionHistory.Add(measuredPos);
         tracks.Add(newTrack);
         return (newTrack, true);
     }
@@ -233,17 +258,36 @@ public class WorldTracker
         }
 
         float elapsed = now - t.lastUpdateTime;
-        float cappedElapsed = Mathf.Min(elapsed, vehicleGateMaxElapsed);
+        float cappedElapsed = Mathf.Min(elapsed, gateMaxElapsed * intervalScale);
         expected = t.lastMeasuredPosition + t.velocity * elapsed;
 
         if (t.hitCount < 2)
         {
             // 한 번만 본 트랙은 속도를 모르니 최고 속도 기준으로 넓게 보되, 오래된 관측은 같은 차로 보지 않는다.
-            trackGate = elapsed > vehicleSingleSightingMaxAge ? dynamicGating : dynamicGating + maxVehicleSpeed * cappedElapsed;
+            trackGate = elapsed > vehicleSingleSightingMaxAge * intervalScale ? dynamicGating : dynamicGating + maxVehicleSpeed * cappedElapsed;
             return;
         }
 
         trackGate = dynamicGating + t.velocity.magnitude * vehicleGateSpeedMargin * cappedElapsed;
+    }
+
+    // 사람처럼 차량이 아닌 동적 물체. 기본 거리(1.2m)는 기준 간격(0.5초) 동안의 움직임까지 덮는다.
+    // 그보다 오래 못 봤으면 늘어난 시간 동안 최고 속도로 갈 수 있는 만큼 넓힌다. 폰에서는 2초 사이에 걷는 사람이 약 2.8m를 간다(B-9).
+    // 스무딩된 position은 걷는 동안 한 걸음만큼 뒤처지므로 직전 관측과 비교한다.
+    // 같은 프레임에 이미 갱신된 트랙은 경과 시간이 0이라 기본 거리로 좁아져, 나란히 걷는 두 사람이 합쳐지지 않는다.
+    private void GetPedestrianGate(WorldTrack t, float now, out Vector3 expected, out float trackGate)
+    {
+        // 서 있는 사람은 위치가 고정돼 있으니 근처 관측만 같은 사람으로 본다.
+        if (t.BehavesStatic)
+        {
+            expected = t.position;
+            trackGate = dynamicGating;
+            return;
+        }
+
+        float cappedElapsed = Mathf.Min(now - t.lastUpdateTime, gateMaxElapsed * intervalScale);
+        expected = t.lastMeasuredPosition;
+        trackGate = dynamicGating + maxPedestrianSpeed * Mathf.Max(0f, cappedElapsed - referenceDetectionInterval);
     }
 
     // 위험도가 높아 짧은 관측만으로도 신뢰하고, 위치도 빠르게 따라가야 하는 라벨들.
@@ -279,13 +323,8 @@ public class WorldTracker
         {
             if (t.isStatic) continue;
 
-            // 행동상 정적으로 판정된 트랙(예: 정차한 차)은 여유 있게, 진짜 움직이는 건 빠르게 포기한다.
-            // "동적 물체는 눈에 안 보이면 바로 정리한다" - 스폰 목적이 '경고 한 번'이지
-            // 화면에 오래 남겨두는 게 아니기 때문.
-            float lostTimeout = t.BehavesStatic ? 3.0f : 0.3f;
-
             float sinceLastSeen = now - t.lastUpdateTime;
-            if (t.state == WorldTrackState.Confirmed && sinceLastSeen > lostTimeout)
+            if (t.state == WorldTrackState.Confirmed && sinceLastSeen > LostTimeout(t))
             {
                 t.state = WorldTrackState.Lost;
                 t.lostSince = now;
@@ -296,17 +335,24 @@ public class WorldTracker
         {
             var t = tracks[i];
             bool tooFar = Vector3.Distance(t.position, playerPos) > removalDistance;
-            
-            float deleteTimeout = t.BehavesStatic ? 5.0f : 1.5f; // 기존 0.6f → 1.5f, 예측하며 버틸 시간 확보
-            bool timedOut = !t.isStatic && t.state == WorldTrackState.Lost && now - t.lostSince > deleteTimeout;
+            bool timedOut = !t.isStatic && t.state == WorldTrackState.Lost && now - t.lostSince > DeleteTimeout(t);
 
-            if (timedOut || tooFar)
+            // 확정되지 않은 트랙은 Lost를 거치지 않는다. 확정된 트랙이 지워질 만큼 안 보였으면 지운다.
+            // 남겨 두면 나중 관측이 오래된 자리의 트랙에 붙어 엉뚱한 위치에서 확정된다.
+            bool tentativeExpired = t.state == WorldTrackState.Tentative && now - t.lastUpdateTime > LostTimeout(t) + DeleteTimeout(t);
+
+            if (timedOut || tooFar || tentativeExpired)
             {
                 onRemove?.Invoke(t);
                 tracks.RemoveAt(i);
             }
         }
     }
+
+    // 행동상 정적으로 판정된 트랙(예: 정차한 차)은 여유 있게, 진짜 움직이는 건 빠르게 포기한다.
+    // "동적 물체는 눈에 안 보이면 바로 정리한다" - 스폰 목적이 '경고 한 번'이지 화면에 오래 남겨두는 게 아니기 때문.
+    private float LostTimeout(WorldTrack t) => (t.BehavesStatic ? stillLostTimeout : movingLostTimeout) * intervalScale;
+    private float DeleteTimeout(WorldTrack t) => (t.BehavesStatic ? stillDeleteTimeout : movingDeleteTimeout) * intervalScale;
 
     public List<WorldTrack> GetAllTracks() => tracks;
 

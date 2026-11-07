@@ -8,11 +8,11 @@ public class WorldTrackerTests
 {
     private const float InferInterval = 0.3f;
     private const int FramesPerCycle = 9;
-    private const float FrameTime = InferInterval / FramesPerCycle;
     private const float RemovalDistance = 30f;
     private const float KmhToMs = 1f / 3.6f;
 
     private float now;
+    private float cycleTime;
     private WorldTracker tracker;
     private List<WorldTrack> removed;
 
@@ -20,6 +20,7 @@ public class WorldTrackerTests
     public void SetUp()
     {
         now = 10f;
+        cycleTime = InferInterval;
         removed = new List<WorldTrack>();
         tracker = new WorldTracker(() => now);
     }
@@ -312,6 +313,110 @@ public class WorldTrackerTests
         Assert.That(Vector3.Distance(actual, SingleTrack().position), Is.LessThan(0.01f));
     }
 
+    [Test]
+    public void UnconfirmedTrackIsRemovedAndDoesNotConfirmLaterObservation()
+    {
+        RunCycle(("person", new Vector3(0f, 0f, 10f)));
+        for (int i = 0; i < 10; i++) RunCycle();
+
+        Assert.AreEqual(1, removed.Count);
+        Assert.AreEqual(0, tracker.GetAllTracks().Count);
+
+        RunCycle(("person", new Vector3(0f, 0f, 10.3f)));
+        Assert.AreEqual(WorldTrackState.Tentative, SingleTrack().state);
+    }
+
+    [TestCase(0.1f, 1f)]
+    [TestCase(2f, 4f)]
+    [TestCase(10f, 6f)]
+    public void DetectionIntervalScaleIsLimited(float interval, float expected)
+    {
+        tracker.SetDetectionInterval(interval);
+
+        Assert.AreEqual(expected, tracker.IntervalScale, 0.0001f);
+    }
+
+    // #112: 폰처럼 탐지가 2초에 한 번이어도(B-9) 걷는 사람과 차를 같은 트랙으로 이어야 한다.
+    private const float PhoneInterval = 2f;
+    private const float WalkingSpeed = 1.4f;
+
+    [Test]
+    public void SlowDetectionWalkingPersonKeepsOneTrackWithRealSpeed()
+    {
+        UseSlowDetection();
+        Vector3 velocity = Vector3.back * WalkingSpeed;
+        for (int i = 0; i < 5; i++) RunCycle(("person", new Vector3(0f, 0f, 9f) + velocity * (PhoneInterval * i)));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(5, track.hitCount);
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+        AssertVelocityClose(velocity, track.velocity);
+    }
+
+    [Test]
+    public void SlowDetectionApproachingPersonHasHistoryAfterSecondObservation()
+    {
+        UseSlowDetection();
+        RunCycle(("person", new Vector3(0f, 0f, 9f)));
+        RunCycle(("person", new Vector3(0f, 0f, 9f - WalkingSpeed * PhoneInterval)));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+        Assert.AreEqual(2, track.positionHistory.Count);
+        Assert.That(track.positionHistory[1].magnitude, Is.LessThan(track.positionHistory[0].magnitude - 0.2f));
+    }
+
+    [Test]
+    public void SlowDetectionPeopleWalkingSideBySideStaySeparate()
+    {
+        UseSlowDetection();
+        Vector3 step = Vector3.back * (WalkingSpeed * PhoneInterval);
+        Vector3 left = new Vector3(-0.75f, 0f, 9f);
+        Vector3 right = new Vector3(0.75f, 0f, 9f);
+        for (int i = 0; i < 4; i++) RunCycle(("person", left + step * i), ("person", right + step * i));
+
+        List<WorldTrack> tracks = tracker.GetAllTracks();
+        Assert.AreEqual(2, tracks.Count);
+        Assert.AreEqual(4, tracks[0].hitCount);
+        Assert.AreEqual(4, tracks[1].hitCount);
+    }
+
+    [TestCase(30f, 4)]
+    [TestCase(50f, 3)]
+    public void SlowDetectionCrossingVehicleKeepsOneTrack(float kmh, int observations)
+    {
+        UseSlowDetection();
+        Vector3 velocity = Vector3.right * (kmh * KmhToMs);
+        for (int i = 0; i < observations; i++) RunCycle(("car", new Vector3(-28f, 0f, 5f) + velocity * (PhoneInterval * i)));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(observations, track.hitCount);
+        AssertVelocityClose(velocity, track.velocity);
+    }
+
+    [Test]
+    public void SlowDetectionVehicleSurvivesTwoMissedDetections()
+    {
+        UseSlowDetection();
+        Vector3 start = new Vector3(-20f, 0f, 5f);
+        Vector3 velocity = Vector3.right * (15f * KmhToMs);
+        RunCycle(("bicycle", start));
+        RunCycle(("bicycle", start + velocity * PhoneInterval));
+        RunCycle();
+        RunCycle();
+        RunCycle(("bicycle", start + velocity * (PhoneInterval * 4)));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(3, track.hitCount);
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+    }
+
+    private void UseSlowDetection()
+    {
+        cycleTime = PhoneInterval;
+        tracker.SetDetectionInterval(PhoneInterval);
+    }
+
     private void DriveAndObserve(string label, Vector3 start, Vector3 velocity, int observations)
     {
         for (int i = 0; i < observations; i++)
@@ -323,10 +428,11 @@ public class WorldTrackerTests
     // 추론 한 주기: 프레임 시간을 진행한 뒤 관측을 반영하고 오래된 트랙을 정리한다.
     private void RunCycle(params (string label, Vector3 position)[] observations)
     {
+        float frameTime = cycleTime / FramesPerCycle;
         for (int i = 0; i < FramesPerCycle; i++)
         {
-            now += FrameTime;
-            tracker.ExtrapolateLostTracks(FrameTime);
+            now += frameTime;
+            tracker.ExtrapolateLostTracks(frameTime);
         }
 
         foreach (var observation in observations)

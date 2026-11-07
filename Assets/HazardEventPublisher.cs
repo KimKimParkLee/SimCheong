@@ -18,9 +18,9 @@ public class HazardEventPublisher : IHazardEventSource
 {
     public const float UpdateIntervalSeconds = 0.2f; // C가 가짜 이벤트(FakeHazardEventSource)로 테스트한 주기와 같다
 
-    // 이보다 오래 안 보였으면 Observed가 아니다. 트래커가 멈춘 물체를 Lost로 바꾸는 기준(3초)과 같다.
-    // 라벨이 정적인 물체(볼라드 등)는 트래커가 Lost로 바꾸지 않아서 이 값으로 판단한다.
-    private const float ObservedMaxAgeSeconds = 3f;
+    // 이보다 오래 안 보였으면 Observed가 아니다. 트래커가 멈춘 물체를 Lost로 바꾸는 기준(WorldTracker.StillLostTimeoutSeconds)과 같다.
+    // 라벨이 정적인 물체(볼라드 등)는 트래커가 Lost로 바꾸지 않아서 이 값으로 판단한다. 탐지가 느리면 HazardWarningManager가 늘린다.
+    public float ObservedMaxAgeSeconds { get; set; } = 3f;
 
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly HashSet<int> trackIdsThisTick = new HashSet<int>();
@@ -31,7 +31,7 @@ public class HazardEventPublisher : IHazardEventSource
     public event Action<HazardEvent> HazardChanged;
     public IReadOnlyCollection<HazardEvent> ActiveHazards => active.Values;
 
-    /// <param name="now">트래커와 같은 시계(Time.time). 판정과 유지 시간에 쓴다.</param>
+    /// <param name="now">트래커와 같은 시계(실제 시간, 초). 판정과 유지 시간에 쓴다.</param>
     /// <param name="realtimeNow">이벤트에 넣는 계약 시각(Time.realtimeSinceStartupAsDouble).</param>
     /// <param name="inputStale">탐지 입력이 끊겼는지. OnDeviceDetector.IsInputStale을 넘긴다.</param>
     /// <param name="trackingLost">AR 트래킹이 끊겼는지. ArTrackingMonitor.IsTrackingLost를 넘긴다.</param>
@@ -161,7 +161,7 @@ public class HazardEventPublisher : IHazardEventSource
         }
     }
 
-    private static HazardEvidence GetEvidence(WorldTrack track, bool inputStale, bool trackingLost, float now)
+    private HazardEvidence GetEvidence(WorldTrack track, bool inputStale, bool trackingLost, float now)
     {
         if (trackingLost) return HazardEvidence.Stale;
         if (inputStale) return track.BehavesStatic ? HazardEvidence.Lost : HazardEvidence.Stale;
