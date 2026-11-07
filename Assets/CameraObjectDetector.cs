@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using Unity.Collections;
 using UnityEngine;
@@ -57,10 +58,12 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     private bool loggedCpuImageSize;
 
     // 이번 주기의 단계별 시각. 추론까지 간 주기만 보고한다 (OnDeviceDetector도 캡처 실패 때는 보고하지 않았다).
+    private bool warmUpDone;
     private bool ranModels;
     private float cycleStart, preprocessEnd, stockEnd, customEnd;
 
-    public bool IsReady => cameraManager != null && modelsLoaded;
+    // 워밍업 중에 같은 Worker로 추론하면 안 되므로 끝날 때까지 준비되지 않은 것으로 본다.
+    public bool IsReady => cameraManager != null && modelsLoaded && warmUpDone;
 
     public event Action<DetectionFrame> OnFrame;
 
@@ -70,6 +73,29 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     void Start()
     {
         modelsLoaded = CoreMLBridge.EnsureModelsLoaded();
+        if (modelsLoaded) StartCoroutine(WarmUpModels());
+    }
+
+    private IEnumerator WarmUpModels()
+    {
+        IEnumerator warmUp = CoreMLBridge.WarmUp();
+        while (true)
+        {
+            // 워밍업이 실패해도 탐지는 막지 않는다. 진짜 추론이 실패하면 그때 Failed 프레임으로 알린다.
+            bool more;
+            try
+            {
+                more = warmUp.MoveNext();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[CameraObjectDetector] 워밍업 실패: {e.Message}");
+                break;
+            }
+            if (!more) break;
+            yield return null;
+        }
+        warmUpDone = true;
     }
 
     public bool TryRequest(long frameId)
