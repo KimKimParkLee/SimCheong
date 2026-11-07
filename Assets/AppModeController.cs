@@ -36,7 +36,7 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     [SerializeField] private bool editorSimulatePermissionDenied = false;
     [SerializeField] private float outageRepeatSeconds = 5f; // 추적·탐지 끊김 안내를 다시 말하는 간격
     [SerializeField] private int outageMaxSpeeches = 3; // 끊김이 길어져도 이만큼만 말한다 (계속 말하면 주변 소리를 가린다)
-    [SerializeField] private float detectionLostAfterSeconds = 3f; // 탐지 입력이 이만큼 끊겨야 말한다. 추론 한두 번 실패로는 말하지 않는다
+    [SerializeField] private float detectionLostAfterSeconds = 3f; // 탐지 입력이 이만큼은 끊겨야 말한다 (B 기준이 더 길면 그쪽을 따른다). 추론 한두 번 실패로는 말하지 않는다
     // 에디터에서 끊김 안내를 확인할 때만 켠다 (재생 중 켜고 끄기). 에디터에는 AR 추적·카메라가 없어서 실제로는 끊기지 않는다.
     [SerializeField] private bool editorSimulateTrackingLost = false;
     [SerializeField] private bool editorSimulateDetectionLost = false;
@@ -242,15 +242,18 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         return IsDetectionLost() ? AppPhase.DetectionUnavailable : AppPhase.Guiding;
     }
 
-    // 탐지 입력이 detectionLostAfterSeconds 넘게 끊겼는지. 에디터에는 카메라가 없어 실제 입력 나이는 보지 않는다.
+    // 탐지 입력이 끊겼는지. 기준은 detectionLostAfterSeconds와 B의 끊김 기준(최근 탐지 간격의 1.5배, #111) 중 긴 쪽이다 (C-22).
+    // 탐지가 느려도 결과가 계속 오면 B는 끊김으로 보지 않으므로, C가 먼저 "멈췄어요"라고 말하지 않게 한다.
+    // 에디터에는 카메라가 없어 실제 입력 나이는 보지 않는다.
     private bool IsDetectionLost()
     {
         if (Application.isEditor) return editorSimulateDetectionLost;
         if (detector == null) return false;
 
         double now = Time.realtimeSinceStartupAsDouble;
-        if (now - detectionWatchStart < detectionLostAfterSeconds) return false;
-        return detector.GetInputAgeSeconds(now) > detectionLostAfterSeconds;
+        double threshold = System.Math.Max(detectionLostAfterSeconds, detector.GetInputStaleAfterSeconds());
+        if (now - detectionWatchStart < threshold) return false;
+        return detector.GetInputAgeSeconds(now) > threshold;
     }
 
     // 앵커링 전 단계는 위치 찾기·멈추기·GPS 실패 셋으로만 안내한다. 권한 대기 같은 그 밖의 값은 위치 찾기로 본다.
