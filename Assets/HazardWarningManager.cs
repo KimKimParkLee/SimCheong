@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 
 /// <summary>
@@ -20,6 +21,12 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     [SerializeField] private float staticImminentDistance = 5f; // 정적 물체는 복도 안 + 이 거리 이내여야 긴박 판정
     [SerializeField] private float imminentReleaseHoldSeconds = 1f; // 긴박 판정이 풀릴 때 이 시간만큼 유지 (HazardEvaluator.ApplyImminentHold)
 
+    // 탐지 → 지면 → 트랙 → 배치 → 위험 중 어디서 빠지는지 logcat에 남긴다(#114). 몇 초에 한 줄이라 부담은 거의 없다.
+    [SerializeField] private bool logDiagnostics = true;
+    [SerializeField] private float diagnosticsIntervalSeconds = 5f;
+    private double nextDiagnosticsTime;
+    private readonly StringBuilder diagnosticsText = new StringBuilder();
+
     // HazardPresenter가 이 컴포넌트의 Awake보다 먼저 구독할 수 있어서 처음부터 만들어 둔다.
     private readonly HazardEventPublisher publisher = new HazardEventPublisher();
     private WorldTracker worldTracker;
@@ -39,9 +46,15 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
 
     void Update()
     {
+        double realtimeNow = Time.realtimeSinceStartupAsDouble;
+        if (logDiagnostics && realtimeNow >= nextDiagnosticsTime)
+        {
+            nextDiagnosticsTime = realtimeNow + diagnosticsIntervalSeconds;
+            LogDiagnostics();
+        }
+
         if (!geoAnchorController.IsAnchored) return;
 
-        double realtimeNow = Time.realtimeSinceStartupAsDouble;
         publisher.ObservedMaxAgeSeconds = worldTracker.StillLostTimeoutSeconds;
         publisher.Tick(
             worldTracker.GetAllTracks(),
@@ -54,6 +67,66 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             realtimeNow,
             onDeviceDetector.IsInputStale(realtimeNow),
             ArTrackingMonitor.IsTrackingLost);
+    }
+
+    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
+    // 배치된 트랙은 앞·옆 거리를 같이 남긴다. 복도는 앞 0~hallwayLength, 옆 ±hallwayHalfWidth다.
+    private void LogDiagnostics()
+    {
+        if (onDeviceDetector == null || worldTracker == null) return;
+
+        OnDeviceDetector.PipelineDiagnostics d = onDeviceDetector.TakeDiagnostics();
+        DetectionFrameProcessor.StageCounts s = d.Stages;
+
+        int tentative = 0, confirmed = 0, lost = 0, spawned = 0;
+        foreach (WorldTrack t in worldTracker.GetAllTracks())
+        {
+            if (t.state == WorldTrackState.Tentative) tentative++;
+            else if (t.state == WorldTrackState.Confirmed) confirmed++;
+            else if (t.state == WorldTrackState.Lost) lost++;
+            if (t.visualsSpawned) spawned++;
+        }
+
+        int imminent = 0, caution = 0, stale = 0;
+        foreach (HazardEvent e in publisher.ActiveHazards)
+        {
+            if (e.Evidence == HazardEvidence.Stale) stale++;
+            else if (e.Level == HazardLevel.Imminent) imminent++;
+            else caution++;
+        }
+
+        StringBuilder sb = diagnosticsText;
+        sb.Clear();
+        sb.Append("[B 진단] ");
+        if (!geoAnchorController.IsAnchored) sb.Append("위치 정렬 전이라 탐지 안 함 | ");
+        sb.Append($"프레임 {d.Frames}(실패 {d.FailedFrames}, 트래킹 끊김 {d.TrackingLostFrames}) 탐지 {d.Results} → 대상 {s.Relevant}");
+        sb.Append($" → 크기 {s.BoxSize}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}·광선 {d.NoRaySamples})");
+        sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, 가까움 {s.TooNear} → 추적 {s.Accepted}");
+        if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
+        sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");
+        sb.Append($" | 위험 {imminent}·주의 {caution}·Stale {stale}");
+
+        Transform player = geoAnchorController.IsAnchored ? geoAnchorController.PlayerTransform : null;
+        if (player != null)
+        {
+            Vector3 forward = player.forward;
+            forward.y = 0f;
+            forward.Normalize();
+            Vector3 right = player.right;
+            right.y = 0f;
+            right.Normalize();
+
+            int listed = 0;
+            foreach (WorldTrack t in worldTracker.GetAllTracks())
+            {
+                if (!t.visualsSpawned) continue;
+                if (++listed > 3) break;
+                Vector3 offset = t.position - player.position;
+                sb.Append($" / {t.label}#{t.id} 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m {(t.BehavesStatic ? "멈춤" : "이동")} 이력 {t.positionHistory.Count}");
+            }
+        }
+
+        Debug.Log(sb.ToString());
     }
 
     void OnDisable()

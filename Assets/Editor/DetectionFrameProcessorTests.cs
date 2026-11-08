@@ -194,6 +194,46 @@ public class DetectionFrameProcessorTests
         CollectionAssert.IsEmpty(rayPoints);
     }
 
+    // #114: 폰에서 경고가 없을 때 어느 단계에서 빠졌는지 알 수 있어야 한다.
+    [Test]
+    public void CountsShowWhereResultsDropOut()
+    {
+        Rect box = new Rect(0.2f, 0.3f, 0.4f, 0.5f);
+        for (int i = 0; i < 4; i++) rayDistances.Enqueue(null);
+        EnqueueDistances(2f, 2f, 2f, 20f);
+        EnqueueDistances(20f, 20f, 20f, 20f);
+        EnqueueDistances(1f, 1f, 1f, 1f);
+        EnqueueDistances(6f, 6f, 6f, 6f);
+
+        Process(
+            Stock("laptop", box),
+            Stock(DetectionLabels.Person, new Rect(0.5f, 0.5f, 0.01f, 0.01f)),
+            Stock(DetectionLabels.Person, box),
+            Stock(DetectionLabels.Person, box),
+            Stock(DetectionLabels.Person, box),
+            Stock(DetectionLabels.Person, box),
+            Stock(DetectionLabels.Person, box));
+
+        DetectionFrameProcessor.StageCounts counts = processor.TakeCounts();
+        Assert.AreEqual(6, counts.Relevant);
+        Assert.AreEqual(1, counts.BoxSize);
+        Assert.AreEqual(1, counts.NoGround);
+        Assert.AreEqual(1, counts.Spread);
+        Assert.AreEqual(1, counts.TooFar);
+        Assert.AreEqual(1, counts.TooNear);
+        Assert.AreEqual(1, counts.Accepted);
+        Assert.AreEqual(6f, counts.LastAcceptedDistance, Tolerance);
+    }
+
+    [Test]
+    public void TakingCountsStartsAgainFromZero()
+    {
+        Process(Stock(DetectionLabels.Person, new Rect(0.2f, 0.3f, 0.4f, 0.5f)));
+        processor.TakeCounts();
+
+        Assert.AreEqual(0, processor.TakeCounts().Relevant);
+    }
+
     private void Process(params DetectionResult[] results)
     {
         processor.Process(Frame(PortraitImage, results), Vector3.zero);
