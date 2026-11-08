@@ -3344,7 +3344,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CameraObjectDetector
   cameraManager: {fileID: 1926595009}
-  stockConfThreshold: 0.5
+  stockConfThreshold: 0.35
   customConfThreshold: 0.7
   useCapturedProjection: 0
   projectionTracker: {fileID: 0}
