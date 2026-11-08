@@ -39,10 +39,14 @@ public class FakeDetector : IObjectDetector
     public bool CustomModelConfigured { get; set; } = true;
 
     /// <summary>이전 요청이 안 끝났을 때만 false다. 준비가 안 됐으면 받은 뒤 Failed 프레임을 보낸다 (실제 탐지기와 같다).</summary>
+    /// <summary>받아들인 요청 수. 요청 시점을 검증할 때 쓴다.</summary>
+    public int RequestCount { get; private set; }
+
     public bool TryRequest(long frameId)
     {
         if (pendingFrameId.HasValue) return false;
 
+        RequestCount++;
         pendingFrameId = frameId;
         pendingCapturedAt = clock();
         if (RespondImmediately) Complete(IsReady ? ImmediateStatus : DetectionStatus.Failed, ImmediateResults);
