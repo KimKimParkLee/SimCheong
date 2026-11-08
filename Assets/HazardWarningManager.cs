@@ -116,13 +116,16 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             right.y = 0f;
             right.Normalize();
 
+            // 앞·옆은 폰 방향 기준이라 폰을 돌리면 바뀐다. 위험물이 제자리에 있는지는 월드 위치(x, z)로 본다(#72).
+            sb.Append($" | 사용자 ({player.position.x:F1}, {player.position.z:F1}) 방향 {player.eulerAngles.y:F0}°");
+
             int listed = 0;
             foreach (WorldTrack t in worldTracker.GetAllTracks())
             {
                 if (!t.visualsSpawned) continue;
                 if (++listed > 3) break;
                 Vector3 offset = t.position - player.position;
-                sb.Append($" / {t.label}#{t.id} 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m {(t.BehavesStatic ? "멈춤" : "이동")} 이력 {t.positionHistory.Count}");
+                sb.Append($" / {t.label}#{t.id} 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m 위치 ({t.position.x:F1}, {t.position.z:F1}) {(t.BehavesStatic ? "멈춤" : "이동")} 이력 {t.positionHistory.Count}");
             }
         }
 
