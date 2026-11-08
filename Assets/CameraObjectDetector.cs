@@ -17,7 +17,8 @@ using UnityEngine.XR.ARSubsystems;
 /// </summary>
 public class CameraObjectDetector : MonoBehaviour, IObjectDetector
 {
-    private const int ModelInputSize = 640;
+    // 모델 입력 한 변. 모델 파일에서 읽어서 640/416/320 등이 된다(B-11).
+    private static int ModelInputSize => CoreMLBridge.InputSize;
 
     // COCO 학습 순서 그대로. 모델 출력의 classId가 인덱스다.
     private static readonly string[] stockLabels = {

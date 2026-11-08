@@ -40,6 +40,22 @@ public static class CoreMLBridge
     private static bool modelsLoaded = false;
 
     /// <summary>
+    /// 모델 입력 한 변(픽셀). 탐지기는 이 크기로 레터박스한다.
+    /// 안드로이드·에디터는 Sentis 모델에서 읽고(B-11, 640/416/320 등), iOS CoreML 모델은 640으로 내보냈다.
+    /// </summary>
+    public static int InputSize
+    {
+        get
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return 640;
+#else
+            return SentisDetector.InputSize;
+#endif
+        }
+    }
+
+    /// <summary>
     /// 두 모델을 StreamingAssets에서 로드한다. 앱 생애주기 중 한 번만 실행되면 되므로,
     /// 이미 로드됐으면 즉시 반환한다 (OnDeviceDetector.Start()가 매번 호출해도 안전).
     /// </summary>

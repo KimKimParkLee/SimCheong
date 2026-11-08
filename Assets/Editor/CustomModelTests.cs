@@ -9,7 +9,7 @@ using UnityEngine;
 public class CustomModelTests
 {
     private const string ImagePath = "Assets/Editor/TestData/bus.jpg";
-    private const int InputSize = 640;
+    private static int InputSize => SentisDetector.InputSize; // 모델에서 읽는다(B-11)
     private const int CustomClassCount = 9;
     private const int PersonClass = 6; // Bike, Bollard, Car, Curb, Hole, Kickboard, Person, Pillar, Stairs
 
@@ -91,6 +91,19 @@ public class CustomModelTests
 
         Assert.That(result.Status, Is.EqualTo(ModelRunStatus.Succeeded));
         Assert.That(result.Output, Is.EqualTo(expected).Within(1e-4f));
+    }
+
+    // B-11: 입력 크기는 모델 파일에서 읽는다. 크기를 바꿔 내보내도 출력 형식(1x300x6)은 같아야 ProcessOutput이 그대로 읽는다.
+    [Test]
+    public void InputSize_IsReadFromModel_AndOutputStays300x6()
+    {
+        Assert.That(SentisDetector.LoadModels(), Is.True);
+        Assert.That(new[] { 640, 416, 320 }, Does.Contain(SentisDetector.InputSize));
+        Assert.That(CoreMLBridge.InputSize, Is.EqualTo(SentisDetector.InputSize));
+
+        float[] stock = SentisDetector.RunInference(LoadInput(), isCustom: false);
+        Assert.That(stock, Is.Not.Null);
+        Assert.That(stock.Length, Is.EqualTo(300 * 6));
     }
 
     [Test]

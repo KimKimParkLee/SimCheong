@@ -55,3 +55,7 @@ crashlytics-build.properties
 
 # 이전 팀 설정
 .utmp/
+
+# A-12 입력 크기 비교용 후보 모델 (용량이 커서 커밋하지 않음, docs/A-12 참고)
+/Assets/Editor/ModelCandidates/
+/Assets/Editor/ModelCandidates.meta
