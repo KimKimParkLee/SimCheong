@@ -25,8 +25,28 @@ public static class SentisDetector
     static bool loadAttempted;
     static float[] inputBuffer;
 
-    // 워밍업이 한 프레임에 쓸 시간(초). 로딩 안내 음성과 AR이 끊기지 않게 짧게 나눈다.
-    const float WarmUpFrameBudgetSeconds = 0.02f;
+    // 워밍업과 비동기 추론이 한 프레임에 쓸 시간(초). 안내 음성과 AR이 끊기지 않게 짧게 나눈다.
+    const float FrameBudgetSeconds = 0.02f;
+
+    // 비동기 추론이 한 프레임에 GPU로 넘길 레이어 수. CPU 시간(FrameBudgetSeconds)으로만 나누면 넘기는 일은 금방 끝나서
+    // 한 프레임에 거의 모든 레이어가 넘어가고, GPU가 추론하는 약 0.9초 동안 화면을 못 그렸다(Buddy3).
+    // 직전 프레임이 TargetFrameSeconds보다 길면 반으로 줄이고, 여유가 있으면 하나씩 늘린다. 기기마다 알맞은 값을 스스로 찾는다.
+    const float TargetFrameSeconds = 1f / 15f;
+    const int MinLayersPerFrame = 1;
+    const int MaxLayersPerFrame = 64;
+    static int layersPerFrame = 8;
+    static int asyncRuns;
+
+    // 비동기 추론의 결과 읽기가 이 시간 안에 끝나지 않으면 막고 받는다.
+    // 읽기가 실패하면 IsReadbackRequestDone이 계속 false라서, 무한히 기다리지 않게 한다.
+    const float ReadbackTimeoutSeconds = 2f;
+
+    /// <summary>RunAsync의 결과. 코루틴은 값을 돌려줄 수 없어서 이 객체에 채운다.</summary>
+    public class AsyncResult
+    {
+        public ModelRunStatus Status = ModelRunStatus.Failed;
+        public float[] Output; // Succeeded일 때만 채운다. 형식은 RunInference와 같다
+    }
 
     public static bool IsStockLoaded => stockWorker != null;
     public static bool IsCustomLoaded => customWorker != null;
@@ -72,7 +92,7 @@ public static class SentisDetector
                 IEnumerator layers = worker.ScheduleIterable(input);
                 while (layers.MoveNext())
                 {
-                    if (Time.realtimeSinceStartup - frameStart < WarmUpFrameBudgetSeconds) continue;
+                    if (Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
                     yield return null;
                     frameStart = Time.realtimeSinceStartup;
                 }
@@ -94,6 +114,75 @@ public static class SentisDetector
         Worker worker = isCustom ? customWorker : stockWorker;
         if (worker == null) return null;
         return Run(worker, rgba640);
+    }
+
+    /// <summary>
+    /// RunInference와 같은 추론을 메인 스레드를 막지 않고 한다(B-11). 코루틴으로 돌리고, 끝나면 result에 결과가 있다.
+    /// 레이어를 프레임마다 조금씩 실행하고, GPU 결과는 비동기로 읽는다. 동기 RunInference는 폰에서 탐지마다 1초 넘게 앱을 멈췄다(A-5).
+    /// 끝까지 MoveNext를 불러도 된다(테스트). 그때는 결과 읽기를 ReadbackTimeoutSeconds만큼 기다린 뒤 막고 받는다.
+    /// </summary>
+    public static IEnumerator RunAsync(byte[] rgba640, bool isCustom, AsyncResult result)
+    {
+        result.Status = ModelRunStatus.Failed;
+        result.Output = null;
+        if (!LoadModels()) yield break;
+
+        Worker worker = isCustom ? customWorker : stockWorker;
+        if (worker == null)
+        {
+            // 커스텀 모델은 없어도 된다(CoreMLBridge.Run과 같은 규칙). 기본 모델이 없으면 실패다.
+            if (isCustom) result.Status = ModelRunStatus.NotConfigured;
+            yield break;
+        }
+
+        FillInput(rgba640);
+        // 입력은 GPU 작업이 끝날 때까지 살려 둔다.
+        using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize), inputBuffer))
+        {
+            float frameStart = Time.realtimeSinceStartup;
+            int layerCount = 0, frames = 0, inFrame = 0;
+            IEnumerator layers = worker.ScheduleIterable(input);
+            while (layers.MoveNext())
+            {
+                layerCount++;
+                inFrame++;
+                if (inFrame < layersPerFrame && Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
+                yield return null;
+                frames++;
+                AdaptLayersPerFrame(Time.unscaledDeltaTime);
+                inFrame = 0;
+                frameStart = Time.realtimeSinceStartup;
+            }
+
+            // 폰에서 프레임당 레이어 수가 어디로 가는지 보려고 처음 몇 번과 그 뒤 가끔 남긴다.
+            if (asyncRuns++ < 6 || asyncRuns % 30 == 0)
+                Debug.Log($"[SentisDetector] 비동기 추론({(isCustom ? "custom" : "stock")}): 레이어 {layerCount}개를 {frames}프레임에 나눔, 지금 프레임당 {layersPerFrame}개");
+
+            var output = worker.PeekOutput() as Tensor<float>;
+            if (output == null) yield break;
+
+            output.ReadbackRequest();
+            float requestedAt = Time.realtimeSinceStartup;
+            while (!output.IsReadbackRequestDone() && Time.realtimeSinceStartup - requestedAt < ReadbackTimeoutSeconds)
+                yield return null;
+
+            // 읽기가 끝났으면 바로 돌아오고, 시간을 넘겼으면 여기서 기다린다.
+            // 비동기로 읽은 뒤에는 GPU 버퍼 전체(1x300x6보다 큼)가 돌아와서 텐서 크기만큼 자른다. 앞부분은 동기 결과와 같다.
+            float[] data = output.DownloadToArray();
+            int length = output.shape.length;
+            if (data.Length > length) System.Array.Resize(ref data, length);
+            result.Output = data;
+            result.Status = ModelRunStatus.Succeeded;
+        }
+    }
+
+    // 직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 하나 늘린다.
+    static void AdaptLayersPerFrame(float lastFrameSeconds)
+    {
+        if (lastFrameSeconds > TargetFrameSeconds)
+            layersPerFrame = Mathf.Max(MinLayersPerFrame, layersPerFrame / 2);
+        else if (lastFrameSeconds < TargetFrameSeconds * 0.75f)
+            layersPerFrame = Mathf.Min(MaxLayersPerFrame, layersPerFrame + 1);
     }
 
     /// <summary>

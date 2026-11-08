@@ -28,9 +28,16 @@ public readonly struct CameraProjection
     public readonly bool hasDisplay;
     public readonly bool flipV; // 폰 확인용 스위치. 세로 화면에서 텍스처 v는 좌우 방향이다 (BoundsPointToTextureUv)
 
-    public CameraProjection(Vector3 position, Quaternion rotation, Matrix4x4 projection, Matrix4x4? display, bool flipV = false)
+    /// <summary>
+    /// 예전 경로의 viewport 식(BoundsPointToLegacyViewport)을 캡처 시점 카메라로 계산한다(B-11).
+    /// 추론이 비동기라 결과가 늦게 와도, 폰에서 검증된 예전 경로의 방향을 그대로 쓰면서 그 사이 폰이 돈 만큼은 어긋나지 않게 한다.
+    /// </summary>
+    public readonly bool legacyViewport;
+
+    public CameraProjection(Vector3 position, Quaternion rotation, Matrix4x4 projection, Matrix4x4? display, bool flipV = false, bool legacyViewport = false)
     {
         this.flipV = flipV;
+        this.legacyViewport = legacyViewport;
         this.position = position;
         this.rotation = rotation;
         this.projection = projection;
@@ -43,6 +50,16 @@ public readonly struct CameraProjection
     {
         Transform t = camera.transform;
         return new CameraProjection(t.position, t.rotation, frameProjection ?? camera.projectionMatrix, frameDisplay, flipV);
+    }
+
+    /// <summary>
+    /// 예전 경로를 캡처 시점으로 고정한 스냅샷(B-11). Camera.ViewportPointToRay와 같은 카메라 포즈와 투영 행렬을 저장한다.
+    /// AR 배경이 카메라의 projectionMatrix를 매 프레임 영상 투영으로 맞추므로, 그대로 저장하면 된다.
+    /// </summary>
+    public static CameraProjection CaptureLegacy(Camera camera)
+    {
+        Transform t = camera.transform;
+        return new CameraProjection(t.position, t.rotation, camera.projectionMatrix, null, legacyViewport: true);
     }
 
     /// <summary>

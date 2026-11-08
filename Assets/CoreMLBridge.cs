@@ -111,4 +111,29 @@ public static class CoreMLBridge
         return output != null ? ModelRunStatus.Succeeded : ModelRunStatus.Failed;
 #endif
     }
+
+    /// <summary>
+    /// Run과 같은 추론을 메인 스레드를 막지 않고 한다(B-11). 코루틴으로 돌리고, 끝나면 result에 상태와 결과가 있다.
+    /// iOS는 네이티브 CoreML이 동기라서 바로 돌리고 끝낸다. iOS는 아직 재 보지 않아 동작을 바꾸지 않는다.
+    /// </summary>
+    public static IEnumerator RunAsync(byte[] pixelData, int width, int height, bool isCustom, SentisDetector.AsyncResult result)
+    {
+#if UNITY_IOS && !UNITY_EDITOR
+        result.Status = Run(pixelData, width, height, isCustom, out result.Output);
+        yield break;
+#else
+        if (!EnsureModelsLoaded())
+        {
+            result.Status = ModelRunStatus.Failed;
+            result.Output = null;
+            return Empty();
+        }
+        return SentisDetector.RunAsync(pixelData, isCustom, result);
+#endif
+    }
+
+    private static IEnumerator Empty()
+    {
+        yield break;
+    }
 }

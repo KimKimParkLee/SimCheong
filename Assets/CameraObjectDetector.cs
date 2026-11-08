@@ -11,7 +11,9 @@ using UnityEngine.XR.ARSubsystems;
 /// 추론은 CoreMLBridge가 플랫폼에 맞게 고른다 (iOS는 CoreML, 그 밖에는 Sentis).
 /// yolo26은 모델 안에서 중복을 제거해서 NMS를 따로 하지 않는다.
 ///
-/// 지금은 추론이 동기라 TryRequest 안에서 OnFrame이 바로 불린다. 비동기로 바꿔도(B-11) 계약은 그대로다.
+/// 추론은 비동기다(B-11). TryRequest는 캡처와 전처리만 하고 바로 돌아오며, 추론이 끝난 뒤 다음 프레임들 중에 OnFrame이 불린다.
+/// 동기 추론은 폰에서 탐지마다 화면·소리·AR을 1초 넘게 멈췄다(A-5). asyncInference를 끄면 예전처럼 TryRequest 안에서 끝낸다.
+/// 결과가 늦게 오므로 프레임에 캡처 시점 카메라를 담는다. 받는 쪽은 DetectionRays.TryCreate로 광선을 만들면 된다.
 /// </summary>
 public class CameraObjectDetector : MonoBehaviour, IObjectDetector
 {
@@ -41,6 +43,9 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     [SerializeField] private float stockConfThreshold = 0.7f;
     [SerializeField] private float customConfThreshold = 0.5f;
 
+    [Header("B-11 비동기 추론")]
+    [SerializeField] private bool asyncInference = true; // 끄면 예전처럼 TryRequest 안에서 추론까지 끝낸다 (탐지마다 앱이 멈춘다)
+
     [Header("A-8 캡처 시점 투영 (폰 확인 전까지 꺼 둠)")]
     [SerializeField] private bool useCapturedProjection = false;
     [SerializeField] private CameraProjectionTracker projectionTracker;
@@ -54,6 +59,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     private NativeArray<Color32> rotateDstBuffer;
     private bool modelsLoaded;
     private bool requesting;
+    private Coroutine cycleRoutine;
     private bool warnedProjectionFallback;
     private bool loggedCpuImageSize;
 
@@ -102,6 +108,15 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     {
         if (requesting) return false;
 
+        if (asyncInference)
+        {
+            // 꺼진 오브젝트에서는 코루틴을 시작할 수 없다. 받아들이지 않아야 OnFrame 약속(요청마다 한 번)을 지킨다.
+            if (!isActiveAndEnabled) return false;
+            requesting = true;
+            cycleRoutine = StartCoroutine(RunCycleAsync(frameId));
+            return true;
+        }
+
         requesting = true;
         try
         {
@@ -115,8 +130,21 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         return true;
     }
 
-    // 후처리는 OnFrame에서 받는 쪽이 한 일(raycast, 추적, 판정)까지 포함한다. 지금 추론이 동기라 여기서 잴 수 있다.
-    // 비동기로 바꾸면(B-11) 전체 시간이 여러 프레임에 걸치므로 다시 봐야 한다.
+    // 꺼지면 진행 중인 주기를 멈춘다. 그 요청의 OnFrame은 오지 않고, 받는 쪽의 입력 끊김 판정이 맡는다.
+    // 멈춘 코루틴은 finally를 실행하지 않으므로 여기서 다음 요청을 받을 수 있게 풀어 준다.
+    void OnDisable()
+    {
+        if (cycleRoutine != null)
+        {
+            StopCoroutine(cycleRoutine);
+            cycleRoutine = null;
+        }
+        requesting = false;
+    }
+
+    // 후처리는 OnFrame에서 받는 쪽이 한 일(raycast, 추적, 판정)까지 포함한다.
+    // 비동기일 때 stock·custom 시간은 요청부터 결과까지 걸린 실제 시간이다. 그동안 앱은 멈추지 않고 다른 프레임을 그린다.
+    // 동기일 때는 그 시간 동안 메인 스레드가 멈춰 있었다.
     private void ReportTimings()
     {
         if (!ranModels) return;
@@ -131,68 +159,175 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         MetricsLogger.ReportDetection(preprocess, stock, custom, postprocess, total);
     }
 
+    // 한 주기의 캡처 결과. 동기·비동기 주기가 같이 쓴다.
+    private struct CycleInput
+    {
+        public double CapturedAt;
+        public CameraProjection? Projection;
+        public byte[] Input; // 캡처에 실패하면 null
+        public float Scale;
+        public int PadX, PadY;
+        public Vector2Int ImageSize;
+    }
+
+    // 동기 주기: 캡처부터 추론까지 이 호출 안에서 끝낸다 (asyncInference를 껐을 때).
     private DetectionFrame RunCycle(long frameId)
+    {
+        CycleInput cycle = BeginCycle();
+        if (cycle.Input != null && modelsLoaded)
+        {
+            ranModels = true;
+            preprocessEnd = Time.realtimeSinceStartup;
+            RunModel(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, false);
+            stockEnd = Time.realtimeSinceStartup;
+            RunModel(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+            customEnd = Time.realtimeSinceStartup;
+        }
+        else
+        {
+            MarkAllModelsFailed();
+        }
+        return EndCycle(frameId, cycle);
+    }
+
+    // 비동기 주기: 캡처와 전처리는 이번 프레임에 하고, 추론은 여러 프레임에 나눠 기다린다. OnFrame은 요청마다 한 번 부른다.
+    private IEnumerator RunCycleAsync(long frameId)
+    {
+        try
+        {
+            CycleInput cycle = BeginCycle();
+            if (cycle.Input != null && modelsLoaded)
+            {
+                ranModels = true;
+                preprocessEnd = Time.realtimeSinceStartup;
+                yield return RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, false);
+                stockEnd = Time.realtimeSinceStartup;
+                yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+                customEnd = Time.realtimeSinceStartup;
+            }
+            else
+            {
+                MarkAllModelsFailed();
+            }
+            OnFrame?.Invoke(EndCycle(frameId, cycle));
+            ReportTimings();
+        }
+        finally
+        {
+            requesting = false;
+            cycleRoutine = null;
+        }
+    }
+
+    private CycleInput BeginCycle()
     {
         cycleStart = Time.realtimeSinceStartup;
         ranModels = false;
-        double capturedAt = Time.realtimeSinceStartupAsDouble;
         results.Clear();
         modelStatuses.Clear();
 
-        // 영상을 받기 바로 전의 카메라를 저장한다. 추론이 끝난 뒤 폰이 돌아가도 광선은 이 기준으로 쏜다.
-        CameraProjection? projection = TryCaptureProjection();
+        var cycle = new CycleInput { CapturedAt = Time.realtimeSinceStartupAsDouble, Scale = 1f };
 
-        byte[] input = null;
-        float scale = 1f;
-        int padX = 0, padY = 0;
+        // 영상을 받기 바로 전의 카메라를 저장한다. 추론이 끝난 뒤 폰이 돌아가도 광선은 이 기준으로 쏜다.
+        cycle.Projection = TryCaptureProjection();
+        // 비동기면 결과가 늦게 오므로, 새 경로(A-8)를 안 쓸 때도 예전 경로를 캡처 시점 카메라로 고정한다.
+        // 동기일 때는 OnFrame이 같은 프레임에 불려서 지금 카메라가 곧 캡처 시점 카메라다. 예전 동작을 바꾸지 않는다.
+        if (!cycle.Projection.HasValue && asyncInference && Camera.main != null)
+            cycle.Projection = CameraProjection.CaptureLegacy(Camera.main);
+
         try
         {
             if (TryCapture())
-                input = LetterboxUtil.ToLetterboxedBytes(rotatedTex, ModelInputSize, out scale, out padX, out padY);
+                cycle.Input = LetterboxUtil.ToLetterboxedBytes(rotatedTex, ModelInputSize, out cycle.Scale, out cycle.PadX, out cycle.PadY);
         }
         catch (Exception e)
         {
             Debug.LogWarning($"[CameraObjectDetector] 캡처 실패: {e.Message}");
         }
 
-        Vector2Int imageSize = rotatedTex != null ? new Vector2Int(rotatedTex.width, rotatedTex.height) : Vector2Int.zero;
-        if (input != null && modelsLoaded)
-        {
-            ranModels = true;
-            preprocessEnd = Time.realtimeSinceStartup;
-            RunModel(input, ModelKeys.Stock, stockLabels, stockConfThreshold, false, scale, padX, padY, imageSize);
-            stockEnd = Time.realtimeSinceStartup;
-            RunModel(input, ModelKeys.Custom, customLabels, customConfThreshold, true, scale, padX, padY, imageSize);
-            customEnd = Time.realtimeSinceStartup;
-        }
-        else
-        {
-            // 계약상 ModelStatuses에는 모델별 결과가 항상 있어야 한다. 받는 쪽이 키를 바로 읽어도 되게 채운다.
-            modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
-            modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
-        }
-        DetectionStatus status = DetectionMapping.DecideStatus(modelStatuses.Values);
-
-        return new DetectionFrame(frameId, capturedAt, Time.realtimeSinceStartupAsDouble, imageSize, status, results, modelStatuses, projection);
+        cycle.ImageSize = rotatedTex != null ? new Vector2Int(rotatedTex.width, rotatedTex.height) : Vector2Int.zero;
+        return cycle;
     }
 
-    private void RunModel(byte[] input, string modelKey, string[] labels, float threshold, bool isCustom, float scale, int padX, int padY, Vector2Int imageSize)
+    // 계약상 ModelStatuses에는 모델별 결과가 항상 있어야 한다. 받는 쪽이 키를 바로 읽어도 되게 채운다.
+    private void MarkAllModelsFailed()
+    {
+        modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
+        modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
+    }
+
+    private DetectionFrame EndCycle(long frameId, in CycleInput cycle)
+    {
+        DetectionStatus status = DetectionMapping.DecideStatus(modelStatuses.Values);
+        return new DetectionFrame(frameId, cycle.CapturedAt, Time.realtimeSinceStartupAsDouble, cycle.ImageSize, status, results, modelStatuses, cycle.Projection);
+    }
+
+    private void RunModel(in CycleInput cycle, string modelKey, string[] labels, float threshold, bool isCustom)
     {
         ModelRunStatus status;
+        float[] output = null;
         try
         {
-            status = CoreMLBridge.Run(input, ModelInputSize, ModelInputSize, isCustom, out float[] output);
-            if (status == ModelRunStatus.Succeeded)
-            {
-                DetectionMapping.AppendResults(output, modelKey, labels, threshold, scale, padX, padY, imageSize.x, imageSize.y, results,
-                    out string bestLabel, out float bestConfidence);
-                Debug.Log($"[{modelKey}] 프레임 최고conf: {bestLabel}={bestConfidence:F3} (threshold={threshold})");
-            }
+            status = CoreMLBridge.Run(cycle.Input, ModelInputSize, ModelInputSize, isCustom, out output);
         }
         catch (Exception e)
         {
             Debug.LogWarning($"[CameraObjectDetector] {modelKey} 추론 실패: {e.Message}");
             status = ModelRunStatus.Failed;
+        }
+        ApplyModelOutput(cycle, modelKey, labels, threshold, status, output);
+    }
+
+    // 추론 중 예외가 나도 이 모델만 Failed로 하고 주기는 끝까지 간다. yield는 try/catch 안에 둘 수 없어서 한 단계씩 직접 돌린다.
+    private IEnumerator RunModelAsync(CycleInput cycle, string modelKey, string[] labels, float threshold, bool isCustom)
+    {
+        var run = new SentisDetector.AsyncResult();
+        IEnumerator steps = null;
+        try
+        {
+            steps = CoreMLBridge.RunAsync(cycle.Input, ModelInputSize, ModelInputSize, isCustom, run);
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"[CameraObjectDetector] {modelKey} 추론 실패: {e.Message}");
+            run.Status = ModelRunStatus.Failed;
+        }
+
+        while (steps != null)
+        {
+            bool more;
+            try
+            {
+                more = steps.MoveNext();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[CameraObjectDetector] {modelKey} 추론 실패: {e.Message}");
+                run.Status = ModelRunStatus.Failed;
+                run.Output = null;
+                break;
+            }
+            if (!more) break;
+            yield return null;
+        }
+        ApplyModelOutput(cycle, modelKey, labels, threshold, run.Status, run.Output);
+    }
+
+    private void ApplyModelOutput(in CycleInput cycle, string modelKey, string[] labels, float threshold, ModelRunStatus status, float[] output)
+    {
+        if (status == ModelRunStatus.Succeeded)
+        {
+            try
+            {
+                DetectionMapping.AppendResults(output, modelKey, labels, threshold, cycle.Scale, cycle.PadX, cycle.PadY, cycle.ImageSize.x, cycle.ImageSize.y, results,
+                    out string bestLabel, out float bestConfidence);
+                Debug.Log($"[{modelKey}] 프레임 최고conf: {bestLabel}={bestConfidence:F3} (threshold={threshold})");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[CameraObjectDetector] {modelKey} 결과 변환 실패: {e.Message}");
+                status = ModelRunStatus.Failed;
+            }
         }
         modelStatuses[modelKey] = status;
     }
