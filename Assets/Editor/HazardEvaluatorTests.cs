@@ -226,6 +226,19 @@ public class HazardEvaluatorTests
         Assert.AreEqual(1, tracker.GetAllTracks().Count);
     }
 
+    // #132: 판정도 안내 거리와 같은 수평 거리로 잰다. 사용자 위치가 눈높이(1.6m)라 3D로 재면 4.9m가 5m를 넘었다.
+    [TestCase("bollard")]
+    [TestCase("person")]
+    public void StoppedObjectJustInsideFiveMetersIsImminentAtEyeHeight(string label)
+    {
+        player.position = new Vector3(0f, 1.6f, 0f);
+
+        WorldTrack track = ObserveTimes(label, new Vector3(0f, 0f, 4.9f), 6);
+
+        Assert.IsTrue(track.BehavesStatic);
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
+    }
+
     [Test]
     public void ImminentHoldKeepsLevelUntilHoldEnds()
     {
