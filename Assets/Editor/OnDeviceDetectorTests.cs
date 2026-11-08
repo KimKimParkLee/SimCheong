@@ -39,7 +39,11 @@ public class OnDeviceDetectorTests
 
         cameraObject = new GameObject("#B1 Camera") { tag = "MainCamera" };
         cameraObject.transform.position = root.transform.position;
-        cameraObject.AddComponent<Camera>().fieldOfView = 60f;
+        Camera camera = cameraObject.AddComponent<Camera>();
+        camera.fieldOfView = 60f;
+        // 비율을 정하지 않으면 실행 환경의 화면(Game 창) 비율을 따라, 화면이 넓으면 광선이 옆으로 더 벌어져 결과가 달라진다(#119).
+        // 앱과 같은 세로 폰 비율로 고정한다.
+        camera.aspect = 1080f / 2400f;
 
         ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
         ground.transform.localScale = new Vector3(20f, 1f, 20f);
