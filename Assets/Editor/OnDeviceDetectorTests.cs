@@ -423,6 +423,15 @@ public class OnDeviceDetectorTests
         Assert.IsFalse(component.IsInputStale(101.75));
     }
 
+    // #112: 탐지가 느리면 추적기의 시간 기준도 그만큼 늘어나야 한다.
+    [Test]
+    public void TrackerFollowsDetectionInterval()
+    {
+        RespondEvery(2.0, 3);
+
+        Assert.AreEqual(4f, component.GetWorldTracker().IntervalScale, 0.0001f);
+    }
+
     private void RespondEvery(double interval, int count)
     {
         fake.RespondImmediately = true;

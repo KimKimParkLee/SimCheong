@@ -628,6 +628,19 @@ public class HazardEventPublisherTests
         Assert.IsTrue(events.Last().GroundPositionWorld.HasValue);
     }
 
+    // #112: 탐지가 느리면 고정물을 Observed로 보는 시간도 늘어난다. 한 번 놓쳤다고 Lost가 되면 안 된다.
+    [Test]
+    public void LabelStaticTrackStaysObservedWithLongerMaxAge()
+    {
+        publisher.ObservedMaxAgeSeconds = 12f;
+        AddTrack("bollard", new Vector3(0f, 0f, 4f));
+
+        now += 4.1f;
+        Tick();
+
+        Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
+    }
+
     private WorldTrack AddTrack(string label, Vector3 position)
     {
         var track = new WorldTrack

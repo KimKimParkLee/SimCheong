@@ -37,6 +37,7 @@ public class OnDeviceDetector : MonoBehaviour
     private double? lastInputSeconds; // 마지막 성공 결과가 도착한 시각. 탐지를 시작하기 전에는 비어 있다
     private double? lastArrivalSeconds; // 실패를 포함해 마지막 결과가 도착한 시각
     private double? typicalIntervalSeconds; // 결과 사이 간격의 이동 평균. 실패도 넣어서, 실패가 이어질 때 간격이 늘어나 끊김을 감추지 않게 한다
+    private double? lastFrameRealtime; // 지난 프레임의 실제 시각. Lost 트랙 위치 예측에 쓴다
     private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
     public WorldTracker GetWorldTracker() => worldTracker; // HazardWarningManager가 트랙 목록을 읽어갈 때 사용
@@ -84,6 +85,11 @@ public class OnDeviceDetector : MonoBehaviour
 
     void Update()
     {
+        // Time.deltaTime은 긴 프레임에서 0.333초로 잘린다. 추적기와 같은 실제 시간으로 잰다.
+        double realtimeNow = Time.realtimeSinceStartupAsDouble;
+        float realDelta = lastFrameRealtime.HasValue ? (float)(realtimeNow - lastFrameRealtime.Value) : 0f;
+        lastFrameRealtime = realtimeNow;
+
         if (!geoAnchorController.IsAnchored) return; // GPS/방향 정렬이 끝나기 전엔 return
 
         if (!lastInputSeconds.HasValue) MarkInputAlive(); // 지금부터 입력이 끊긴 시간을 잰다
@@ -91,7 +97,7 @@ public class OnDeviceDetector : MonoBehaviour
         // 라벨에 표시되는 거리 숫자는, 추론 주기와 무관하게 매 프레임 갱신해서
         // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
         UpdateAllDistances();
-        worldTracker.ExtrapolateLostTracks(Time.deltaTime); // 매 프레임, Lost 상태 동적 트랙 위치 예측
+        worldTracker.ExtrapolateLostTracks(realDelta); // 매 프레임, Lost 상태 동적 트랙 위치 예측
 
         if (Time.time < nextInferTime) return;
         nextInferTime = Time.time + inferInterval;
@@ -133,6 +139,7 @@ public class OnDeviceDetector : MonoBehaviour
                 typicalIntervalSeconds = typicalIntervalSeconds.HasValue
                     ? typicalIntervalSeconds.Value + (interval - typicalIntervalSeconds.Value) * IntervalSmoothing
                     : interval;
+                worldTracker.SetDetectionInterval((float)typicalIntervalSeconds.Value); // 탐지가 느리면 추적 시간 기준을 늘린다
             }
         }
         lastArrivalSeconds = arrivedAt;
