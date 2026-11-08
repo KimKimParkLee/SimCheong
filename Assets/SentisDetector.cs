@@ -7,9 +7,10 @@ using UnityEngine;
 /// iOS가 아닌 플랫폼(안드로이드, 에디터)에서 CoreMLBridge가 이쪽으로 넘겨준다.
 ///
 /// 입출력은 CoreML 경로와 똑같이 맞췄다:
-///   - 입력: LetterboxUtil이 만든 640x640 RGBA 바이트 (첫 줄 = 이미지 맨 윗줄로 해석)
-///   - 출력: (N, 6) 행렬을 1차원으로 펼친 배열, 각 행은 x1,y1,x2,y2,conf,classId (640 좌표계)
+///   - 입력: LetterboxUtil이 만든 InputSize x InputSize RGBA 바이트 (첫 줄 = 이미지 맨 윗줄로 해석)
+///   - 출력: (N, 6) 행렬을 1차원으로 펼친 배열, 각 행은 x1,y1,x2,y2,conf,classId (입력 크기 좌표계)
 /// 모델은 nms=False로 내보낸 end2end 버전이라 출력이 이미 300개 후보로 정리되어 있다.
+/// 입력 크기는 기본 모델의 입력 shape에서 읽는다(B-11). 모델 파일만 바꾸면 640/416/320 등으로 바뀐다.
 ///
 /// 모델 파일은 Assets/Resources/Models/에 둔다. StreamingAssets는 안드로이드에서 APK 안에
 /// 압축되어 있어 바로 읽을 수 없어서, Resources로 ModelAsset을 불러온다.
@@ -18,7 +19,8 @@ public static class SentisDetector
 {
     const string StockModelPath = "Models/yolo26n";
     const string CustomModelPath = "Models/yolo26n_custom"; // 커스텀 모델은 아직 미확보 - 없으면 건너뜀
-    const int InputSize = 640;
+    const int DefaultInputSize = 640; // 모델을 못 읽었을 때 쓰는 값. 처음 내보낸 모델의 크기다
+    static int inputSize = DefaultInputSize;
 
     static Worker stockWorker;
     static Worker customWorker;
@@ -51,26 +53,61 @@ public static class SentisDetector
     public static bool IsStockLoaded => stockWorker != null;
     public static bool IsCustomLoaded => customWorker != null;
 
+    /// <summary>모델 입력의 한 변(픽셀). 기본 모델에서 읽는다. 두 모델은 같은 크기여야 한다(레터박스를 한 번만 한다).</summary>
+    public static int InputSize
+    {
+        get
+        {
+            LoadModels();
+            return inputSize;
+        }
+    }
+
     /// <summary>모델을 한 번만 불러온다. 기본(COCO) 모델이 있으면 true.</summary>
     public static bool LoadModels()
     {
         if (loadAttempted) return stockWorker != null;
         loadAttempted = true;
 
-        stockWorker = CreateWorker(StockModelPath);
-        customWorker = CreateWorker(CustomModelPath);
+        stockWorker = CreateWorker(StockModelPath, out int stockSize);
+        customWorker = CreateWorker(CustomModelPath, out int customSize);
         if (stockWorker == null) Debug.LogError($"[SentisDetector] 기본 모델을 찾지 못함: Resources/{StockModelPath}");
-        if (customWorker == null) Debug.Log("[SentisDetector] 커스텀 모델 없음 - 기본 모델만 사용");
+        else inputSize = stockSize;
+
+        if (customWorker == null)
+        {
+            Debug.Log("[SentisDetector] 커스텀 모델 없음 - 기본 모델만 사용");
+        }
+        else if (stockWorker != null && customSize != stockSize)
+        {
+            // 크기가 다른 입력을 넣으면 결과가 틀린다. 커스텀 모델을 빼고 기본 모델만 쓴다.
+            Debug.LogError($"[SentisDetector] 커스텀 모델 입력({customSize})이 기본 모델({stockSize})과 달라서 커스텀 모델을 쓰지 않음. 같은 크기로 내보내야 함");
+            customWorker.Dispose();
+            customWorker = null;
+        }
+        Debug.Log($"[SentisDetector] 모델 입력 크기 {inputSize}x{inputSize}");
         return stockWorker != null;
     }
 
-    static Worker CreateWorker(string resourcePath)
+    static Worker CreateWorker(string resourcePath, out int size)
     {
+        size = DefaultInputSize;
         var asset = Resources.Load<ModelAsset>(resourcePath);
         if (asset == null) return null;
+        Model model = ModelLoader.Load(asset);
+        size = ReadInputSize(model);
         // GPU 컴퓨트가 안 되는 기기(일부 구형 안드로이드)는 CPU로 돌린다
         var backend = SystemInfo.supportsComputeShaders ? BackendType.GPUCompute : BackendType.CPU;
-        return new Worker(ModelLoader.Load(asset), backend);
+        return new Worker(model, backend);
+    }
+
+    /// <summary>모델 입력 shape(1x3xNxN)에서 N을 읽는다. 크기가 정해져 있지 않으면 기본값 640.</summary>
+    public static int ReadInputSize(Model model)
+    {
+        if (model.inputs.Count == 0) return DefaultInputSize;
+        DynamicTensorShape shape = model.inputs[0].shape;
+        if (!shape.IsStatic() || shape.rank != 4 || shape.Get(2) != shape.Get(3)) return DefaultInputSize;
+        return shape.Get(2);
     }
 
     /// <summary>
@@ -86,7 +123,7 @@ public static class SentisDetector
         {
             if (worker == null) continue;
 
-            using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize)))
+            using (var input = new Tensor<float>(new TensorShape(1, 3, inputSize, inputSize)))
             {
                 float frameStart = Time.realtimeSinceStartup;
                 IEnumerator layers = worker.ScheduleIterable(input);
@@ -106,14 +143,14 @@ public static class SentisDetector
     }
 
     /// <summary>
-    /// rgba640: 640*640*4 바이트. 반환값: 6개씩 묶인 탐지 결과(최대 300개), 모델이 없으면 null.
+    /// rgba: InputSize*InputSize*4 바이트. 반환값: 6개씩 묶인 탐지 결과(최대 300개), 모델이 없으면 null.
     /// </summary>
-    public static float[] RunInference(byte[] rgba640, bool isCustom)
+    public static float[] RunInference(byte[] rgba, bool isCustom)
     {
         if (!LoadModels()) return null;
         Worker worker = isCustom ? customWorker : stockWorker;
         if (worker == null) return null;
-        return Run(worker, rgba640);
+        return Run(worker, rgba, inputSize);
     }
 
     /// <summary>
@@ -121,7 +158,7 @@ public static class SentisDetector
     /// 레이어를 프레임마다 조금씩 실행하고, GPU 결과는 비동기로 읽는다. 동기 RunInference는 폰에서 탐지마다 1초 넘게 앱을 멈췄다(A-5).
     /// 끝까지 MoveNext를 불러도 된다(테스트). 그때는 결과 읽기를 ReadbackTimeoutSeconds만큼 기다린 뒤 막고 받는다.
     /// </summary>
-    public static IEnumerator RunAsync(byte[] rgba640, bool isCustom, AsyncResult result)
+    public static IEnumerator RunAsync(byte[] rgba, bool isCustom, AsyncResult result)
     {
         result.Status = ModelRunStatus.Failed;
         result.Output = null;
@@ -135,9 +172,9 @@ public static class SentisDetector
             yield break;
         }
 
-        FillInput(rgba640);
+        FillInput(rgba, inputSize);
         // 입력은 GPU 작업이 끝날 때까지 살려 둔다.
-        using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize), inputBuffer))
+        using (var input = new Tensor<float>(new TensorShape(1, 3, inputSize, inputSize), inputBuffer))
         {
             float frameStart = Time.realtimeSinceStartup;
             int layerCount = 0, frames = 0, inFrame = 0;
@@ -186,25 +223,26 @@ public static class SentisDetector
     }
 
     /// <summary>
-    /// 주어진 Worker로 같은 전처리를 거쳐 추론한다. 양자화 비교(A-10)처럼 모델을 바꿔 끼워 볼 때 쓴다.
+    /// 주어진 Worker로 같은 전처리를 거쳐 추론한다. 양자화 비교(A-10)나 입력 크기 비교(B-11)처럼 모델을 바꿔 끼워 볼 때 쓴다.
+    /// size는 그 모델의 입력 한 변이고, rgba는 size*size*4 바이트다.
     /// </summary>
-    public static float[] Run(Worker worker, byte[] rgba640)
+    public static float[] Run(Worker worker, byte[] rgba, int size)
     {
-        FillInput(rgba640);
-        using (var input = new Tensor<float>(new TensorShape(1, 3, InputSize, InputSize), inputBuffer))
+        FillInput(rgba, size);
+        using (var input = new Tensor<float>(new TensorShape(1, 3, size, size), inputBuffer))
         {
             worker.Schedule(input);
-            // 결과를 CPU로 가져온다 (동기). 비동기 전환은 B-11 최적화에서 다룬다.
+            // 결과를 CPU로 가져온다 (동기). 앱은 RunAsync를 쓴다.
             var output = worker.PeekOutput() as Tensor<float>;
             return output.DownloadToArray();
         }
     }
 
     // RGBA 바이트(HWC, 0~255) → 모델 입력(CHW, 0~1). 채널 순서는 R, G, B.
-    static void FillInput(byte[] rgba)
+    static void FillInput(byte[] rgba, int size)
     {
-        const int plane = InputSize * InputSize;
-        if (inputBuffer == null) inputBuffer = new float[3 * plane];
+        int plane = size * size;
+        if (inputBuffer == null || inputBuffer.Length != 3 * plane) inputBuffer = new float[3 * plane];
 
         const float inv255 = 1f / 255f;
         for (int i = 0; i < plane; i++)

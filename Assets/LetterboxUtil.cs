@@ -37,14 +37,18 @@ public static class LetterboxUtil
         Color32 gray = new Color32(114, 114, 114, 255);
         for (int i = 0; i < dstPixels.Length; i++) dstPixels[i] = gray;
 
-        // 최근접 샘플링으로 리사이즈하며 붙여넣기 (속도 우선, 필요시 이후 bilinear로 개선 가능)
-        for (int y = 0; y < newH; y++)
+        if (scale < 1f) DownscaleAverage(srcPixels, origW, origH, dstPixels, targetSize, newW, newH, padX, padY, scale);
+        else
         {
-            int srcY = Mathf.Clamp(Mathf.FloorToInt(y / scale), 0, origH - 1);
-            for (int x = 0; x < newW; x++)
+            // 줄이지 않을 때는 최근접 샘플링. 폰 영상(480x640)을 640에 넣으면 배율이 1이라 그대로 복사된다.
+            for (int y = 0; y < newH; y++)
             {
-                int srcX = Mathf.Clamp(Mathf.FloorToInt(x / scale), 0, origW - 1);
-                dstPixels[(y + padY) * targetSize + (x + padX)] = srcPixels[srcY * origW + srcX];
+                int srcY = Mathf.Clamp(Mathf.FloorToInt(y / scale), 0, origH - 1);
+                for (int x = 0; x < newW; x++)
+                {
+                    int srcX = Mathf.Clamp(Mathf.FloorToInt(x / scale), 0, origW - 1);
+                    dstPixels[(y + padY) * targetSize + (x + padX)] = srcPixels[srcY * origW + srcX];
+                }
             }
         }
 
@@ -58,5 +62,44 @@ public static class LetterboxUtil
             result[i * 4 + 3] = dstPixels[i].a;
         }
         return result;
+    }
+
+    // 줄일 때는 결과 픽셀 하나가 덮는 원본 픽셀들의 평균을 쓴다(B-11). 최근접 샘플링은 줄일수록 픽셀을 건너뛰어
+    // 가는 선과 작은 물체가 깨졌다: coco128 사람 맞힘이 640 → 416에서 123 → 97로 떨어졌다.
+    static void DownscaleAverage(Color32[] src, int srcW, int srcH, Color32[] dst, int dstSize, int newW, int newH, int padX, int padY, float scale)
+    {
+        // 결과 x마다 덮는 원본 열 범위 [x0, x1)를 미리 구한다.
+        var colStart = new int[newW];
+        var colEnd = new int[newW];
+        for (int x = 0; x < newW; x++)
+        {
+            colStart[x] = Mathf.Clamp(Mathf.FloorToInt(x / scale), 0, srcW - 1);
+            colEnd[x] = Mathf.Clamp(Mathf.CeilToInt((x + 1) / scale), colStart[x] + 1, srcW);
+        }
+
+        for (int y = 0; y < newH; y++)
+        {
+            int y0 = Mathf.Clamp(Mathf.FloorToInt(y / scale), 0, srcH - 1);
+            int y1 = Mathf.Clamp(Mathf.CeilToInt((y + 1) / scale), y0 + 1, srcH);
+            int dstRow = (y + padY) * dstSize + padX;
+            for (int x = 0; x < newW; x++)
+            {
+                int x0 = colStart[x], x1 = colEnd[x];
+                int r = 0, g = 0, b = 0, count = 0;
+                for (int sy = y0; sy < y1; sy++)
+                {
+                    int row = sy * srcW;
+                    for (int sx = x0; sx < x1; sx++)
+                    {
+                        Color32 c = src[row + sx];
+                        r += c.r;
+                        g += c.g;
+                        b += c.b;
+                        count++;
+                    }
+                }
+                dst[dstRow + x] = new Color32((byte)(r / count), (byte)(g / count), (byte)(b / count), 255);
+            }
+        }
     }
 }
