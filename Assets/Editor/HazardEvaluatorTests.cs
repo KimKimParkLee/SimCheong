@@ -196,13 +196,33 @@ public class HazardEvaluatorTests
         for (int i = 0; i < 5; i++) track = ObserveEvaluatingEveryFrame("person", position, track);
         Assert.AreEqual(HazardDecision.Imminent, EvaluateWithHold(track));
 
+        // #121: 0.4m는 4m 거리의 위치 흔들림 안이라 멈춤 판정이 풀리지 않는다.
         Vector3 moved = position + Vector3.forward * 0.4f;
         ObserveEvaluatingEveryFrame("person", moved, track);
-        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track), "정차 판정은 바로 풀린다. 유지가 필요한 이유다.");
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track), "흔들림 정도로는 정차 판정이 풀리면 안 된다.");
 
         for (int i = 0; i < 4; i++) ObserveEvaluatingEveryFrame("person", moved, track);
 
         Assert.IsTrue(track.BehavesStatic);
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+    }
+
+    // #121: 폰에서 3.5m 앞에 서 있는 사람의 위치가 탐지마다 약 0.7m 범위로 흔들려 위험·주의를 오갔다.
+    // 한 번 위험이 되면 흔들림으로 주의로 돌아가면 안 된다.
+    [Test]
+    public void JitteringStandingPersonDoesNotFlicker()
+    {
+        bool imminent = false;
+        for (int i = 0; i < 14; i++)
+        {
+            float jitter = i % 2 == 0 ? -0.35f : 0.35f;
+            WorldTrack track = Observe("person", new Vector3(0.1f * jitter, 0f, 3.5f + jitter));
+            HazardDecision decision = Evaluate(track);
+            if (imminent) Assert.AreEqual(HazardDecision.Imminent, decision, $"{i}번째 관측에서 위험이 풀렸다.");
+            imminent |= decision == HazardDecision.Imminent;
+        }
+
+        Assert.IsTrue(imminent, "서 있는 사람은 결국 멈춘 물체로 보고 위험이어야 한다.");
         Assert.AreEqual(1, tracker.GetAllTracks().Count);
     }
 
