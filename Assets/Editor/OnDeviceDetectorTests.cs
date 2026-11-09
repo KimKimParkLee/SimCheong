@@ -432,6 +432,24 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(4f, component.GetWorldTracker().IntervalScale, 0.0001f);
     }
 
+    // #139: custom이 2번에 1번만 돌면 볼라드·계단 기준은 custom이 성공한 결과 사이 간격으로 잰다.
+    // 계약에 "쉼" 값이 아직 없어서, 쉰 프레임은 custom만 실패한 PartialFailure로 흉내 낸다.
+    [Test]
+    public void CustomTimeoutFollowsCustomSuccessInterval()
+    {
+        fake.RespondImmediately = true;
+        for (int i = 0; i < 6; i++)
+        {
+            fake.ImmediateStatus = i % 2 == 0 ? DetectionStatus.Success : DetectionStatus.PartialFailure;
+            captureClock += 1.0;
+            Invoke("Update");
+        }
+
+        WorldTracker tracker = component.GetWorldTracker();
+        Assert.AreEqual(3f, tracker.StillLostTimeoutSeconds, 0.0001f, "탐지 간격 1초 기준은 그대로다.");
+        Assert.AreEqual(6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "custom 간격 2초의 3배까지 기다린다.");
+    }
+
     private void RespondEvery(double interval, int count)
     {
         fake.RespondImmediately = true;

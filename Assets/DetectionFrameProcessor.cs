@@ -65,6 +65,9 @@ public class DetectionFrameProcessor
         return false;
     }
 
+    /// <summary>custom 모델에서만 오는 경고 라벨인지(볼라드·계단). custom을 번갈아 돌리면 custom이 돈 프레임에만 관측된다(#139).</summary>
+    public static bool IsCustomModelLabel(string label) => label != null && relevantCustomLabels.Contains(label);
+
     /// <summary>
     /// 라벨별 최소 상자 대각선(픽셀). 이보다 작으면 너무 멀리서 잡힌 것이라 믿지 않는다.
     /// 차량류는 물리적으로 커서 멀어도 크게 잡히므로 기준을 낮춘다.

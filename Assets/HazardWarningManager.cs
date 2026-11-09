@@ -56,6 +56,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         if (!geoAnchorController.IsAnchored) return;
 
         publisher.ObservedMaxAgeSeconds = worldTracker.StillLostTimeoutSeconds;
+        publisher.CustomObservedMaxAgeSeconds = worldTracker.CustomStillLostTimeoutSeconds;
         publisher.Tick(
             worldTracker.GetAllTracks(),
             geoAnchorController.PlayerTransform,
@@ -105,6 +106,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");
         sb.Append($" | 위험 {imminent}·주의 {caution}·Stale {stale}");
+        sb.Append($" | Observed 기준 {worldTracker.StillLostTimeoutSeconds:F1}초·custom {worldTracker.CustomStillLostTimeoutSeconds:F1}초"); // #139
 
         Transform player = geoAnchorController.IsAnchored ? geoAnchorController.PlayerTransform : null;
         if (player != null)

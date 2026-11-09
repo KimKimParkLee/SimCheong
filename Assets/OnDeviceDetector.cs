@@ -37,6 +37,9 @@ public class OnDeviceDetector : MonoBehaviour
     private double? lastInputSeconds; // 마지막 성공 결과가 도착한 시각. 탐지를 시작하기 전에는 비어 있다
     private double? lastArrivalSeconds; // 실패를 포함해 마지막 결과가 도착한 시각
     private double? typicalIntervalSeconds; // 결과 사이 간격의 이동 평균. 실패도 넣어서, 실패가 이어질 때 간격이 늘어나 끊김을 감추지 않게 한다
+    // custom 모델이 성공한 결과 사이 간격(#139). custom을 번갈아 돌리거나 custom만 실패하면 위 간격보다 길다.
+    private double? lastCustomArrivalSeconds;
+    private double? typicalCustomIntervalSeconds;
     private double? lastFrameRealtime; // 지난 프레임의 실제 시각. Lost 트랙 위치 예측에 쓴다
     private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
@@ -147,6 +150,7 @@ public class OnDeviceDetector : MonoBehaviour
         // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
         // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
         RecordArrival(frame.CompletedAtSeconds);
+        RecordCustomArrival(frame);
         diagnostics.Frames++;
         if (frame.Status == DetectionStatus.Failed) diagnostics.FailedFrames++;
         if (isTrackingLost())
@@ -167,14 +171,36 @@ public class OnDeviceDetector : MonoBehaviour
             double interval = arrivedAt - lastArrivalSeconds.Value;
             if (interval > 0.0)
             {
-                typicalIntervalSeconds = typicalIntervalSeconds.HasValue
-                    ? typicalIntervalSeconds.Value + (interval - typicalIntervalSeconds.Value) * IntervalSmoothing
-                    : interval;
+                typicalIntervalSeconds = Smooth(typicalIntervalSeconds, interval);
                 worldTracker.SetDetectionInterval((float)typicalIntervalSeconds.Value); // 탐지가 느리면 추적 시간 기준을 늘린다
             }
         }
         lastArrivalSeconds = arrivedAt;
     }
+
+    // 볼라드·계단은 custom 모델에서만 온다. custom이 쉬었거나 실패한 결과에는 이 라벨이 없을 수밖에 없으므로,
+    // custom이 성공한 결과 사이 간격을 따로 재서 이 라벨을 놓쳤다고 보는 시간을 늘린다(#139).
+    private void RecordCustomArrival(in DetectionFrame frame)
+    {
+        if (frame.ModelStatuses == null
+            || !frame.ModelStatuses.TryGetValue(ModelKeys.Custom, out ModelRunStatus status)
+            || status != ModelRunStatus.Succeeded) return;
+
+        double arrivedAt = frame.CompletedAtSeconds;
+        if (lastCustomArrivalSeconds.HasValue)
+        {
+            double interval = arrivedAt - lastCustomArrivalSeconds.Value;
+            if (interval > 0.0)
+            {
+                typicalCustomIntervalSeconds = Smooth(typicalCustomIntervalSeconds, interval);
+                worldTracker.SetCustomDetectionInterval((float)typicalCustomIntervalSeconds.Value);
+            }
+        }
+        lastCustomArrivalSeconds = arrivedAt;
+    }
+
+    private static double Smooth(double? average, double sample) =>
+        average.HasValue ? average.Value + (sample - average.Value) * IntervalSmoothing : sample;
 
     private bool CastToGround(in DetectionFrame frame, Vector2 boundsPoint, out Vector3 hitPosition, out float distance)
     {
