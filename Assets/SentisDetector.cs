@@ -45,6 +45,7 @@ public static class SentisDetector
     // 읽기가 실패하면 IsReadbackRequestDone이 계속 false라서, 무한히 기다리지 않게 한다.
     const float ReadbackTimeoutSeconds = 2f;
     const float WarmUpReadbackTimeoutSeconds = 30f; // 설치 직후 첫 워밍업은 셰이더 준비로 오래 걸린다(Flip5 약 25초)
+    const int WarmUpLayersPerFrame = 4; // 워밍업 때 한 프레임에 넘기는 레이어 수 (297개면 약 75프레임)
 
     /// <summary>RunAsync의 결과. 코루틴은 값을 돌려줄 수 없어서 이 객체에 채운다.</summary>
     public class AsyncResult
@@ -132,6 +133,7 @@ public static class SentisDetector
                 float scheduleStart = Time.realtimeSinceStartup;
                 float frameStart = scheduleStart;
                 float longestLayer = 0f;
+                int inFrame = 0;
                 IEnumerator layers = worker.ScheduleIterable(input);
                 while (true)
                 {
@@ -139,8 +141,11 @@ public static class SentisDetector
                     bool more = layers.MoveNext();
                     longestLayer = Mathf.Max(longestLayer, Time.realtimeSinceStartup - layerStart);
                     if (!more) break;
-                    if (Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
+                    // 설치 직후 첫 실행은 GPU가 셰이더를 처음 준비하느라 화면이 멈춘다. 레이어를 넘기는 CPU 시간은 짧아서(가장 긴 것 0.18초)
+                    // 시간 기준만 쓰면 한 프레임에 거의 다 넘어가고, 그 프레임에서 9초 멈췄다(11/9 Buddy3). 몇 개씩만 넘겨 준비를 여러 프레임에 나눈다.
+                    if (++inFrame < WarmUpLayersPerFrame && Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
                     yield return null;
+                    inFrame = 0;
                     frameStart = Time.realtimeSinceStartup;
                 }
                 float scheduled = Time.realtimeSinceStartup - scheduleStart;
