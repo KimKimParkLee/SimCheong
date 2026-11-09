@@ -52,7 +52,8 @@ public enum ModelRunStatus
 {
     NotConfigured, // 선택 모델이 없다. 실패가 아니다
     Succeeded,
-    Failed
+    Failed,
+    Skipped        // 이번 주기에는 일부러 돌리지 않았다(B-11, custom을 몇 주기에 한 번만 돌림). 실패가 아니고, 이 모델의 물체가 없다는 뜻도 아니다
 }
 
 /// <summary>물체 하나의 탐지 결과.</summary>

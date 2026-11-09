@@ -172,9 +172,26 @@ public class DetectionMappingTests
     [TestCase(ModelRunStatus.Failed, ModelRunStatus.Succeeded, DetectionStatus.PartialFailure)]
     [TestCase(ModelRunStatus.Failed, ModelRunStatus.Failed, DetectionStatus.Failed)]
     [TestCase(ModelRunStatus.Failed, ModelRunStatus.NotConfigured, DetectionStatus.Failed)]
+    [TestCase(ModelRunStatus.Succeeded, ModelRunStatus.Skipped, DetectionStatus.Success)] // B-11: custom을 건너뛴 주기도 성공이다
+    [TestCase(ModelRunStatus.Failed, ModelRunStatus.Skipped, DetectionStatus.Failed)]
     public void DecideStatus(ModelRunStatus stock, ModelRunStatus custom, DetectionStatus expected)
     {
         Assert.That(DetectionMapping.DecideStatus(new[] { stock, custom }), Is.EqualTo(expected));
+    }
+
+    // B-11: custom은 customEveryCycles 주기에 한 번, 첫 주기부터 돈다. 1 이하면 매 주기 돈다.
+    [Test]
+    public void ShouldRunCustom_RunsFirstCycleThenEveryNth()
+    {
+        bool[] everyTwo = new bool[6];
+        for (int i = 0; i < everyTwo.Length; i++) everyTwo[i] = CameraObjectDetector.ShouldRunCustom(i, 2);
+        Assert.That(everyTwo, Is.EqualTo(new[] { true, false, true, false, true, false }));
+
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.That(CameraObjectDetector.ShouldRunCustom(i, 1), Is.True);
+            Assert.That(CameraObjectDetector.ShouldRunCustom(i, 0), Is.True, "잘못된 값(0)이면 매 주기 돌린다");
+        }
     }
 
     [Test]
