@@ -24,9 +24,11 @@ using Debug = UnityEngine.Debug;
 public static class ModelInputSizeCompare
 {
     const string CandidateDir = "Assets/Editor/ModelCandidates";
-    const float StockConf = 0.5f;  // 씬의 CameraObjectDetector.stockConfThreshold
+    const float StockConf = 0.5f;  // A-12 전 씬 값. 지금 씬은 0.35(#130)라 아래 목록에 같이 잰다
     const float CustomConf = 0.7f; // 씬의 CameraObjectDetector.customConfThreshold
     static readonly float[] StockThresholds = { StockConf, 0.4f, 0.35f, 0.3f };
+    // custom 하나만 쓸 때(stock 빼기) 사람·차·자전거를 얼마나 잡는지 보려고 custom도 기준을 낮춰 가며 잰다.
+    static readonly float[] CustomThresholds = { CustomConf, 0.5f, 0.35f };
 
     static readonly Dictionary<int, string> StockClasses = new Dictionary<int, string>
     {
@@ -65,7 +67,7 @@ public static class ModelInputSizeCompare
         {
             // 입력이 작아지면 같은 물체의 conf가 낮아질 수 있어서, stock은 기준을 낮춰 가며 같이 잰다.
             AddVariant(variants, "stock", $"{CandidateDir}/yolo26n_{size}.onnx", size, false, StockThresholds);
-            AddVariant(variants, "custom", $"{CandidateDir}/yolo26n_custom_{size}.onnx", size, true, new[] { CustomConf });
+            AddVariant(variants, "custom", $"{CandidateDir}/yolo26n_custom_{size}.onnx", size, true, CustomThresholds);
         }
         if (variants.Count == 0) return;
 
