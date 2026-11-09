@@ -432,15 +432,17 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(4f, component.GetWorldTracker().IntervalScale, 0.0001f);
     }
 
-    // #139: custom이 2번에 1번만 돌면 볼라드·계단 기준은 custom이 성공한 결과 사이 간격으로 잰다.
-    // 계약에 "쉼" 값이 아직 없어서, 쉰 프레임은 custom만 실패한 PartialFailure로 흉내 낸다.
-    [Test]
-    public void CustomTimeoutFollowsCustomSuccessInterval()
+    // #139: custom이 2번에 1번만 돌면(쉰 프레임은 Skipped) 볼라드·계단 기준은 custom이 성공한 결과 사이 간격으로 잰다.
+    // custom만 실패한 프레임(PartialFailure)도 custom 결과가 없으니 똑같이 세지 않는다.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void CustomTimeoutFollowsCustomSuccessInterval(bool skipCustom)
     {
         fake.RespondImmediately = true;
+        if (skipCustom) fake.CustomEveryCycles = 2;
         for (int i = 0; i < 6; i++)
         {
-            fake.ImmediateStatus = i % 2 == 0 ? DetectionStatus.Success : DetectionStatus.PartialFailure;
+            if (!skipCustom) fake.ImmediateStatus = i % 2 == 0 ? DetectionStatus.Success : DetectionStatus.PartialFailure;
             captureClock += 1.0;
             Invoke("Update");
         }

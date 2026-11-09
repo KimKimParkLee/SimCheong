@@ -115,6 +115,50 @@ public class FakeDetectorTests
         Assert.AreEqual(ModelRunStatus.NotConfigured, received[0].Statuses[ModelKeys.Custom]);
     }
 
+    // #139: custom을 2번에 1번만 돌린 것처럼 보낸다. 쉰 차례는 Skipped이고 custom 결과가 없다. 프레임은 실패가 아니다.
+    [Test]
+    public void CustomEveryCyclesSkipsCustomOnOtherResponses()
+    {
+        detector.CustomEveryCycles = 2;
+
+        for (int i = 0; i < 4; i++)
+        {
+            detector.TryRequest(i);
+            detector.Complete(DetectionStatus.Success, Car(), Bollard());
+        }
+
+        ModelRunStatus[] expected = { ModelRunStatus.Succeeded, ModelRunStatus.Skipped, ModelRunStatus.Succeeded, ModelRunStatus.Skipped };
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Seen seen = received[i];
+            bool customRan = expected[i] == ModelRunStatus.Succeeded;
+            Assert.AreEqual(expected[i], seen.Statuses[ModelKeys.Custom], $"{i}번째 응답");
+            Assert.AreEqual(ModelRunStatus.Succeeded, seen.Statuses[ModelKeys.Stock]);
+            Assert.AreEqual(DetectionStatus.Success, seen.Frame.Status);
+            Assert.AreEqual(DetectionMapping.DecideStatus(seen.Statuses.Values), seen.Frame.Status, "실제 탐지기와 같은 규칙의 상태여야 한다.");
+            Assert.AreEqual(customRan ? 2 : 1, seen.Results.Count);
+            Assert.IsTrue(customRan || seen.Results.TrueForAll(r => r.ModelKey == ModelKeys.Stock), "쉰 차례에는 custom 결과가 없다.");
+        }
+    }
+
+    // 실패한 응답은 모델이 안 돈 것으로 보고 차례를 세지 않는다. PartialFailure는 custom이 돌다 실패한 것이라 Failed다.
+    [Test]
+    public void CustomTurnIgnoresFailedResponses()
+    {
+        detector.CustomEveryCycles = 2;
+        DetectionStatus[] sent = { DetectionStatus.Success, DetectionStatus.Failed, DetectionStatus.Success, DetectionStatus.PartialFailure };
+        for (int i = 0; i < sent.Length; i++)
+        {
+            detector.TryRequest(i);
+            detector.Complete(sent[i]);
+        }
+
+        Assert.AreEqual(ModelRunStatus.Succeeded, received[0].Statuses[ModelKeys.Custom]);
+        Assert.AreEqual(ModelRunStatus.Failed, received[1].Statuses[ModelKeys.Custom]);
+        Assert.AreEqual(ModelRunStatus.Skipped, received[2].Statuses[ModelKeys.Custom], "실패한 응답은 세지 않아서 이번이 두 번째 차례다.");
+        Assert.AreEqual(ModelRunStatus.Failed, received[3].Statuses[ModelKeys.Custom]);
+    }
+
     [Test]
     public void ProjectionIsUnknownSoCallersUseLegacyPath()
     {
@@ -185,5 +229,10 @@ public class FakeDetectorTests
     private static DetectionResult Car()
     {
         return new DetectionResult(ModelKeys.Stock, 2, DetectionLabels.Car, 0.9f, new Rect(0.4f, 0.5f, 0.2f, 0.2f));
+    }
+
+    private static DetectionResult Bollard()
+    {
+        return new DetectionResult(ModelKeys.Custom, 1, DetectionLabels.Bollard, 0.9f, new Rect(0.1f, 0.6f, 0.1f, 0.2f));
     }
 }

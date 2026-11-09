@@ -38,6 +38,15 @@ public class FakeDetector : IObjectDetector
     /// <summary>끄면 커스텀 모델 파일이 없는 경우처럼 NotConfigured를 보낸다.</summary>
     public bool CustomModelConfigured { get; set; } = true;
 
+    /// <summary>
+    /// custom 모델을 몇 번의 응답에 한 번만 돌린 것처럼 보낸다(#139, B-11). 1이면 매번 돈다.
+    /// 차례는 실제 탐지기(CameraObjectDetector.ShouldRunCustom)와 같게 첫 응답부터 센다. 실패(Failed) 응답은 모델이 안 돈 것으로 보고 세지 않는다.
+    /// 쉰 차례의 Success 응답은 custom을 Skipped로 보내고, 넘겨받은 결과 중 custom 모델 결과는 뺀다.
+    /// PartialFailure는 custom이 돌다 실패한 경우라 차례와 상관없이 custom을 Failed로 보낸다.
+    /// </summary>
+    public int CustomEveryCycles { get; set; } = 1;
+    private int modelCycleCount;
+
     /// <summary>이전 요청이 안 끝났을 때만 false다. 준비가 안 됐으면 받은 뒤 Failed 프레임을 보낸다 (실제 탐지기와 같다).</summary>
     public bool TryRequest(long frameId)
     {
@@ -55,8 +64,15 @@ public class FakeDetector : IObjectDetector
         if (!pendingFrameId.HasValue) throw new InvalidOperationException("응답할 탐지 요청이 없다.");
 
         results.Clear();
-        if (status != DetectionStatus.Failed) results.AddRange(frameResults);
-        FillModelStatuses(status);
+        bool customSkipped = FillModelStatuses(status);
+        if (status != DetectionStatus.Failed)
+        {
+            foreach (DetectionResult result in frameResults)
+            {
+                if (customSkipped && result.ModelKey == ModelKeys.Custom) continue; // 돌지 않은 모델의 결과는 없다
+                results.Add(result);
+            }
+        }
 
         try
         {
@@ -78,15 +94,33 @@ public class FakeDetector : IObjectDetector
         }
     }
 
-    private void FillModelStatuses(DetectionStatus status)
+    // custom을 쉰 Success 응답이면 true를 돌려준다.
+    private bool FillModelStatuses(DetectionStatus status)
     {
         modelStatuses.Clear();
-        modelStatuses[ModelKeys.Stock] = status == DetectionStatus.Failed ? ModelRunStatus.Failed : ModelRunStatus.Succeeded;
-
-        if (status == DetectionStatus.Success)
-            modelStatuses[ModelKeys.Custom] = CustomModelConfigured ? ModelRunStatus.Succeeded : ModelRunStatus.NotConfigured;
-        else
+        if (status == DetectionStatus.Failed)
+        {
+            modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
             modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
+            return false;
+        }
+
+        modelStatuses[ModelKeys.Stock] = ModelRunStatus.Succeeded;
+        bool customTurn = CameraObjectDetector.ShouldRunCustom(modelCycleCount++, CustomEveryCycles);
+
+        if (status == DetectionStatus.PartialFailure)
+        {
+            modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
+            return false;
+        }
+        if (!customTurn)
+        {
+            // 실제 탐지기처럼 custom 모델이 없어도 쉰 차례는 Skipped다.
+            modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
+            return true;
+        }
+        modelStatuses[ModelKeys.Custom] = CustomModelConfigured ? ModelRunStatus.Succeeded : ModelRunStatus.NotConfigured;
+        return false;
     }
 }
 #endif
