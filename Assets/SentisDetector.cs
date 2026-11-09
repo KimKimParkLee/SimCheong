@@ -32,10 +32,12 @@ public static class SentisDetector
 
     // 비동기 추론이 한 프레임에 GPU로 넘길 레이어 수. CPU 시간(FrameBudgetSeconds)으로만 나누면 넘기는 일은 금방 끝나서
     // 한 프레임에 거의 모든 레이어가 넘어가고, GPU가 추론하는 약 0.9초 동안 화면을 못 그렸다(Buddy3).
-    // 직전 프레임이 TargetFrameSeconds보다 길면 반으로 줄이고, 여유가 있으면 하나씩 늘린다. 기기마다 알맞은 값을 스스로 찾는다.
+    // 직전 프레임이 TargetFrameSeconds보다 길면 반으로 줄이고, 여유가 있으면 조금씩(약 12%) 늘린다. 기기마다 알맞은 값을 스스로 찾는다.
+    // 상한은 두지 않는다(모델 레이어 297개보다 크게). 64로 막았을 때 빠른 폰 3대(Flip5, S24+, S23 Ultra)가 모두 상한에 닿아,
+    // 모델 하나를 4~6프레임에 나눠 기다리느라 탐지가 늦어졌다. 느린 폰(Buddy3)은 13~22개에 머물러 영향이 없다.
     const float TargetFrameSeconds = 1f / 15f;
     const int MinLayersPerFrame = 1;
-    const int MaxLayersPerFrame = 64;
+    const int MaxLayersPerFrame = 1024;
     static int layersPerFrame = 8;
     static int asyncRuns;
 
@@ -213,13 +215,14 @@ public static class SentisDetector
         }
     }
 
-    // 직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 하나 늘린다.
-    static void AdaptLayersPerFrame(float lastFrameSeconds)
+    static void AdaptLayersPerFrame(float lastFrameSeconds) => layersPerFrame = NextLayersPerFrame(layersPerFrame, lastFrameSeconds);
+
+    /// <summary>직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 약 12% 늘린다.</summary>
+    public static int NextLayersPerFrame(int current, float lastFrameSeconds)
     {
-        if (lastFrameSeconds > TargetFrameSeconds)
-            layersPerFrame = Mathf.Max(MinLayersPerFrame, layersPerFrame / 2);
-        else if (lastFrameSeconds < TargetFrameSeconds * 0.75f)
-            layersPerFrame = Mathf.Min(MaxLayersPerFrame, layersPerFrame + 1);
+        if (lastFrameSeconds > TargetFrameSeconds) return Mathf.Max(MinLayersPerFrame, current / 2);
+        if (lastFrameSeconds < TargetFrameSeconds * 0.75f) return Mathf.Min(MaxLayersPerFrame, current + Mathf.Max(1, current / 8));
+        return current;
     }
 
     /// <summary>
