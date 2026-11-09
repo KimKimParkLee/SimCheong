@@ -438,6 +438,21 @@ public class WorldTrackerTests
         Assert.AreEqual(6f, tracker.StillLostTimeoutSeconds, 0.0001f);
     }
 
+    // #139: custom을 번갈아 돌리면 볼라드·계단은 custom 결과를 3번 놓칠 때까지 기다린다. 탐지 간격 기준보다 짧아지지 않는다.
+    [Test]
+    public void CustomTimeoutFollowsCustomInterval()
+    {
+        tracker.SetDetectionInterval(1.2f);
+        Assert.AreEqual(3.6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "custom 간격을 모르면 탐지 간격 기준과 같다.");
+
+        tracker.SetCustomDetectionInterval(2.4f);
+        Assert.AreEqual(3.6f, tracker.StillLostTimeoutSeconds, 0.0001f, "stock 라벨 기준은 그대로다.");
+        Assert.AreEqual(7.2f, tracker.CustomStillLostTimeoutSeconds, 0.0001f);
+
+        tracker.SetCustomDetectionInterval(0.6f);
+        Assert.AreEqual(3.6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "탐지 간격 기준보다 짧아지지 않는다.");
+    }
+
     // #113 리뷰: 탐지가 빠르면 사람의 첫 위치를 이력에 넣지 않는다. 두 번째 관측의 위치 흔들림만으로 긴박이 되지 않게 한다.
     [Test]
     public void PersonAtNormalSpeedDoesNotKeepFirstPosition()

@@ -641,6 +641,37 @@ public class HazardEventPublisherTests
         Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
     }
 
+    // #139: custom을 2번에 1번 돌려 볼라드가 2.4초마다 관측되면, custom이 한 번 놓쳐도(4.8초) Observed로 남는다.
+    [Test]
+    public void CustomLabelUsesCustomMaxAge()
+    {
+        publisher.ObservedMaxAgeSeconds = 3.6f;
+        publisher.CustomObservedMaxAgeSeconds = 7.2f;
+        AddTrack("bollard", new Vector3(0f, 0f, 4f));
+
+        now += 4.8f;
+        Tick();
+        Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
+
+        now += 2.5f;
+        Tick();
+        Assert.AreEqual(HazardEvidence.Lost, events.Last().Evidence, "custom 결과를 3번 놓치면 Lost다.");
+    }
+
+    // #139: stock 라벨은 매 프레임 관측되므로 custom 기준을 쓰지 않는다.
+    [Test]
+    public void StockLabelKeepsObservedMaxAge()
+    {
+        publisher.ObservedMaxAgeSeconds = 3.6f;
+        publisher.CustomObservedMaxAgeSeconds = 7.2f;
+        AddTrack("car", new Vector3(0f, 0f, 3f)).stillFrameCount = 3;
+
+        now += 4.8f;
+        Tick();
+
+        Assert.AreEqual(HazardEvidence.Lost, events.Last().Evidence);
+    }
+
     private WorldTrack AddTrack(string label, Vector3 position)
     {
         var track = new WorldTrack

@@ -114,6 +114,7 @@ public class WorldTracker
     private const float maxIntervalScale = 6f;
     private float intervalScale = 1f;
     private float detectionInterval = referenceDetectionInterval;
+    private float customDetectionInterval = referenceDetectionInterval; // custom 모델이 실제로 돈 결과 사이 간격(#139)
 
     private const float movingLostTimeout = 0.3f; // 움직이는 물체는 한 번만 놓쳐도 Lost로 바꿔 위치 예측을 시작한다
     private const float movingDeleteTimeout = 1.5f; // Lost 뒤 예측하며 버티는 시간 (기존 0.6 → 1.5)
@@ -147,6 +148,21 @@ public class WorldTracker
     public float StillLostTimeoutSeconds => Mathf.Max(stillLostTimeout, stillMissedDetections * detectionInterval);
 
     private float StillDeleteTimeoutSeconds => Mathf.Max(stillDeleteTimeout, stillMissedDetections * detectionInterval);
+
+    /// <summary>
+    /// custom 모델이 실제로 돈 결과 사이 간격(초)을 알려 준다. OnDeviceDetector가 custom이 성공한 결과마다 부른다.
+    /// custom을 번갈아 돌리면(B-11) 탐지 간격보다 길다(#139). 탐지 간격과 같은 범위로 자른다.
+    /// </summary>
+    public void SetCustomDetectionInterval(float seconds)
+    {
+        customDetectionInterval = Mathf.Clamp(seconds, referenceDetectionInterval, referenceDetectionInterval * maxIntervalScale);
+    }
+
+    /// <summary>
+    /// custom 라벨(볼라드·계단)을 Observed로 보는 최대 시간(초). custom 결과를 3번 놓칠 때까지 기다린다(#139).
+    /// 탐지 간격 기준(StillLostTimeoutSeconds)보다 짧아지지 않는다.
+    /// </summary>
+    public float CustomStillLostTimeoutSeconds => Mathf.Max(StillLostTimeoutSeconds, stillMissedDetections * customDetectionInterval);
 
     /// <summary>
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
