@@ -113,20 +113,32 @@ public static class SentisDetector
     }
 
     /// <summary>
-    /// GPU 컴퓨트가 안 되는 기기(일부 구형 안드로이드)는 CPU로 돌린다.
-    /// 실험(A-13): 앱 저장 폴더에 sentis_cpu 파일이 있으면 GPU 기기에서도 CPU로 돌린다.
+    /// 안드로이드는 CPU로 돌린다(A-14). Buddy3와 Flip5 모두 CPU가 2배 넘게 빨랐고 FPS·끊김·워밍업도 좋아졌다.
+    /// 안드로이드는 GPU를 화면 그리기·AR 카메라와 나눠 써서 GPU 추론이 오히려 느렸다.
+    /// 에디터 등 다른 곳은 GPU 컴퓨트를 쓰고, 컴퓨트가 안 되는 기기는 CPU로 돌린다.
+    /// 비교용: 앱 저장 폴더에 sentis_gpu 파일이 있으면 GPU로, sentis_cpu 파일이 있으면 CPU로 돌린다.
     /// adb로 파일을 만들거나 지워서 다시 빌드하지 않고 두 방식을 비교한다.
     /// </summary>
     static BackendType ChooseBackend()
     {
-        if (!SystemInfo.supportsComputeShaders) return BackendType.CPU;
+        bool forceGpu = false, forceCpu = false;
         try
         {
-            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "sentis_cpu")))
-                return BackendType.CPU;
+            forceGpu = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "sentis_gpu"));
+            forceCpu = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "sentis_cpu"));
         }
         catch (System.Exception) { }
-        return BackendType.GPUCompute;
+        bool isAndroid = Application.platform == RuntimePlatform.Android;
+        return ChooseBackend(isAndroid, SystemInfo.supportsComputeShaders, forceGpu, forceCpu);
+    }
+
+    /// <summary>백엔드 고르는 규칙. 테스트하려고 기기 정보와 분리했다.</summary>
+    public static BackendType ChooseBackend(bool isAndroid, bool supportsComputeShaders, bool forceGpu, bool forceCpu)
+    {
+        if (!supportsComputeShaders) return BackendType.CPU;
+        if (forceGpu) return BackendType.GPUCompute;
+        if (forceCpu) return BackendType.CPU;
+        return isAndroid ? BackendType.CPU : BackendType.GPUCompute;
     }
 
     /// <summary>모델 입력 shape(1x3xNxN)에서 N을 읽는다. 크기가 정해져 있지 않으면 기본값 640.</summary>
