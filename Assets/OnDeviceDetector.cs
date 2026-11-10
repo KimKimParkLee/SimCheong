@@ -129,11 +129,7 @@ public class OnDeviceDetector : MonoBehaviour
         if (!geoAnchorController.IsAnchored) // GPS/방향 정렬이 끝나기 전엔 return
         {
             // 실험(A-13): 앱 저장 폴더에 bench_no_anchor 파일이 있으면 정렬 전에도 탐지만 돌려 추론 시간을 잰다. 결과는 버린다.
-            if (benchWithoutAnchor && Time.time >= nextInferTime && detector != null && detector.IsReady)
-            {
-                nextInferTime = Time.time + inferInterval;
-                detector.TryRequest(nextFrameId++);
-            }
+            if (benchWithoutAnchor) RequestDetectionWhenFree();
             return;
         }
 
