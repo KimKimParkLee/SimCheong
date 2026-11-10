@@ -129,7 +129,6 @@ public class WorldTracker
     // 탐지 지연을 이보다 길게 보정하지 않는다. 입력 끊김 기준과 같은 3초(기준 간격 × 6배)다(#143).
     private const float MaxObservationAge = referenceDetectionInterval * maxIntervalScale;
 
-
     // 차량은 추론 한 주기에도 고정 게이팅(1.2m)보다 멀리 움직이므로 속도를 반영해 판단한다.
     private const float maxVehicleSpeed = 17f; // 물리적으로 같은 차로 볼 수 있는 최고 속도(m/s, 약 60km/h)
     private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
@@ -250,17 +249,18 @@ public class WorldTracker
                         // 직전 관측과 비교한다. 스무딩된 position은 걷는 동안 한 걸음만큼 뒤처져서 속도가 약 2배로 나온다.
                         Vector3 rawVelocity = (measuredPos - best.lastMeasuredPosition) / dt;
                         // 순간 노이즈로 속도가 크게 튀는 걸 막기 위해 부드럽게 갱신
-                        best.velocity = Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
+                        // #143 리뷰: 보이는 중에도 매 프레임 이 속도로 옮기므로 사람의 최고 속도로 잘라 저장한다.
+                        // 바닥 지점이 0.5m만 튀어도 순간 속도가 커지고, 탐지 간격이 짧을수록(CPU, #149) 더 커진다.
+                        best.velocity = Vector3.ClampMagnitude(Vector3.Lerp(best.velocity, rawVelocity, 0.5f), maxPedestrianSpeed);
                     }
 
                     // #143: position은 ExtrapolateMovingTracks가 매 프레임 속도로 옮겨 둔 지금 위치다.
                     // 관측은 캡처 시점 위치라, 탐지에 걸린 시간만큼 앞당겨서 섞는다. 그대로 섞으면 걷는 사람이 1~2m 뒤처져서
                     // 앞서 걷는 사람은 "바로 앞"으로, 다가오는 사람·차는 실제보다 멀게 계산됐다.
-                    // 사람은 위치 흔들림으로 속도가 튈 수 있어서 앞당길 때만 최고 속도로 자른다.
-                    // 차는 앞당기지 않는다(PredictsCurrentPosition).
+                    // 사람 속도는 위에서 최고 속도로 잘라 두었다. 차는 앞당기지 않는다(PredictsCurrentPosition).
                     Vector3 current = measuredPos;
                     if (PredictsCurrentPosition(label))
-                        current += Vector3.ClampMagnitude(best.velocity, maxPedestrianSpeed) * Mathf.Clamp(observationAge, 0f, MaxObservationAge);
+                        current += best.velocity * Mathf.Clamp(observationAge, 0f, MaxObservationAge);
                     float lerpFactor = isFastVehicle ? 0.8f : 0.5f;
                     best.position = Vector3.Lerp(best.position, current, lerpFactor);
                 }

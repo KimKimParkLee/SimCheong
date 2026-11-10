@@ -622,6 +622,20 @@ public class WorldTrackerTests
         }
     }
 
+    // #143 리뷰: 보이는 중인 사람도 매 프레임 속도로 옮기므로, 바닥 지점이 튄 순간 속도가 그대로 쓰이면 안 된다.
+    // 탐지 간격이 짧으면(0.1초) 1m만 튀어도 10m/s가 된다. 저장하는 속도부터 사람의 최고 속도로 자른다.
+    [Test]
+    public void PersonVelocityIsCappedWhenObservationJumps()
+    {
+        cycleTime = 0.1f;
+        RunCycle(("person", new Vector3(0f, 0f, 4f)));
+        RunCycle(("person", new Vector3(0f, 0f, 5f)));
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(2, track.hitCount);
+        Assert.That(track.velocity.magnitude, Is.LessThanOrEqualTo(2.5f + 0.0001f), "튄 관측의 순간 속도가 그대로 저장됐다.");
+    }
+
     // 주기 시작에 캡처하고 Latency 뒤에 결과를 반영한다. 매 프레임 움직이는 트랙을 예측 이동하고, 주기 시작마다 정리한다.
     // onFrame은 매 프레임 (주기 번호, 지금 시각)으로 불린다.
     private void RunWithLatency(string label, System.Func<float, Vector3> truePosition, int cycles,
