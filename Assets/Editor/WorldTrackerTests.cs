@@ -530,20 +530,64 @@ public class WorldTrackerTests
     }
 
     // 다가오는 차가 실제보다 멀리 있는 것으로 계산되면 경고가 늦는다. 30km/h면 0.4초에 3.3m다.
+    // 차는 세 번째 관측부터 예측하므로(주차된 차의 가짜 속도 때문) 그 뒤 두 번의 관측 뒤를 본다.
     [Test]
     public void ApproachingCarPositionKeepsUpDespiteDetectionLatency()
     {
         float t0 = now;
-        Vector3 start = new Vector3(0f, 0f, 25f);
+        Vector3 start = new Vector3(0f, 0f, 28f);
         Vector3 velocity = Vector3.back * (30f * KmhToMs);
         float worst = 0f;
-        RunWithLatency("car", t => start + velocity * (t - t0), 5, t => Vector3.zero, (cycle, t) =>
+        RunWithLatency("car", t => start + velocity * (t - t0), 6, t => Vector3.zero, (cycle, t) =>
         {
-            if (cycle < 3) return;
+            if (cycle < 4) return;
             worst = Mathf.Max(worst, Vector3.Distance(SingleTrack().position, start + velocity * (t - t0)));
         });
 
         Assert.That(worst, Is.LessThan(0.5f), "다가오는 차의 트랙이 실제보다 멀리 있다.");
+    }
+
+    // 11/10 실외: 걸으면서 주차된 차 옆을 지나가면 보이는 차 바닥 지점이 사용자를 따라 미끄러져 차가 걷는 속도로 움직이는 것처럼 보였다.
+    // 그 속도로 예측하면 트랙이 차보다 앞으로 나가 사용자 쪽으로 끌려왔다. 차 몸체(옆 1.8m, 앞 4~8.5m) 근처에 있어야 한다.
+    [Test]
+    public void WalkingPastParkedCarDoesNotPullTrackAhead()
+    {
+        float t0 = now;
+        System.Func<float, Vector3> userAt = t => Vector3.forward * (WalkingSpeed * (t - t0));
+        float worst = 0f;
+        RunWithLatency("car", t => new Vector3(1.8f, 0f, Mathf.Clamp(userAt(t).z + 1f, 4f, 8.5f)), 14, userAt, (cycle, t) =>
+        {
+            foreach (WorldTrack track in tracker.GetAllTracks())
+            {
+                Vector3 p = track.position;
+                worst = Mathf.Max(worst, Vector2.Distance(new Vector2(p.x, p.z), new Vector2(1.8f, Mathf.Clamp(p.z, 4f, 8.5f))));
+            }
+        });
+
+        Assert.That(worst, Is.LessThan(0.5f), "주차된 차의 트랙이 차 몸체를 벗어났다.");
+    }
+
+    // 11/10 실외 car#61: 주차된 차의 두 번째 관측이 2m 튀어서, 그 속도(4m/s)로 예측한 트랙이 관측보다 3.7m 사용자 쪽으로 왔다.
+    // 두 번만 본 차의 속도는 믿지 않는다.
+    [Test]
+    public void ParkedCarJumpOnSecondObservationIsNotPredicted()
+    {
+        float t0 = now;
+        Vector3 rear = new Vector3(1.8f, 0f, 6f);
+        Vector3 front = new Vector3(1.8f, 0f, 8f);
+        float worst = 0f;
+        RunWithLatency("car", t => Mathf.RoundToInt((t - t0) / LatencyInterval) % 2 == 0 ? rear : front, 4, t => Vector3.zero, (cycle, t) =>
+        {
+            // 튄 관측이 다른 차로 갈라질 수 있어서 보이는 트랙을 모두 본다.
+            // 놓친(Lost) 트랙은 #112부터 마지막 속도로 예측해 옮겨서 여기서는 빼고, 따로 다룬다(#143).
+            foreach (WorldTrack track in tracker.GetAllTracks())
+            {
+                if (track.state == WorldTrackState.Lost) continue;
+                worst = Mathf.Max(worst, Mathf.Max(track.position.z - front.z, rear.z - track.position.z));
+            }
+        });
+
+        Assert.That(worst, Is.LessThan(0.5f), "두 번 본 차가 튄 관측의 속도로 예측됐다.");
     }
 
     // #121 회귀: 지연을 보정해도, 흔들리는 서 있는 사람은 제자리 근처에 있고 멈춘 것으로 봐야 한다.

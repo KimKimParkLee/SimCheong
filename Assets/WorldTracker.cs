@@ -129,6 +129,13 @@ public class WorldTracker
     // 탐지 지연을 이보다 길게 보정하지 않는다. 입력 끊김 기준과 같은 3초(기준 간격 × 6배)다(#143).
     private const float MaxObservationAge = referenceDetectionInterval * maxIntervalScale;
 
+    // 11/10 실외(#143): 걸으면서 주차된 차 옆을 지나가면 보이는 차 바닥 지점이 차 앞뒤로 미끄러져 1~2m/s로 움직이는 것처럼 보였다.
+    // 그 속도로 지금 위치를 예측하면 주차된 차가 사용자 쪽으로 끌려와(관측보다 3.7m) "바로 앞 자동차"가 났다.
+    // 차는 한 번 보면 확정되고 두 번째 관측의 속도를 그대로 써서 더 크게 튄다.
+    // 그래서 차는 여러 번 봤고 걷는 사람이 만드는 가짜 속도보다 확실히 빠를 때만 예측한다. 그보다 느리면 예전처럼 관측 위치를 쓴다.
+    private const int minVehiclePredictionHits = 3;
+    private const float minVehiclePredictionSpeed = 3f; // m/s, 약 11km/h
+
     // 차량은 추론 한 주기에도 고정 게이팅(1.2m)보다 멀리 움직이므로 속도를 반영해 판단한다.
     private const float maxVehicleSpeed = 17f; // 물리적으로 같은 차로 볼 수 있는 최고 속도(m/s, 약 60km/h)
     private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
@@ -256,7 +263,10 @@ public class WorldTracker
                     // 관측은 캡처 시점 위치라, 탐지에 걸린 시간만큼 앞당겨서 섞는다. 그대로 섞으면 걷는 사람이 1~2m 뒤처져서
                     // 앞서 걷는 사람은 "바로 앞"으로, 다가오는 사람·차는 실제보다 멀게 계산됐다.
                     // 사람은 위치 흔들림으로 속도가 튈 수 있어서 앞당길 때만 최고 속도로 자른다.
-                    Vector3 compensationVelocity = isFastVehicle ? best.velocity : Vector3.ClampMagnitude(best.velocity, maxPedestrianSpeed);
+                    // 차는 주차된 차의 가짜 속도를 피하려고 여러 번 봤고 충분히 빠를 때만 앞당긴다(PredictsCurrentPosition).
+                    Vector3 compensationVelocity = !isFastVehicle ? Vector3.ClampMagnitude(best.velocity, maxPedestrianSpeed)
+                        : PredictsCurrentPosition(label, best.hitCount + 1, best.velocity) ? best.velocity
+                        : Vector3.zero;
                     Vector3 current = measuredPos + compensationVelocity * Mathf.Clamp(observationAge, 0f, MaxObservationAge);
                     float lerpFactor = isFastVehicle ? 0.8f : 0.5f;
                     best.position = Vector3.Lerp(best.position, current, lerpFactor);
@@ -483,7 +493,17 @@ public class WorldTracker
             // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
             // 한 번만 본 트랙은 속도가 0이라 움직이지 않는다.
             if (t.BehavesStatic) continue;
+            // 탐지가 끊긴(Lost) 트랙은 예전처럼 항상 예측한다(#112). 보이는 중인 느린 차는 가짜 속도일 수 있어 옮기지 않는다.
+            if (t.state != WorldTrackState.Lost && !PredictsCurrentPosition(t.label, t.hitCount, t.velocity)) continue;
             t.position += t.velocity * deltaTime;
         }
+    }
+
+    // 보이는 중인 트랙의 지금 위치를 속도로 예측할지(#143). 사람은 항상, 차는 여러 번 봤고 충분히 빠를 때만이다.
+    private static bool PredictsCurrentPosition(string label, int hits, Vector3 velocity)
+    {
+        if (!IsFastVehicle(label)) return true;
+        velocity.y = 0f;
+        return hits >= minVehiclePredictionHits && velocity.magnitude >= minVehiclePredictionSpeed;
     }
 }
