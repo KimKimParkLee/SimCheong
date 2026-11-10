@@ -14,7 +14,9 @@ public class OnDeviceDetector : MonoBehaviour
 {
     [SerializeField] private MonoBehaviour objectDetector; // IObjectDetector를 구현한 컴포넌트. 비우면 같은 오브젝트에서 찾는다
     [SerializeField] private GameObject cylinderPrefab; // 스폰될 장애물의 기본 3D 모델 (원기둥)
-    [SerializeField] private float inferInterval = 0.3f; // 추론 주기 - 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림
+    // 요청 사이 최소 간격이자 트랙 정리 주기(초). 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림.
+    // 탐지기가 이보다 느리면 결과가 오자마자 다음 요청을 보낸다(#125).
+    [SerializeField] private float inferInterval = 0.3f;
     [SerializeField] private GeoAnchorController geoAnchorController;
     [SerializeField] private UnityEngine.UI.RawImage previewImage; // YOLO가 실제로 보는 화면을 그대로 보여주는 디버그용 미리보기
     [SerializeField] private LayerMask terrainLayerMask = ~0; // Raycast가 "지면"으로 인식할 레이어 (ArcGIS 지형)
@@ -25,7 +27,9 @@ public class OnDeviceDetector : MonoBehaviour
     private readonly WorldTracker worldTracker = new WorldTracker();
     private DetectionFrameProcessor processor;
     private IObjectDetector detector;
-    private float nextInferTime;
+    private float nextInferTime; // 다음 트랙 정리 시각
+    private float nextRequestTime; // 다음 요청을 보내도 되는 시각. 요청이 받아들여졌을 때만 미룬다
+    private System.Func<float> clock = () => Time.time; // 테스트에서 바꿀 수 있게 분리
     private long nextFrameId = 1;
     // 탐지 입력 끊김은 결과가 마지막으로 도착한 뒤 지난 시간을 최근 탐지 간격과 비교해서 정한다.
     // 폰에서는 탐지 한 번이 2초 가까이 걸려(B-9), 캡처 시각과 고정 기준으로 재면 결과가 계속 와도 끊김이 된다.
@@ -140,10 +144,11 @@ public class OnDeviceDetector : MonoBehaviour
         UpdateAllDistances();
         worldTracker.ExtrapolateLostTracks(realDelta); // 매 프레임, Lost 상태 동적 트랙 위치 예측
 
-        if (Time.time < nextInferTime) return;
-        nextInferTime = Time.time + inferInterval;
+        RequestDetectionWhenFree();
 
-        if (detector != null && detector.IsReady) detector.TryRequest(nextFrameId++);
+        if (clock() < nextInferTime) return;
+        nextInferTime = clock() + inferInterval;
+
         UpdatePreview();
 
         // 매 추론 사이클마다, 오래되거나 너무 멀어진 트랙을 정리한다. 탐지가 실패해도 정리는 계속한다.
@@ -157,6 +162,18 @@ public class OnDeviceDetector : MonoBehaviour
                 if (t.labelObj != null) Destroy(t.labelObj);
             }
         );
+    }
+
+    // 탐지기가 비면 바로 다음 요청을 보낸다(#125). 바빠서 거절된 틱까지 써 버리면, 빠른 폰에서는 결과가 온 뒤
+    // 다음 틱까지 약 0.4초를 쉬었다(#124 측정: 한 주기 0.6초인데 간격 1.03초). 요청 사이는 inferInterval만큼 띄운다.
+    // 대신 빠른 폰은 쉬는 시간이 줄어 GPU를 더 오래 쓴다. 발열은 오래 돌려 보며 확인한다(B-13).
+    private void RequestDetectionWhenFree()
+    {
+        if (detector == null || !detector.IsReady || clock() < nextRequestTime) return;
+        if (!detector.TryRequest(nextFrameId)) return; // 이전 요청이 안 끝났다. 다음 프레임에 다시 본다
+
+        nextFrameId++;
+        nextRequestTime = clock() + inferInterval;
     }
 
     private void HandleFrame(DetectionFrame frame)
