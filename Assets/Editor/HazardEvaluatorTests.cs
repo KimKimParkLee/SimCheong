@@ -294,7 +294,7 @@ public class HazardEvaluatorTests
         for (int i = 0; i < FramesPerCycle; i++)
         {
             now += FrameTime;
-            tracker.ExtrapolateLostTracks(FrameTime);
+            tracker.ExtrapolateMovingTracks(FrameTime);
             if (track == null) continue;
 
             HazardDecision decision = EvaluateWithHold(track);
@@ -317,7 +317,7 @@ public class HazardEvaluatorTests
         for (int i = 0; i < FramesPerCycle; i++)
         {
             now += FrameTime;
-            tracker.ExtrapolateLostTracks(FrameTime);
+            tracker.ExtrapolateMovingTracks(FrameTime);
         }
     }
 

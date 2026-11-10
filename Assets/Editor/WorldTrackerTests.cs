@@ -3,7 +3,7 @@ using NUnit.Framework;
 using UnityEngine;
 
 // #36(B-6): 합성 관측으로 WorldTracker의 차량 추적을 검증한다. 모델 추론, AR, 씬은 실행하지 않는다.
-// 실제 파이프라인처럼 매 프레임 Lost 트랙을 예측 이동하고, 추론 주기마다 관측과 정리를 실행한다.
+// 실제 파이프라인처럼 매 프레임 움직이는 트랙을 예측 이동하고, 추론 주기마다 관측과 정리를 실행한다.
 public class WorldTrackerTests
 {
     private const float InferInterval = 0.3f;
@@ -507,6 +507,118 @@ public class WorldTrackerTests
         Assert.IsFalse(track.BehavesStatic);
     }
 
+    // #143: 11/10 실외에서 걷는 사람의 트랙이 1~2m 뒤처졌다. 다음 관측까지 위치가 멈춰 있었고, 탐지 지연을 보정하지 않았다.
+    // 탐지 간격 0.5초, 캡처부터 결과까지 0.4초(Flip5 실외)로 흉내 낸다.
+    private const float LatencyInterval = 0.5f;
+    private const float Latency = 0.4f;
+
+    [Test]
+    public void WalkingPersonPositionKeepsUpDespiteDetectionLatency()
+    {
+        float t0 = now;
+        Vector3 start = new Vector3(0f, 0f, 4f);
+        Vector3 velocity = Vector3.forward * WalkingSpeed;
+        float worst = 0f;
+        RunWithLatency("person", t => start + velocity * (t - t0), 12, t => Vector3.zero, (cycle, t) =>
+        {
+            if (cycle < 8) return; // 속도를 알아 가는 처음 몇 번은 뺀다
+            worst = Mathf.Max(worst, Vector3.Distance(SingleTrack().position, start + velocity * (t - t0)));
+        });
+
+        Assert.That(worst, Is.LessThan(0.3f), "걷는 사람의 트랙이 지금 위치보다 뒤처졌다.");
+        Assert.AreEqual(12, SingleTrack().hitCount);
+    }
+
+    // 다가오는 차가 실제보다 멀리 있는 것으로 계산되면 경고가 늦는다. 30km/h면 0.4초에 3.3m다.
+    [Test]
+    public void ApproachingCarPositionKeepsUpDespiteDetectionLatency()
+    {
+        float t0 = now;
+        Vector3 start = new Vector3(0f, 0f, 25f);
+        Vector3 velocity = Vector3.back * (30f * KmhToMs);
+        float worst = 0f;
+        RunWithLatency("car", t => start + velocity * (t - t0), 5, t => Vector3.zero, (cycle, t) =>
+        {
+            if (cycle < 3) return;
+            worst = Mathf.Max(worst, Vector3.Distance(SingleTrack().position, start + velocity * (t - t0)));
+        });
+
+        Assert.That(worst, Is.LessThan(0.5f), "다가오는 차의 트랙이 실제보다 멀리 있다.");
+    }
+
+    // #121 회귀: 지연을 보정해도, 흔들리는 서 있는 사람은 제자리 근처에 있고 멈춘 것으로 봐야 한다.
+    [Test]
+    public void StandingPersonWithJitterStaysInPlaceDespiteDetectionLatency()
+    {
+        float t0 = now;
+        Vector3 spot = new Vector3(0f, 0f, 3.5f);
+        float worst = 0f;
+        RunWithLatency("person", t => spot + Vector3.forward * (Mathf.RoundToInt((t - t0) / LatencyInterval) % 2 == 0 ? -0.35f : 0.35f), 10, t => Vector3.zero,
+            (cycle, t) =>
+            {
+                if (tracker.GetAllTracks().Count == 0) return; // 첫 결과가 오기 전
+                worst = Mathf.Max(worst, Vector3.Distance(SingleTrack().position, spot));
+            });
+
+        Assert.IsTrue(SingleTrack().BehavesStatic);
+        Assert.That(worst, Is.LessThan(0.6f), "서 있는 사람의 트랙이 흔들림보다 크게 움직였다.");
+    }
+
+    // 11/10 실외 person#208: 같은 방향으로 약 3m 앞서 걷던 사람이 30초 동안 0~1m로 계산돼 "바로 앞" 위험이 났다.
+    [Test]
+    public void PersonWalkingAheadOfUserStaysAheadAndIsNotImminent()
+    {
+        var playerObject = new GameObject("#143 Player");
+        try
+        {
+            Transform player = playerObject.transform;
+            float t0 = now;
+            Vector3 velocity = Vector3.forward * WalkingSpeed;
+            System.Func<float, Vector3> playerAt = t => velocity * (t - t0);
+            float nearest = float.MaxValue;
+            bool imminent = false;
+            RunWithLatency("person", t => new Vector3(0f, 0f, 3f) + velocity * (t - t0), 16, playerAt, (cycle, t) =>
+            {
+                player.position = playerAt(t);
+                if (cycle < 6) return;
+                WorldTrack track = SingleTrack();
+                nearest = Mathf.Min(nearest, Vector3.Distance(track.position, player.position));
+                imminent |= HazardEvaluator.Evaluate(track, player, 15f, 2f, 5f) == HazardDecision.Imminent;
+            });
+
+            Assert.That(nearest, Is.GreaterThan(2.5f), "3m 앞서 걷는 사람이 가깝게 계산됐다.");
+            Assert.IsFalse(imminent, "같은 방향으로 앞서 걷는 사람은 다가오지 않는다.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
+    }
+
+    // 주기 시작에 캡처하고 Latency 뒤에 결과를 반영한다. 매 프레임 움직이는 트랙을 예측 이동하고, 주기 시작마다 정리한다.
+    // onFrame은 매 프레임 (주기 번호, 지금 시각)으로 불린다.
+    private void RunWithLatency(string label, System.Func<float, Vector3> truePosition, int cycles,
+        System.Func<float, Vector3> playerPosition, System.Action<int, float> onFrame)
+    {
+        const int frames = 10;
+        float frameTime = LatencyInterval / frames;
+        int arrivalFrame = Mathf.RoundToInt(Latency / frameTime);
+        bool isStatic = ObstaclePlacer.IsStaticClass(label);
+        for (int cycle = 0; cycle < cycles; cycle++)
+        {
+            tracker.UpdateStatesAndRemove(RemovalDistance, playerPosition(now), removed.Add);
+            float capturedAt = now;
+            Vector3 observed = truePosition(capturedAt);
+            for (int frame = 1; frame <= frames; frame++)
+            {
+                now += frameTime;
+                tracker.ExtrapolateMovingTracks(frameTime);
+                if (frame == arrivalFrame) tracker.Update(label, observed, isStatic, playerPosition(now), now - capturedAt);
+                onFrame(cycle, now);
+            }
+        }
+    }
+
     private void UseSlowDetection()
     {
         cycleTime = PhoneInterval;
@@ -528,7 +640,7 @@ public class WorldTrackerTests
         for (int i = 0; i < FramesPerCycle; i++)
         {
             now += frameTime;
-            tracker.ExtrapolateLostTracks(frameTime);
+            tracker.ExtrapolateMovingTracks(frameTime);
         }
 
         foreach (var observation in observations)

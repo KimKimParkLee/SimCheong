@@ -695,7 +695,7 @@ public class HazardEventPublisherTests
         for (int i = 0; i < frames; i++)
         {
             now += frameTime;
-            tracker.ExtrapolateLostTracks(frameTime);
+            tracker.ExtrapolateMovingTracks(frameTime);
             publisher.Tick(tracker.GetAllTracks(), player, HallwayLength, HallwayHalfWidth, StaticImminentDistance, HoldSeconds, now, now + RealtimeOffset, inputStale, trackingLost);
         }
     }

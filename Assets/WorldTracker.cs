@@ -126,6 +126,9 @@ public class WorldTracker
 
     private const float maxPedestrianSpeed = 2.5f; // 사람 등 차량이 아닌 동적 물체의 최고 속도(m/s, 빠른 걸음~가벼운 달리기)
 
+    // 탐지 지연을 이보다 길게 보정하지 않는다. 입력 끊김 기준과 같은 3초(기준 간격 × 6배)다(#143).
+    private const float MaxObservationAge = referenceDetectionInterval * maxIntervalScale;
+
     // 차량은 추론 한 주기에도 고정 게이팅(1.2m)보다 멀리 움직이므로 속도를 반영해 판단한다.
     private const float maxVehicleSpeed = 17f; // 물리적으로 같은 차로 볼 수 있는 최고 속도(m/s, 약 60km/h)
     private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
@@ -168,7 +171,8 @@ public class WorldTracker
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
     /// 매칭 안 되면 새 트랙을 만든다.
     /// </summary>
-    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos)
+    /// <param name="observationAge">관측(캡처)부터 지금까지 걸린 시간(초). 움직이는 물체는 그만큼 앞당겨 지금 위치와 섞는다(#143).</param>
+    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f)
     {
         float now = clock();
         float gate = isStatic ? staticGating : dynamicGating;
@@ -198,6 +202,7 @@ public class WorldTracker
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
             // 예측이 정확할수록 "가만히 있었다"로 잘못 판정된다.
             // 사람은 위치 흔들림을 견디는 별도 판정을 쓴다(#121).
+            bool wasBehavingStatic = best.BehavesStatic;
             if (!isFastVehicle && !isStatic)
             {
                 UpdatePedestrianStillness(best, measuredPos, playerPos, now);
@@ -247,9 +252,22 @@ public class WorldTracker
                         best.velocity = Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
                     }
 
+                    // #143: position은 ExtrapolateMovingTracks가 매 프레임 속도로 옮겨 둔 지금 위치다.
+                    // 관측은 캡처 시점 위치라, 탐지에 걸린 시간만큼 앞당겨서 섞는다. 그대로 섞으면 걷는 사람이 1~2m 뒤처져서
+                    // 앞서 걷는 사람은 "바로 앞"으로, 다가오는 사람·차는 실제보다 멀게 계산됐다.
+                    // 사람은 위치 흔들림으로 속도가 튈 수 있어서 앞당길 때만 최고 속도로 자른다.
+                    Vector3 compensationVelocity = isFastVehicle ? best.velocity : Vector3.ClampMagnitude(best.velocity, maxPedestrianSpeed);
+                    Vector3 current = measuredPos + compensationVelocity * Mathf.Clamp(observationAge, 0f, MaxObservationAge);
                     float lerpFactor = isFastVehicle ? 0.8f : 0.5f;
-                    best.position = Vector3.Lerp(best.position, measuredPos, lerpFactor);
+                    best.position = Vector3.Lerp(best.position, current, lerpFactor);
                 }
+            }
+            else if (!isStatic && !wasBehavingStatic)
+            {
+                // #143: 방금 멈춘 것으로 판정됐다. 서서히 멈추면 속도 추정이 늦게 줄어서, 매 프레임 남은 속도로 옮긴 위치가
+                // 실제보다 앞서 있다. 그대로 고정하면 다음 관측과 어긋나 멈춤이 바로 풀리므로 관측 기준으로 맞춘다.
+                // 차는 직전 관측과 0.3m 안이라 관측 위치로, 사람은 흔들림을 평균 낸 기준점으로 맞춘다.
+                best.position = isFastVehicle ? measuredPos : best.stillAnchor;
             }
 
             // 동적 물체만 이동 이력을 쌓는다 (정적은 안 움직이니 의미 없음).
@@ -451,19 +469,20 @@ public class WorldTracker
     }
 
     /// <summary>
-    /// 매 프레임 호출: 탐지가 끊겨 Lost 상태인 동적 트랙을, 마지막으로 추정된 속도로
-    /// 계속 이동시킨다. "이 사람/차는 하던 대로 계속 움직이고 있을 것"이라는 가정 -
-    /// 그 자리에 얼려두는 대신, 실제로 있을 법한 위치를 계속 추정해서 화면에 반영한다.
-    /// 이렇게 하면 탐지가 다시 잡혔을 때도, 예측 위치가 실제 위치와 가까워
+    /// 매 프레임 호출: 움직이는 동적 트랙을 마지막으로 추정된 속도로 계속 이동시킨다.
+    /// "이 사람/차는 하던 대로 계속 움직이고 있을 것"이라는 가정 - 다음 관측까지 그 자리에 얼려두는 대신,
+    /// 지금 있을 법한 위치를 추정해서 판정과 화면에 반영한다.
+    /// 예전에는 Lost 트랙만 옮겨서, 매번 탐지되는 걷는 사람은 다음 관측까지 위치가 멈춰 있었다(#143).
+    /// 탐지가 끊겨 Lost가 된 뒤에도 같은 방식으로 옮기므로, 다시 잡혔을 때 예측 위치가 실제 위치와 가까워
     /// 자연스럽게 같은 트랙으로 이어진다.
     /// </summary>
-    public void ExtrapolateLostTracks(float deltaTime)
+    public void ExtrapolateMovingTracks(float deltaTime)
     {
         foreach (var t in tracks)
         {
             // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
+            // 한 번만 본 트랙은 속도가 0이라 움직이지 않는다.
             if (t.BehavesStatic) continue;
-            if (t.state != WorldTrackState.Lost) continue;
             t.position += t.velocity * deltaTime;
         }
     }

@@ -92,6 +92,10 @@ public class DetectionFrameProcessor
     {
         if (frame.Results == null || frame.ImageSize.x <= 0 || frame.ImageSize.y <= 0) return;
 
+        // 결과는 캡처 시점의 위치다. 탐지에 걸린 시간만큼 추적기가 움직이는 물체를 앞당겨 쓴다(#143).
+        // 결과는 탐지가 끝난 프레임에 바로 들어오므로 완료 시각 - 캡처 시각이 지금까지 걸린 시간이다.
+        float observationAge = Mathf.Max(0f, (float)(frame.CompletedAtSeconds - frame.CapturedAtSeconds));
+
         for (int i = 0; i < frame.Results.Count; i++)
         {
             DetectionResult result = frame.Results[i];
@@ -110,7 +114,7 @@ public class DetectionFrameProcessor
             SampleGround(frame, result.Bounds, heightPixels);
             if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
 
-            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition);
+            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge);
             onObserved?.Invoke(track);
         }
     }
