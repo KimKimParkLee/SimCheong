@@ -85,6 +85,13 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         if (mainARUI != null) mainARUI.SetActive(false);
 
         detector.enabled = false; // 로딩이 끝나기 전까지 확실히 꺼둔다
+        // 실험(A-13): bench_no_anchor 파일이 있으면 로딩 중에도 탐지기를 켜서 추론 시간만 잰다(OnDeviceDetector가 결과는 버린다).
+        try
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")))
+                detector.enabled = true;
+        }
+        catch (System.Exception) { }
 
         StartCoroutine(WaitForAnchorThenStart());
     }

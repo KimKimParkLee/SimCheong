@@ -173,6 +173,42 @@ public class OnDeviceDetectorTests
         Assert.Throws<System.InvalidOperationException>(() => fake.Complete(DetectionStatus.Success), "요청은 한 번만 들어가야 한다.");
     }
 
+    // #125: 탐지기가 바빠 거절된 틱을 써 버리면 끝난 뒤 다음 틱까지 쉬었다. 끝나자마자 다음 요청이 나가야 한다.
+    [Test]
+    public void RequestsAgainAsSoonAsBusyDetectorFinishes()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.5f);
+
+        Invoke("Update"); // 10.0초: 첫 요청
+        now = 10.5f;
+        Invoke("Update"); // 아직 바빠서 거절된다
+        now = 10.6f;
+        fake.Complete(DetectionStatus.Success);
+        Invoke("Update"); // 끝나자마자 다음 요청
+
+        Assert.AreEqual(2, fake.RequestCount);
+    }
+
+    [Test]
+    public void KeepsMinimumIntervalBetweenRequests()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.5f);
+        fake.RespondImmediately = true;
+
+        Invoke("Update"); // 10.0초: 요청하고 바로 끝난다
+        now = 10.3f;
+        Invoke("Update");
+        Assert.AreEqual(1, fake.RequestCount, "0.5초가 지나기 전에는 요청하지 않는다.");
+
+        now = 10.5f;
+        Invoke("Update");
+        Assert.AreEqual(2, fake.RequestCount);
+    }
+
     // 탐지가 끊겨도 오래된 트랙 정리는 계속돼야 한다.
     [Test]
     public void TracksAreStillCleanedUpWhenDetectorFails()
