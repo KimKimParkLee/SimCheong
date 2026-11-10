@@ -88,9 +88,14 @@ public class OnDeviceDetector : MonoBehaviour
     /// <summary>탐지기를 거치지 않고 트래커에 위치를 넣는 쪽(FakeHazardDriver)이 입력이 살아 있다고 알린다.</summary>
     public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
 
+    bool benchWithoutAnchor;
+
     void Awake()
     {
         processor = new DetectionFrameProcessor(worldTracker, CastToGround, ApplyVisuals);
+        try { benchWithoutAnchor = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")); }
+        catch (System.Exception) { benchWithoutAnchor = false; }
+        if (benchWithoutAnchor) Debug.Log("[OnDeviceDetector] 실험: 위치 정렬 전에도 탐지만 돌림(bench_no_anchor)");
 
         if (detector == null) detector = objectDetector as IObjectDetector ?? GetComponent<IObjectDetector>();
         if (detector == null)
@@ -117,7 +122,16 @@ public class OnDeviceDetector : MonoBehaviour
         float realDelta = lastFrameRealtime.HasValue ? (float)(realtimeNow - lastFrameRealtime.Value) : 0f;
         lastFrameRealtime = realtimeNow;
 
-        if (!geoAnchorController.IsAnchored) return; // GPS/방향 정렬이 끝나기 전엔 return
+        if (!geoAnchorController.IsAnchored) // GPS/방향 정렬이 끝나기 전엔 return
+        {
+            // 실험(A-13): 앱 저장 폴더에 bench_no_anchor 파일이 있으면 정렬 전에도 탐지만 돌려 추론 시간을 잰다. 결과는 버린다.
+            if (benchWithoutAnchor && Time.time >= nextInferTime && detector != null && detector.IsReady)
+            {
+                nextInferTime = Time.time + inferInterval;
+                detector.TryRequest(nextFrameId++);
+            }
+            return;
+        }
 
         if (!lastInputSeconds.HasValue) MarkInputAlive(); // 지금부터 입력이 끊긴 시간을 잰다
 
@@ -148,6 +162,8 @@ public class OnDeviceDetector : MonoBehaviour
     private void HandleFrame(DetectionFrame frame)
     {
         // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
+        if (!geoAnchorController.IsAnchored) return; // 실험(A-13) 정렬 전 탐지: 시간만 재고 결과는 버린다
+
         // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
         RecordArrival(frame.CompletedAtSeconds);
         RecordCustomArrival(frame);
