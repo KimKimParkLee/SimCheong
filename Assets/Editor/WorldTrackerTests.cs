@@ -529,26 +529,9 @@ public class WorldTrackerTests
         Assert.AreEqual(12, SingleTrack().hitCount);
     }
 
-    // 다가오는 차가 실제보다 멀리 있는 것으로 계산되면 경고가 늦는다. 30km/h면 0.4초에 3.3m다.
-    // 차는 세 번째 관측부터 예측하므로(주차된 차의 가짜 속도 때문) 그 뒤 두 번의 관측 뒤를 본다.
-    [Test]
-    public void ApproachingCarPositionKeepsUpDespiteDetectionLatency()
-    {
-        float t0 = now;
-        Vector3 start = new Vector3(0f, 0f, 28f);
-        Vector3 velocity = Vector3.back * (30f * KmhToMs);
-        float worst = 0f;
-        RunWithLatency("car", t => start + velocity * (t - t0), 6, t => Vector3.zero, (cycle, t) =>
-        {
-            if (cycle < 4) return;
-            worst = Mathf.Max(worst, Vector3.Distance(SingleTrack().position, start + velocity * (t - t0)));
-        });
-
-        Assert.That(worst, Is.LessThan(0.5f), "다가오는 차의 트랙이 실제보다 멀리 있다.");
-    }
-
     // 11/10 실외: 걸으면서 주차된 차 옆을 지나가면 보이는 차 바닥 지점이 사용자를 따라 미끄러져 차가 걷는 속도로 움직이는 것처럼 보였다.
-    // 그 속도로 예측하면 트랙이 차보다 앞으로 나가 사용자 쪽으로 끌려왔다. 차 몸체(옆 1.8m, 앞 4~8.5m) 근처에 있어야 한다.
+    // 그 속도로 예측하면 트랙이 차보다 앞으로 나가 사용자 쪽으로 끌려왔다. 보이는 중인 차는 예측하지 않으므로
+    // 차 몸체(옆 1.8m, 앞 4~8.5m) 근처에 있어야 한다. 다가오는 차의 지연 보정은 주차된 차와 가르는 기준을 정한 뒤에 넣는다.
     [Test]
     public void WalkingPastParkedCarDoesNotPullTrackAhead()
     {
@@ -568,7 +551,7 @@ public class WorldTrackerTests
     }
 
     // 11/10 실외 car#61: 주차된 차의 두 번째 관측이 2m 튀어서, 그 속도(4m/s)로 예측한 트랙이 관측보다 3.7m 사용자 쪽으로 왔다.
-    // 두 번만 본 차의 속도는 믿지 않는다.
+    // 보이는 중인 차는 그 속도로 예측하지 않는다.
     [Test]
     public void ParkedCarJumpOnSecondObservationIsNotPredicted()
     {
