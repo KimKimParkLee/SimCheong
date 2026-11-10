@@ -138,7 +138,7 @@ public class OnDeviceDetector : MonoBehaviour
         // 라벨에 표시되는 거리 숫자는, 추론 주기와 무관하게 매 프레임 갱신해서
         // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
         UpdateAllDistances();
-        worldTracker.ExtrapolateLostTracks(realDelta); // 매 프레임, Lost 상태 동적 트랙 위치 예측
+        worldTracker.ExtrapolateMovingTracks(realDelta); // 매 프레임, 움직이는 동적 트랙 위치 예측(#143)
 
         RequestDetectionWhenFree();
 

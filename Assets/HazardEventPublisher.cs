@@ -171,7 +171,7 @@ public class HazardEventPublisher : IHazardEventSource
         if (trackingLost) return HazardEvidence.Stale;
         if (inputStale) return track.BehavesStatic ? HazardEvidence.Lost : HazardEvidence.Stale;
 
-        // Lost인 트랙 중 움직이던 것만 WorldTracker.ExtrapolateLostTracks가 위치를 예측해 옮긴다.
+        // 움직이는 트랙은 WorldTracker.ExtrapolateMovingTracks가 매 프레임 옮긴다. Lost면 관측 없이 예측만 한 위치다.
         if (track.state == WorldTrackState.Lost) return track.BehavesStatic ? HazardEvidence.Lost : HazardEvidence.Predicted;
         float maxAge = DetectionFrameProcessor.IsCustomModelLabel(track.label)
             ? Mathf.Max(ObservedMaxAgeSeconds, CustomObservedMaxAgeSeconds)

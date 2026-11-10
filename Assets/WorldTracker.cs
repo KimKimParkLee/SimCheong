@@ -126,6 +126,9 @@ public class WorldTracker
 
     private const float maxPedestrianSpeed = 2.5f; // 사람 등 차량이 아닌 동적 물체의 최고 속도(m/s, 빠른 걸음~가벼운 달리기)
 
+    // 탐지 지연을 이보다 길게 보정하지 않는다. 입력 끊김 기준과 같은 3초(기준 간격 × 6배)다(#143).
+    private const float MaxObservationAge = referenceDetectionInterval * maxIntervalScale;
+
     // 차량은 추론 한 주기에도 고정 게이팅(1.2m)보다 멀리 움직이므로 속도를 반영해 판단한다.
     private const float maxVehicleSpeed = 17f; // 물리적으로 같은 차로 볼 수 있는 최고 속도(m/s, 약 60km/h)
     private const float vehicleGateSpeedMargin = 0.5f; // 감속·회전으로 예측이 빗나가는 만큼 속도에 비례해 허용
@@ -168,7 +171,8 @@ public class WorldTracker
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
     /// 매칭 안 되면 새 트랙을 만든다.
     /// </summary>
-    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos)
+    /// <param name="observationAge">관측(캡처)부터 지금까지 걸린 시간(초). 움직이는 물체는 그만큼 앞당겨 지금 위치와 섞는다(#143).</param>
+    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f)
     {
         float now = clock();
         float gate = isStatic ? staticGating : dynamicGating;
@@ -198,6 +202,7 @@ public class WorldTracker
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
             // 예측이 정확할수록 "가만히 있었다"로 잘못 판정된다.
             // 사람은 위치 흔들림을 견디는 별도 판정을 쓴다(#121).
+            bool wasBehavingStatic = best.BehavesStatic;
             if (!isFastVehicle && !isStatic)
             {
                 UpdatePedestrianStillness(best, measuredPos, playerPos, now);
@@ -244,12 +249,27 @@ public class WorldTracker
                         // 직전 관측과 비교한다. 스무딩된 position은 걷는 동안 한 걸음만큼 뒤처져서 속도가 약 2배로 나온다.
                         Vector3 rawVelocity = (measuredPos - best.lastMeasuredPosition) / dt;
                         // 순간 노이즈로 속도가 크게 튀는 걸 막기 위해 부드럽게 갱신
-                        best.velocity = Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
+                        // #143 리뷰: 보이는 중에도 매 프레임 이 속도로 옮기므로 사람의 최고 속도로 잘라 저장한다.
+                        // 바닥 지점이 0.5m만 튀어도 순간 속도가 커지고, 탐지 간격이 짧을수록(CPU, #149) 더 커진다.
+                        best.velocity = Vector3.ClampMagnitude(Vector3.Lerp(best.velocity, rawVelocity, 0.5f), maxPedestrianSpeed);
                     }
 
+                    // #143: position은 ExtrapolateMovingTracks가 매 프레임 속도로 옮겨 둔 지금 위치다.
+                    // 관측은 캡처 시점 위치라, 탐지에 걸린 시간만큼 앞당겨서 섞는다. 그대로 섞으면 걷는 사람이 1~2m 뒤처져서
+                    // 앞서 걷는 사람은 "바로 앞"으로, 다가오는 사람·차는 실제보다 멀게 계산됐다.
+                    // 사람 속도는 위에서 최고 속도로 잘라 두었다. 차는 앞당기지 않는다(PredictsCurrentPosition).
+                    Vector3 current = measuredPos;
+                    if (PredictsCurrentPosition(label))
+                        current += best.velocity * Mathf.Clamp(observationAge, 0f, MaxObservationAge);
                     float lerpFactor = isFastVehicle ? 0.8f : 0.5f;
-                    best.position = Vector3.Lerp(best.position, measuredPos, lerpFactor);
+                    best.position = Vector3.Lerp(best.position, current, lerpFactor);
                 }
+            }
+            else if (!isStatic && !wasBehavingStatic && PredictsCurrentPosition(label))
+            {
+                // #143: 방금 멈춘 것으로 판정됐다. 서서히 멈추면 속도 추정이 늦게 줄어서, 매 프레임 남은 속도로 옮긴 위치가
+                // 실제보다 앞서 있을 수 있다. 그대로 고정하면 다음 관측과 어긋나므로 흔들림을 평균 낸 기준점으로 맞춘다.
+                best.position = best.stillAnchor;
             }
 
             // 동적 물체만 이동 이력을 쌓는다 (정적은 안 움직이니 의미 없음).
@@ -451,20 +471,29 @@ public class WorldTracker
     }
 
     /// <summary>
-    /// 매 프레임 호출: 탐지가 끊겨 Lost 상태인 동적 트랙을, 마지막으로 추정된 속도로
-    /// 계속 이동시킨다. "이 사람/차는 하던 대로 계속 움직이고 있을 것"이라는 가정 -
-    /// 그 자리에 얼려두는 대신, 실제로 있을 법한 위치를 계속 추정해서 화면에 반영한다.
-    /// 이렇게 하면 탐지가 다시 잡혔을 때도, 예측 위치가 실제 위치와 가까워
+    /// 매 프레임 호출: 움직이는 동적 트랙을 마지막으로 추정된 속도로 계속 이동시킨다.
+    /// "이 사람/차는 하던 대로 계속 움직이고 있을 것"이라는 가정 - 다음 관측까지 그 자리에 얼려두는 대신,
+    /// 지금 있을 법한 위치를 추정해서 판정과 화면에 반영한다.
+    /// 예전에는 Lost 트랙만 옮겨서, 매번 탐지되는 걷는 사람은 다음 관측까지 위치가 멈춰 있었다(#143).
+    /// 탐지가 끊겨 Lost가 된 뒤에도 같은 방식으로 옮기므로, 다시 잡혔을 때 예측 위치가 실제 위치와 가까워
     /// 자연스럽게 같은 트랙으로 이어진다.
     /// </summary>
-    public void ExtrapolateLostTracks(float deltaTime)
+    public void ExtrapolateMovingTracks(float deltaTime)
     {
         foreach (var t in tracks)
         {
             // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
+            // 한 번만 본 트랙은 속도가 0이라 움직이지 않는다.
             if (t.BehavesStatic) continue;
-            if (t.state != WorldTrackState.Lost) continue;
+            // 탐지가 끊긴(Lost) 트랙은 예전처럼 항상 예측한다(#112). 보이는 중인 차는 옮기지 않는다(PredictsCurrentPosition).
+            if (t.state != WorldTrackState.Lost && !PredictsCurrentPosition(t.label)) continue;
             t.position += t.velocity * deltaTime;
         }
     }
+
+    // 보이는 중인 트랙의 지금 위치를 속도로 예측하고 탐지 지연을 보정할지(#143). 사람만 한다.
+    // 11/10 실외에서 걸으면서 주차된 차 옆을 지나가면, 보이는 차 바닥 지점이 차 앞뒤로 미끄러져 차가 움직이는 것처럼 보였다.
+    // 그 속도로 예측하면 주차된 차가 사용자 쪽으로 1.5~3.7m 끌려와 "바로 앞 자동차"가 났다. 3번 이상 보고 3m/s 이상일 때만
+    // 예측하게 해도 6번 중 2번 끌려왔다. 주차된 차와 다가오는 차를 가르는 기준을 정하기 전까지 차는 예전처럼 관측 위치를 쓴다.
+    private static bool PredictsCurrentPosition(string label) => !IsFastVehicle(label);
 }
