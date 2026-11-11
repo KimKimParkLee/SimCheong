@@ -123,6 +123,9 @@ public class HazardEventPublisherTests
 
         track.positionHistory.Add(position + Vector3.forward);
         track.positionHistory.Add(position);
+        // #145: 차는 관측 3번 이상 + 2m/s 이상일 때만 다가오는 것으로 본다. 이 테스트는 단계가 바뀌는 순간 바로 보내는지만 본다.
+        track.hitCount = HazardEvaluator.MinVehicleApproachHits;
+        track.velocity = Vector3.back * 3f;
         now += FrameTime;
         Tick();
 
@@ -347,7 +350,8 @@ public class HazardEventPublisherTests
         for (int cycle = 0; cycle < 6; cycle++)
         {
             RunFrames(tracker, framesPerCycle, inferInterval / framesPerCycle);
-            var (track, _) = tracker.Update("car", new Vector3(0f, 0f, 14f - 0.6f * cycle), false, player.position);
+            // 0.3초에 0.75m = 2.5m/s. #145에서 차는 2m/s 이상만 다가오는 것으로 봐서 경계값(2m/s)을 피했다.
+            var (track, _) = tracker.Update("car", new Vector3(0f, 0f, 14f - 0.75f * cycle), false, player.position);
             track.visualsSpawned = true;
             tracker.UpdateStatesAndRemove(30f, player.position, null);
         }
