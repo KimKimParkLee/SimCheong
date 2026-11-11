@@ -3081,7 +3081,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::OnDeviceDetector
   cameraManager: {fileID: 1926595009}
   cylinderPrefab: {fileID: 8643220625255485146, guid: 07f8ded789d104955bf9b21630e611ac, type: 3}
-  inferInterval: 0.5
+  inferInterval: 0.3
   stockConfThreshold: 0.5
   customConfThreshold: 0.7
   geoAnchorController: {fileID: 761129462}
