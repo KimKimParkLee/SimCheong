@@ -112,11 +112,16 @@ public class OnDeviceDetector : MonoBehaviour
     void OnEnable()
     {
         if (detector != null) detector.OnFrame += HandleFrame;
+
+        // 화면이 자동으로 꺼지면 앱이 일시정지되어 카메라·탐지·경고가 모두 멈춘다(#135).
+        // 사용자는 화면을 보지 않으므로 꺼진 줄 모르고 걷게 된다. 탐지가 도는 동안은 화면을 켜 둔다.
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
     }
 
     void OnDisable()
     {
         if (detector != null) detector.OnFrame -= HandleFrame;
+        Screen.sleepTimeout = SleepTimeout.SystemSetting;
     }
 
     void Update()

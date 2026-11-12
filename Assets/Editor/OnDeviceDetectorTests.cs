@@ -209,6 +209,19 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(2, fake.RequestCount);
     }
 
+    // #135: 화면이 자동으로 꺼지면 앱이 멈춰 경고가 끊긴다. 탐지가 도는 동안은 화면을 켜 두고, 꺼지면 시스템 설정으로 돌린다.
+    [Test]
+    public void KeepsScreenOnWhileEnabled()
+    {
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+
+        Invoke("OnDisable");
+        Assert.AreEqual(SleepTimeout.SystemSetting, Screen.sleepTimeout);
+
+        Invoke("OnEnable");
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+    }
+
     // 탐지가 끊겨도 오래된 트랙 정리는 계속돼야 한다.
     [Test]
     public void TracksAreStillCleanedUpWhenDetectorFails()
