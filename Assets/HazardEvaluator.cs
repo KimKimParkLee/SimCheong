@@ -63,6 +63,7 @@ public static class HazardEvaluator
     private static bool IsApproaching(WorldTrack track, Transform player)
     {
         if (track.positionHistory.Count < 2) return false;
+        if (WorldTracker.IsFastVehicle(track.label) && !HasTrustedVehicleMotion(track)) return false;
 
         Vector3 oldest = track.positionHistory[0];
         Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
@@ -71,6 +72,23 @@ public static class HazardEvaluator
         float distNew = Vector3.Distance(newest, player.position);
 
         return distNew < distOld - ApproachMargin(track, distNew);
+    }
+
+    // #145: 차는 여러 번 봤고 충분히 빠를 때만 "다가옴"으로 본다.
+    // 11/11 주차장 실외(5분 30초)에서 차 "위험"이 116번 시작됐는데 영상으로 보니 전부 주차된 차였다.
+    //   - 관측 2번짜리 차에 옆에 주차된 차 관측이 붙어 5m/s 넘게 찍혔다(24번). 한 번 본 차는 같은 차로 보는 범위가 넓다.
+    //   - 거의 안 움직이는 차도 위치가 0.2m만 흔들리면 다가오는 것이 됐다(1m/s 미만 39번).
+    //   - 걸으면서 지나갈 때 보이는 바닥 지점이 미끄러져 1~3m/s로 보였다(39번).
+    // 그 로그로 계산하면 이 기준에서 116번이 약 21번으로 준다. 대신 진짜 다가오는 차도 첫 위험이 관측 한 번 늦고,
+    // 2m/s보다 느린 차는 복도 안에서 주의(낮은 톤)로만 알린다. 서 있는 차가 가까우면 정적 물체처럼 위험이다(Evaluate).
+    public const int MinVehicleApproachHits = 3;
+    public const float MinVehicleApproachSpeed = 2f; // m/s, 약 7km/h
+
+    private static bool HasTrustedVehicleMotion(WorldTrack track)
+    {
+        Vector3 velocity = track.velocity;
+        velocity.y = 0f;
+        return track.hitCount >= MinVehicleApproachHits && velocity.magnitude >= MinVehicleApproachSpeed;
     }
 
     // 차량은 0.2m 그대로다. 사람은 위치 흔들림보다 크게 가까워져야 한다(#121).

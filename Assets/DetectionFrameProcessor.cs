@@ -65,6 +65,9 @@ public class DetectionFrameProcessor
         return false;
     }
 
+    /// <summary>custom 모델에서만 오는 경고 라벨인지(볼라드·계단). custom을 번갈아 돌리면 custom이 돈 프레임에만 관측된다(#139).</summary>
+    public static bool IsCustomModelLabel(string label) => label != null && relevantCustomLabels.Contains(label);
+
     /// <summary>
     /// 라벨별 최소 상자 대각선(픽셀). 이보다 작으면 너무 멀리서 잡힌 것이라 믿지 않는다.
     /// 차량류는 물리적으로 커서 멀어도 크게 잡히므로 기준을 낮춘다.
@@ -89,6 +92,10 @@ public class DetectionFrameProcessor
     {
         if (frame.Results == null || frame.ImageSize.x <= 0 || frame.ImageSize.y <= 0) return;
 
+        // 결과는 캡처 시점의 위치다. 탐지에 걸린 시간만큼 추적기가 움직이는 물체를 앞당겨 쓴다(#143).
+        // 결과는 탐지가 끝난 프레임에 바로 들어오므로 완료 시각 - 캡처 시각이 지금까지 걸린 시간이다.
+        float observationAge = Mathf.Max(0f, (float)(frame.CompletedAtSeconds - frame.CapturedAtSeconds));
+
         for (int i = 0; i < frame.Results.Count; i++)
         {
             DetectionResult result = frame.Results[i];
@@ -107,7 +114,7 @@ public class DetectionFrameProcessor
             SampleGround(frame, result.Bounds, heightPixels);
             if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
 
-            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition);
+            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge);
             onObserved?.Invoke(track);
         }
     }

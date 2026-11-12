@@ -22,6 +22,11 @@ public class HazardEventPublisher : IHazardEventSource
     // 라벨이 정적인 물체(볼라드 등)는 트래커가 Lost로 바꾸지 않아서 이 값으로 판단한다. 탐지가 느리면 HazardWarningManager가 늘린다.
     public float ObservedMaxAgeSeconds { get; set; } = 3f;
 
+    // custom 모델 라벨(볼라드·계단)은 custom이 돈 프레임에만 관측된다. custom을 번갈아 돌리면(B-11) 간격이 길어져서,
+    // 위 기준을 그대로 쓰면 custom 결과를 한 번만 놓쳐도 Lost가 된다. C는 Lost인 대상의 반복 안내를 하지 않는다(#139).
+    // ObservedMaxAgeSeconds보다 짧게 쓰지는 않는다. HazardWarningManager가 WorldTracker.CustomStillLostTimeoutSeconds로 채운다.
+    public float CustomObservedMaxAgeSeconds { get; set; } = 3f;
+
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly HashSet<int> trackIdsThisTick = new HashSet<int>();
     private readonly List<int> idsToClear = new List<int>();
@@ -166,9 +171,12 @@ public class HazardEventPublisher : IHazardEventSource
         if (trackingLost) return HazardEvidence.Stale;
         if (inputStale) return track.BehavesStatic ? HazardEvidence.Lost : HazardEvidence.Stale;
 
-        // Lost인 트랙 중 움직이던 것만 WorldTracker.ExtrapolateLostTracks가 위치를 예측해 옮긴다.
+        // 움직이는 트랙은 WorldTracker.ExtrapolateMovingTracks가 매 프레임 옮긴다. Lost면 관측 없이 예측만 한 위치다.
         if (track.state == WorldTrackState.Lost) return track.BehavesStatic ? HazardEvidence.Lost : HazardEvidence.Predicted;
-        return now - track.lastUpdateTime > ObservedMaxAgeSeconds ? HazardEvidence.Lost : HazardEvidence.Observed;
+        float maxAge = DetectionFrameProcessor.IsCustomModelLabel(track.label)
+            ? Mathf.Max(ObservedMaxAgeSeconds, CustomObservedMaxAgeSeconds)
+            : ObservedMaxAgeSeconds;
+        return now - track.lastUpdateTime > maxAge ? HazardEvidence.Lost : HazardEvidence.Observed;
     }
 
     // 판정의 복도 축과 같이 사용자 정면(player.forward)만 기준으로 삼는다. 오른쪽이 양수다.

@@ -128,14 +128,53 @@ public class HazardEvaluatorTests
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
     }
 
+    // 0.3초에 0.75m = 2.5m/s. 예전엔 2m/s로 쟀는데, #145에서 차는 2m/s 이상만 다가오는 것으로 봐서 경계값을 피했다.
     [Test]
     public void DistantApproachingVehicleIsStillImminent()
     {
         WorldTrack track = null;
-        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(0f, 0f, 14.5f - 0.6f * i));
+        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(0f, 0f, 14.5f - 0.75f * i));
 
         Assert.That(track.position.z, Is.GreaterThan(StaticImminentDistance));
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
+    }
+
+    // #145: 11/11 주차장에서 관측 2번짜리 차가 옆에 주차된 차 관측과 붙어 5m/s 넘게 찍혀 위험이 났다.
+    // 두 번만 본 차는 빨라 보여도 다가오는 것으로 보지 않고, 세 번째 관측부터 본다.
+    [Test]
+    public void VehicleSeenTwiceIsNotYetApproaching()
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 2; i++) track = Observe("car", new Vector3(0f, 0f, 12f - 2.5f * i));
+        Assert.AreEqual(2, track.hitCount);
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track), "두 번 본 차는 복도 안이면 주의까지만이다.");
+
+        track = Observe("car", new Vector3(0f, 0f, 7f));
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track), "세 번째 관측부터는 다가오는 차다.");
+    }
+
+    // #145: 주차된 차는 위치가 흔들려도 다가오는 것으로 보지 않는다. 예전엔 0.2m만 가까워져도 위험이었다.
+    [Test]
+    public void ParkedVehicleWithJitterIsNotApproaching()
+    {
+        WorldTrack track = null;
+        float[] jitter = { 0f, 0.3f, -0.3f, 0.3f, -0.3f };
+        foreach (float dz in jitter)
+        {
+            track = Observe("car", new Vector3(0f, 0f, 8f + dz));
+            Assert.AreNotEqual(HazardDecision.Imminent, Evaluate(track), $"흔들림 {dz}m에 위험이 났다.");
+        }
+    }
+
+    // #145: 2m/s보다 느린 차(주차장에서 천천히 빠지는 차)는 복도 안이면 주의로 알린다.
+    [Test]
+    public void SlowCreepingVehicleIsLowTone()
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 5; i++) track = Observe("car", new Vector3(0f, 0f, 9f - 0.4f * i)); // 약 1.3m/s
+
+        Assert.IsFalse(track.BehavesStatic);
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
     }
 
     [Test]
@@ -294,7 +333,7 @@ public class HazardEvaluatorTests
         for (int i = 0; i < FramesPerCycle; i++)
         {
             now += FrameTime;
-            tracker.ExtrapolateLostTracks(FrameTime);
+            tracker.ExtrapolateMovingTracks(FrameTime);
             if (track == null) continue;
 
             HazardDecision decision = EvaluateWithHold(track);
@@ -317,7 +356,7 @@ public class HazardEvaluatorTests
         for (int i = 0; i < FramesPerCycle; i++)
         {
             now += FrameTime;
-            tracker.ExtrapolateLostTracks(FrameTime);
+            tracker.ExtrapolateMovingTracks(FrameTime);
         }
     }
 

@@ -32,16 +32,19 @@ public static class SentisDetector
 
     // 비동기 추론이 한 프레임에 GPU로 넘길 레이어 수. CPU 시간(FrameBudgetSeconds)으로만 나누면 넘기는 일은 금방 끝나서
     // 한 프레임에 거의 모든 레이어가 넘어가고, GPU가 추론하는 약 0.9초 동안 화면을 못 그렸다(Buddy3).
-    // 직전 프레임이 TargetFrameSeconds보다 길면 반으로 줄이고, 여유가 있으면 하나씩 늘린다. 기기마다 알맞은 값을 스스로 찾는다.
+    // 직전 프레임이 TargetFrameSeconds보다 길면 반으로 줄이고, 여유가 있으면 조금씩(약 12%) 늘린다. 기기마다 알맞은 값을 스스로 찾는다.
+    // 상한은 두지 않는다(모델 레이어 297개보다 크게). 64로 막았을 때 빠른 폰 3대(Flip5, S24+, S23 Ultra)가 모두 상한에 닿아,
+    // 모델 하나를 4~6프레임에 나눠 기다리느라 탐지가 늦어졌다. 느린 폰(Buddy3)은 13~22개에 머물러 영향이 없다.
     const float TargetFrameSeconds = 1f / 15f;
     const int MinLayersPerFrame = 1;
-    const int MaxLayersPerFrame = 64;
+    const int MaxLayersPerFrame = 1024;
     static int layersPerFrame = 8;
     static int asyncRuns;
 
     // 비동기 추론의 결과 읽기가 이 시간 안에 끝나지 않으면 막고 받는다.
     // 읽기가 실패하면 IsReadbackRequestDone이 계속 false라서, 무한히 기다리지 않게 한다.
     const float ReadbackTimeoutSeconds = 2f;
+    const float WarmUpReadbackTimeoutSeconds = 30f; // 설치 직후 첫 워밍업은 셰이더 준비로 오래 걸린다(Flip5 약 25초)
 
     /// <summary>RunAsync의 결과. 코루틴은 값을 돌려줄 수 없어서 이 객체에 채운다.</summary>
     public class AsyncResult
@@ -69,6 +72,7 @@ public static class SentisDetector
         if (loadAttempted) return stockWorker != null;
         loadAttempted = true;
 
+        Debug.Log($"[SentisDetector] 모델 불러오기 시작 (앱 시작 후 {Time.realtimeSinceStartup:F1}초)");
         stockWorker = CreateWorker(StockModelPath, out int stockSize);
         customWorker = CreateWorker(CustomModelPath, out int customSize);
         if (stockWorker == null) Debug.LogError($"[SentisDetector] 기본 모델을 찾지 못함: Resources/{StockModelPath}");
@@ -92,13 +96,49 @@ public static class SentisDetector
     static Worker CreateWorker(string resourcePath, out int size)
     {
         size = DefaultInputSize;
+        float t0 = Time.realtimeSinceStartup;
         var asset = Resources.Load<ModelAsset>(resourcePath);
         if (asset == null) return null;
+        float t1 = Time.realtimeSinceStartup;
         Model model = ModelLoader.Load(asset);
         size = ReadInputSize(model);
-        // GPU 컴퓨트가 안 되는 기기(일부 구형 안드로이드)는 CPU로 돌린다
-        var backend = SystemInfo.supportsComputeShaders ? BackendType.GPUCompute : BackendType.CPU;
-        return new Worker(model, backend);
+        float t2 = Time.realtimeSinceStartup;
+        var backend = ChooseBackend();
+        var worker = new Worker(model, backend);
+        float t3 = Time.realtimeSinceStartup;
+
+        // 설치 직후 첫 실행에 앱 시작 직후 한 프레임이 8~9초 멈춘다(11/9 Buddy3, 워밍업 전). 어디서 드는지 폰에서 보려고 남긴다.
+        Debug.Log($"[SentisDetector] {resourcePath} 불러오기({backend}): 파일 {t1 - t0:F2}초, 모델 읽기 {t2 - t1:F2}초, Worker 만들기 {t3 - t2:F2}초");
+        return worker;
+    }
+
+    /// <summary>
+    /// 안드로이드는 CPU로 돌린다(A-14). Buddy3와 Flip5 모두 CPU가 2배 넘게 빨랐고 FPS·끊김·워밍업도 좋아졌다.
+    /// 안드로이드는 GPU를 화면 그리기·AR 카메라와 나눠 써서 GPU 추론이 오히려 느렸다.
+    /// 에디터 등 다른 곳은 GPU 컴퓨트를 쓰고, 컴퓨트가 안 되는 기기는 CPU로 돌린다.
+    /// 비교용: 앱 저장 폴더에 sentis_gpu 파일이 있으면 GPU로, sentis_cpu 파일이 있으면 CPU로 돌린다.
+    /// adb로 파일을 만들거나 지워서 다시 빌드하지 않고 두 방식을 비교한다.
+    /// </summary>
+    static BackendType ChooseBackend()
+    {
+        bool forceGpu = false, forceCpu = false;
+        try
+        {
+            forceGpu = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "sentis_gpu"));
+            forceCpu = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "sentis_cpu"));
+        }
+        catch (System.Exception) { }
+        bool isAndroid = Application.platform == RuntimePlatform.Android;
+        return ChooseBackend(isAndroid, SystemInfo.supportsComputeShaders, forceGpu, forceCpu);
+    }
+
+    /// <summary>백엔드 고르는 규칙. 테스트하려고 기기 정보와 분리했다.</summary>
+    public static BackendType ChooseBackend(bool isAndroid, bool supportsComputeShaders, bool forceGpu, bool forceCpu)
+    {
+        if (!supportsComputeShaders) return BackendType.CPU;
+        if (forceGpu) return BackendType.GPUCompute;
+        if (forceCpu) return BackendType.CPU;
+        return isAndroid ? BackendType.CPU : BackendType.GPUCompute;
     }
 
     /// <summary>모델 입력 shape(1x3xNxN)에서 N을 읽는다. 크기가 정해져 있지 않으면 기본값 640.</summary>
@@ -122,20 +162,45 @@ public static class SentisDetector
         foreach (Worker worker in new[] { stockWorker, customWorker })
         {
             if (worker == null) continue;
+            string name = worker == stockWorker ? "stock" : "custom";
 
             using (var input = new Tensor<float>(new TensorShape(1, 3, inputSize, inputSize)))
             {
-                float frameStart = Time.realtimeSinceStartup;
+                float scheduleStart = Time.realtimeSinceStartup;
+                float frameStart = scheduleStart;
+                float longestLayer = 0f;
                 IEnumerator layers = worker.ScheduleIterable(input);
-                while (layers.MoveNext())
+                while (true)
                 {
+                    float layerStart = Time.realtimeSinceStartup;
+                    bool more = layers.MoveNext();
+                    longestLayer = Mathf.Max(longestLayer, Time.realtimeSinceStartup - layerStart);
+                    if (!more) break;
                     if (Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
                     yield return null;
                     frameStart = Time.realtimeSinceStartup;
                 }
+                float scheduled = Time.realtimeSinceStartup - scheduleStart;
 
-                // GPU 작업이 끝날 때까지 기다린다. 첫 실행 비용은 대부분 앞에서 치렀고, 로딩 중이라 잠깐 멈춰도 괜찮다.
-                (worker.PeekOutput() as Tensor<float>)?.DownloadToArray();
+                // GPU 작업이 끝날 때까지 기다린다. 예전에는 여기서 막고 기다려서, 설치 직후 첫 실행(셰이더 준비)에 화면이 오래 멈췄다
+                // (11/9 Buddy3 한 프레임 8.9초, Flip5 약 25초). 앱에서는 결과를 비동기로 기다려 화면·소리가 멈추지 않게 한다.
+                // 에디터 테스트처럼 프레임이 돌지 않을 때는 예전처럼 막고 받는다.
+                float waitStart = Time.realtimeSinceStartup;
+                var output = worker.PeekOutput() as Tensor<float>;
+                if (output != null)
+                {
+                    if (Application.isPlaying)
+                    {
+                        output.ReadbackRequest();
+                        while (!output.IsReadbackRequestDone() && Time.realtimeSinceStartup - waitStart < WarmUpReadbackTimeoutSeconds)
+                            yield return null;
+                    }
+                    output.DownloadToArray();
+                }
+                float waited = Time.realtimeSinceStartup - waitStart;
+
+                // 첫 실행 비용이 레이어를 넘길 때(CPU) 드는지, GPU 결과를 기다릴 때 드는지 폰에서 보려고 남긴다.
+                Debug.Log($"[SentisDetector] 워밍업({name}): 레이어 넘기기 {scheduled:F1}초(가장 긴 레이어 {longestLayer:F2}초), 결과 기다림 {waited:F1}초");
             }
             yield return null;
         }
@@ -213,13 +278,14 @@ public static class SentisDetector
         }
     }
 
-    // 직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 하나 늘린다.
-    static void AdaptLayersPerFrame(float lastFrameSeconds)
+    static void AdaptLayersPerFrame(float lastFrameSeconds) => layersPerFrame = NextLayersPerFrame(layersPerFrame, lastFrameSeconds);
+
+    /// <summary>직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 약 12% 늘린다.</summary>
+    public static int NextLayersPerFrame(int current, float lastFrameSeconds)
     {
-        if (lastFrameSeconds > TargetFrameSeconds)
-            layersPerFrame = Mathf.Max(MinLayersPerFrame, layersPerFrame / 2);
-        else if (lastFrameSeconds < TargetFrameSeconds * 0.75f)
-            layersPerFrame = Mathf.Min(MaxLayersPerFrame, layersPerFrame + 1);
+        if (lastFrameSeconds > TargetFrameSeconds) return Mathf.Max(MinLayersPerFrame, current / 2);
+        if (lastFrameSeconds < TargetFrameSeconds * 0.75f) return Mathf.Min(MaxLayersPerFrame, current + Mathf.Max(1, current / 8));
+        return current;
     }
 
     /// <summary>
