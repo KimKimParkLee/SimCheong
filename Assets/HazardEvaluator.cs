@@ -21,7 +21,7 @@ public static class HazardEvaluator
     public static HazardDecision Evaluate(WorldTrack track, Transform player, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
     {
         bool inHallway = IsInHallway(track.position, player, hallwayLength, hallwayHalfWidth);
-        bool closeInHallway = inHallway && Vector3.Distance(track.position, player.position) <= staticImminentDistance;
+        bool closeInHallway = inHallway && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
 
         // 정적 물체: "복도 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
         // (안 움직이니까) - 대신 사용자가 그 자리로 다가가고 있는 셈이므로 거리로만 판단.
@@ -68,8 +68,8 @@ public static class HazardEvaluator
         Vector3 oldest = track.positionHistory[0];
         Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
 
-        float distOld = Vector3.Distance(oldest, player.position);
-        float distNew = Vector3.Distance(newest, player.position);
+        float distOld = HorizontalDistance(oldest, player.position);
+        float distNew = HorizontalDistance(newest, player.position);
 
         return distNew < distOld - ApproachMargin(track, distNew);
     }
@@ -113,13 +113,23 @@ public static class HazardEvaluator
         // 거의 안 움직였으면 방향 자체가 무의미하다. 사람은 위치 흔들림만큼은 움직여야 방향을 믿는다(#121).
         float minMovement = WorldTracker.IsFastVehicle(track.label)
             ? 0.3f
-            : Mathf.Max(0.3f, WorldTracker.PositionNoise(Vector3.Distance(newest, player.position)));
+            : Mathf.Max(0.3f, WorldTracker.PositionNoise(HorizontalDistance(newest, player.position)));
         if (movement.magnitude < minMovement) return false;
 
         Vector3 dir = movement.normalized;
         Vector3 projectedPos = newest + dir * 5f;
 
         return IsInHallway(projectedPos, player, hallwayLength, hallwayHalfWidth);
+    }
+
+    // 거리는 모두 수평으로 잰다. 위험 이벤트의 거리(HazardEventPublisher)와 같다(#132).
+    // 사용자 위치는 눈높이(약 1.6m)라 3D 거리로 재면 "5m 이내"가 수평 약 4.74m로 줄었다.
+    // 가까이서는 다가오는 만큼도 작게 계산됐다.
+    private static float HorizontalDistance(Vector3 a, Vector3 b)
+    {
+        a.y = 0f;
+        b.y = 0f;
+        return Vector3.Distance(a, b);
     }
 
     // 월드 좌표 하나가, 사용자 정면 기준 복도(사각형) 안에 있는지 판정.
