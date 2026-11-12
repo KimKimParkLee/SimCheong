@@ -56,6 +56,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         if (!geoAnchorController.IsAnchored) return;
 
         publisher.ObservedMaxAgeSeconds = worldTracker.StillLostTimeoutSeconds;
+        publisher.CustomObservedMaxAgeSeconds = worldTracker.CustomStillLostTimeoutSeconds;
         publisher.Tick(
             worldTracker.GetAllTracks(),
             geoAnchorController.PlayerTransform,
@@ -105,6 +106,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");
         sb.Append($" | 위험 {imminent}·주의 {caution}·Stale {stale}");
+        sb.Append($" | Observed 기준 {worldTracker.StillLostTimeoutSeconds:F1}초·custom {worldTracker.CustomStillLostTimeoutSeconds:F1}초"); // #139
 
         Transform player = geoAnchorController.IsAnchored ? geoAnchorController.PlayerTransform : null;
         if (player != null)
@@ -116,13 +118,17 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             right.y = 0f;
             right.Normalize();
 
+            // 앞·옆은 폰 방향 기준이라 폰을 돌리면 바뀐다. 위험물이 제자리에 있는지는 월드 위치(x, z)로 본다(#72).
+            // 위치는 스무딩된 트랙 위치이고, 측정은 스무딩 전 마지막 관측 위치다. 흔들림 크기는 측정으로 본다.
+            sb.Append($" | 사용자 ({player.position.x:F1}, {player.position.z:F1}) 방향 {player.eulerAngles.y:F0}°");
+
             int listed = 0;
             foreach (WorldTrack t in worldTracker.GetAllTracks())
             {
                 if (!t.visualsSpawned) continue;
                 if (++listed > 3) break;
                 Vector3 offset = t.position - player.position;
-                sb.Append($" / {t.label}#{t.id} 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m {(t.BehavesStatic ? "멈춤" : "이동")} 이력 {t.positionHistory.Count}");
+                sb.Append($" / {t.label}#{t.id} 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m 위치 ({t.position.x:F1}, {t.position.z:F1}) 측정 ({t.lastMeasuredPosition.x:F1}, {t.lastMeasuredPosition.z:F1}) {(t.BehavesStatic ? "멈춤" : "이동")} 이력 {t.positionHistory.Count}");
             }
         }
 

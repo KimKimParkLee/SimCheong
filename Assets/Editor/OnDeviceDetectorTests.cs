@@ -173,6 +173,55 @@ public class OnDeviceDetectorTests
         Assert.Throws<System.InvalidOperationException>(() => fake.Complete(DetectionStatus.Success), "요청은 한 번만 들어가야 한다.");
     }
 
+    // #125: 탐지기가 바빠 거절된 틱을 써 버리면 끝난 뒤 다음 틱까지 쉬었다. 끝나자마자 다음 요청이 나가야 한다.
+    [Test]
+    public void RequestsAgainAsSoonAsBusyDetectorFinishes()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.5f);
+
+        Invoke("Update"); // 10.0초: 첫 요청
+        now = 10.5f;
+        Invoke("Update"); // 아직 바빠서 거절된다
+        now = 10.6f;
+        fake.Complete(DetectionStatus.Success);
+        Invoke("Update"); // 끝나자마자 다음 요청
+
+        Assert.AreEqual(2, fake.RequestCount);
+    }
+
+    [Test]
+    public void KeepsMinimumIntervalBetweenRequests()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.5f);
+        fake.RespondImmediately = true;
+
+        Invoke("Update"); // 10.0초: 요청하고 바로 끝난다
+        now = 10.3f;
+        Invoke("Update");
+        Assert.AreEqual(1, fake.RequestCount, "0.5초가 지나기 전에는 요청하지 않는다.");
+
+        now = 10.5f;
+        Invoke("Update");
+        Assert.AreEqual(2, fake.RequestCount);
+    }
+
+    // #135: 화면이 자동으로 꺼지면 앱이 멈춰 경고가 끊긴다. 탐지가 도는 동안은 화면을 켜 두고, 꺼지면 시스템 설정으로 돌린다.
+    [Test]
+    public void KeepsScreenOnWhileEnabled()
+    {
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+
+        Invoke("OnDisable");
+        Assert.AreEqual(SleepTimeout.SystemSetting, Screen.sleepTimeout);
+
+        Invoke("OnEnable");
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+    }
+
     // 탐지가 끊겨도 오래된 트랙 정리는 계속돼야 한다.
     [Test]
     public void TracksAreStillCleanedUpWhenDetectorFails()
@@ -430,6 +479,24 @@ public class OnDeviceDetectorTests
         RespondEvery(2.0, 3);
 
         Assert.AreEqual(4f, component.GetWorldTracker().IntervalScale, 0.0001f);
+    }
+
+    // #139: custom이 2번에 1번만 돌면 볼라드·계단 기준은 custom이 성공한 결과 사이 간격으로 잰다.
+    // 계약에 "쉼" 값이 아직 없어서, 쉰 프레임은 custom만 실패한 PartialFailure로 흉내 낸다.
+    [Test]
+    public void CustomTimeoutFollowsCustomSuccessInterval()
+    {
+        fake.RespondImmediately = true;
+        for (int i = 0; i < 6; i++)
+        {
+            fake.ImmediateStatus = i % 2 == 0 ? DetectionStatus.Success : DetectionStatus.PartialFailure;
+            captureClock += 1.0;
+            Invoke("Update");
+        }
+
+        WorldTracker tracker = component.GetWorldTracker();
+        Assert.AreEqual(3f, tracker.StillLostTimeoutSeconds, 0.0001f, "탐지 간격 1초 기준은 그대로다.");
+        Assert.AreEqual(6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "custom 간격 2초의 3배까지 기다린다.");
     }
 
     private void RespondEvery(double interval, int count)

@@ -73,7 +73,7 @@ public static class ModelQuantizationCompare
                 foreach (var v in variants)
                 {
                     var sw = Stopwatch.StartNew();
-                    float[] output = SentisDetector.Run(v.worker, input);
+                    float[] output = SentisDetector.Run(v.worker, input, InputSize);
                     sw.Stop();
                     if (n > 0) v.ms.Add(sw.Elapsed.TotalMilliseconds); // 첫 장은 셰이더 준비 시간이 섞여서 뺀다
                     Score(v, output, gts, scale, padX, padTop);
@@ -158,7 +158,7 @@ public static class ModelQuantizationCompare
         return sb.ToString();
     }
 
-    static List<(int cls, Rect box)> ReadLabels(string path, int w, int h)
+    internal static List<(int cls, Rect box)> ReadLabels(string path, int w, int h)
     {
         var list = new List<(int, Rect)>();
         if (!File.Exists(path)) return list;
@@ -175,7 +175,7 @@ public static class ModelQuantizationCompare
 
     static float Num(string s) => float.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
 
-    static float IoU(Rect a, Rect b)
+    internal static float IoU(Rect a, Rect b)
     {
         float iw = Mathf.Max(0, Mathf.Min(a.xMax, b.xMax) - Mathf.Max(a.xMin, b.xMin));
         float ih = Mathf.Max(0, Mathf.Min(a.yMax, b.yMax) - Mathf.Max(a.yMin, b.yMin));
@@ -184,7 +184,7 @@ public static class ModelQuantizationCompare
         return union > 0 ? inter / union : 0;
     }
 
-    static string FindDatasetRoot()
+    internal static string FindDatasetRoot()
     {
         // Ultralytics는 작업 폴더 근처의 datasets/ 아래에 받는다. 흔한 위치를 먼저 찾아보고, 없으면 물어본다
         string[] candidates =
@@ -208,7 +208,7 @@ public static class ModelQuantizationCompare
     }
 
     // Texture2D는 아래 줄부터 저장되므로, 모델이 기대하는 "첫 줄 = 맨 윗줄"로 뒤집는다
-    static void FlipRows(byte[] rgba, int size)
+    internal static void FlipRows(byte[] rgba, int size)
     {
         int stride = size * 4;
         var tmp = new byte[stride];

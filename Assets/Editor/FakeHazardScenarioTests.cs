@@ -115,7 +115,7 @@ public class FakeHazardScenarioTests
             if (toEnd && scenario.IsFinished(elapsed)) break;
 
             now += ObservationInterval;
-            tracker.ExtrapolateLostTracks(ObservationInterval);
+            tracker.ExtrapolateMovingTracks(ObservationInterval);
             if (walking) player.position += Vector3.forward * (WalkSpeed * ObservationInterval);
 
             string label = scenario.Label;

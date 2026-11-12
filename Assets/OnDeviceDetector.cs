@@ -14,7 +14,9 @@ public class OnDeviceDetector : MonoBehaviour
 {
     [SerializeField] private MonoBehaviour objectDetector; // IObjectDetector를 구현한 컴포넌트. 비우면 같은 오브젝트에서 찾는다
     [SerializeField] private GameObject cylinderPrefab; // 스폰될 장애물의 기본 3D 모델 (원기둥)
-    [SerializeField] private float inferInterval = 0.3f; // 추론 주기 - 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림
+    // 요청 사이 최소 간격이자 트랙 정리 주기(초). 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림.
+    // 탐지기가 이보다 느리면 결과가 오자마자 다음 요청을 보낸다(#125).
+    [SerializeField] private float inferInterval = 0.3f;
     [SerializeField] private GeoAnchorController geoAnchorController;
     [SerializeField] private UnityEngine.UI.RawImage previewImage; // YOLO가 실제로 보는 화면을 그대로 보여주는 디버그용 미리보기
     [SerializeField] private LayerMask terrainLayerMask = ~0; // Raycast가 "지면"으로 인식할 레이어 (ArcGIS 지형)
@@ -25,7 +27,9 @@ public class OnDeviceDetector : MonoBehaviour
     private readonly WorldTracker worldTracker = new WorldTracker();
     private DetectionFrameProcessor processor;
     private IObjectDetector detector;
-    private float nextInferTime;
+    private float nextInferTime; // 다음 트랙 정리 시각
+    private float nextRequestTime; // 다음 요청을 보내도 되는 시각. 요청이 받아들여졌을 때만 미룬다
+    private System.Func<float> clock = () => Time.time; // 테스트에서 바꿀 수 있게 분리
     private long nextFrameId = 1;
     // 탐지 입력 끊김은 결과가 마지막으로 도착한 뒤 지난 시간을 최근 탐지 간격과 비교해서 정한다.
     // 폰에서는 탐지 한 번이 2초 가까이 걸려(B-9), 캡처 시각과 고정 기준으로 재면 결과가 계속 와도 끊김이 된다.
@@ -37,6 +41,9 @@ public class OnDeviceDetector : MonoBehaviour
     private double? lastInputSeconds; // 마지막 성공 결과가 도착한 시각. 탐지를 시작하기 전에는 비어 있다
     private double? lastArrivalSeconds; // 실패를 포함해 마지막 결과가 도착한 시각
     private double? typicalIntervalSeconds; // 결과 사이 간격의 이동 평균. 실패도 넣어서, 실패가 이어질 때 간격이 늘어나 끊김을 감추지 않게 한다
+    // custom 모델이 성공한 결과 사이 간격(#139). custom을 번갈아 돌리거나 custom만 실패하면 위 간격보다 길다.
+    private double? lastCustomArrivalSeconds;
+    private double? typicalCustomIntervalSeconds;
     private double? lastFrameRealtime; // 지난 프레임의 실제 시각. Lost 트랙 위치 예측에 쓴다
     private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
@@ -85,9 +92,14 @@ public class OnDeviceDetector : MonoBehaviour
     /// <summary>탐지기를 거치지 않고 트래커에 위치를 넣는 쪽(FakeHazardDriver)이 입력이 살아 있다고 알린다.</summary>
     public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
 
+    bool benchWithoutAnchor;
+
     void Awake()
     {
         processor = new DetectionFrameProcessor(worldTracker, CastToGround, ApplyVisuals);
+        try { benchWithoutAnchor = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")); }
+        catch (System.Exception) { benchWithoutAnchor = false; }
+        if (benchWithoutAnchor) Debug.Log("[OnDeviceDetector] 실험: 위치 정렬 전에도 탐지만 돌림(bench_no_anchor)");
 
         if (detector == null) detector = objectDetector as IObjectDetector ?? GetComponent<IObjectDetector>();
         if (detector == null)
@@ -100,11 +112,16 @@ public class OnDeviceDetector : MonoBehaviour
     void OnEnable()
     {
         if (detector != null) detector.OnFrame += HandleFrame;
+
+        // 화면이 자동으로 꺼지면 앱이 일시정지되어 카메라·탐지·경고가 모두 멈춘다(#135).
+        // 사용자는 화면을 보지 않으므로 꺼진 줄 모르고 걷게 된다. 탐지가 도는 동안은 화면을 켜 둔다.
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
     }
 
     void OnDisable()
     {
         if (detector != null) detector.OnFrame -= HandleFrame;
+        Screen.sleepTimeout = SleepTimeout.SystemSetting;
     }
 
     void Update()
@@ -114,19 +131,25 @@ public class OnDeviceDetector : MonoBehaviour
         float realDelta = lastFrameRealtime.HasValue ? (float)(realtimeNow - lastFrameRealtime.Value) : 0f;
         lastFrameRealtime = realtimeNow;
 
-        if (!geoAnchorController.IsAnchored) return; // GPS/방향 정렬이 끝나기 전엔 return
+        if (!geoAnchorController.IsAnchored) // GPS/방향 정렬이 끝나기 전엔 return
+        {
+            // 실험(A-13): 앱 저장 폴더에 bench_no_anchor 파일이 있으면 정렬 전에도 탐지만 돌려 추론 시간을 잰다. 결과는 버린다.
+            if (benchWithoutAnchor) RequestDetectionWhenFree();
+            return;
+        }
 
         if (!lastInputSeconds.HasValue) MarkInputAlive(); // 지금부터 입력이 끊긴 시간을 잰다
 
         // 라벨에 표시되는 거리 숫자는, 추론 주기와 무관하게 매 프레임 갱신해서
         // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
         UpdateAllDistances();
-        worldTracker.ExtrapolateLostTracks(realDelta); // 매 프레임, Lost 상태 동적 트랙 위치 예측
+        worldTracker.ExtrapolateMovingTracks(realDelta); // 매 프레임, 움직이는 동적 트랙 위치 예측(#143)
 
-        if (Time.time < nextInferTime) return;
-        nextInferTime = Time.time + inferInterval;
+        RequestDetectionWhenFree();
 
-        if (detector != null && detector.IsReady) detector.TryRequest(nextFrameId++);
+        if (clock() < nextInferTime) return;
+        nextInferTime = clock() + inferInterval;
+
         UpdatePreview();
 
         // 매 추론 사이클마다, 오래되거나 너무 멀어진 트랙을 정리한다. 탐지가 실패해도 정리는 계속한다.
@@ -142,11 +165,26 @@ public class OnDeviceDetector : MonoBehaviour
         );
     }
 
+    // 탐지기가 비면 바로 다음 요청을 보낸다(#125). 바빠서 거절된 틱까지 써 버리면, 빠른 폰에서는 결과가 온 뒤
+    // 다음 틱까지 약 0.4초를 쉬었다(#124 측정: 한 주기 0.6초인데 간격 1.03초). 요청 사이는 inferInterval만큼 띄운다.
+    // 대신 빠른 폰은 쉬는 시간이 줄어 GPU를 더 오래 쓴다. 발열은 오래 돌려 보며 확인한다(B-13).
+    private void RequestDetectionWhenFree()
+    {
+        if (detector == null || !detector.IsReady || clock() < nextRequestTime) return;
+        if (!detector.TryRequest(nextFrameId)) return; // 이전 요청이 안 끝났다. 다음 프레임에 다시 본다
+
+        nextFrameId++;
+        nextRequestTime = clock() + inferInterval;
+    }
+
     private void HandleFrame(DetectionFrame frame)
     {
         // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
+        if (!geoAnchorController.IsAnchored) return; // 실험(A-13) 정렬 전 탐지: 시간만 재고 결과는 버린다
+
         // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
         RecordArrival(frame.CompletedAtSeconds);
+        RecordCustomArrival(frame);
         diagnostics.Frames++;
         if (frame.Status == DetectionStatus.Failed) diagnostics.FailedFrames++;
         if (isTrackingLost())
@@ -167,14 +205,36 @@ public class OnDeviceDetector : MonoBehaviour
             double interval = arrivedAt - lastArrivalSeconds.Value;
             if (interval > 0.0)
             {
-                typicalIntervalSeconds = typicalIntervalSeconds.HasValue
-                    ? typicalIntervalSeconds.Value + (interval - typicalIntervalSeconds.Value) * IntervalSmoothing
-                    : interval;
+                typicalIntervalSeconds = Smooth(typicalIntervalSeconds, interval);
                 worldTracker.SetDetectionInterval((float)typicalIntervalSeconds.Value); // 탐지가 느리면 추적 시간 기준을 늘린다
             }
         }
         lastArrivalSeconds = arrivedAt;
     }
+
+    // 볼라드·계단은 custom 모델에서만 온다. custom이 쉬었거나 실패한 결과에는 이 라벨이 없을 수밖에 없으므로,
+    // custom이 성공한 결과 사이 간격을 따로 재서 이 라벨을 놓쳤다고 보는 시간을 늘린다(#139).
+    private void RecordCustomArrival(in DetectionFrame frame)
+    {
+        if (frame.ModelStatuses == null
+            || !frame.ModelStatuses.TryGetValue(ModelKeys.Custom, out ModelRunStatus status)
+            || status != ModelRunStatus.Succeeded) return;
+
+        double arrivedAt = frame.CompletedAtSeconds;
+        if (lastCustomArrivalSeconds.HasValue)
+        {
+            double interval = arrivedAt - lastCustomArrivalSeconds.Value;
+            if (interval > 0.0)
+            {
+                typicalCustomIntervalSeconds = Smooth(typicalCustomIntervalSeconds, interval);
+                worldTracker.SetCustomDetectionInterval((float)typicalCustomIntervalSeconds.Value);
+            }
+        }
+        lastCustomArrivalSeconds = arrivedAt;
+    }
+
+    private static double Smooth(double? average, double sample) =>
+        average.HasValue ? average.Value + (sample - average.Value) * IntervalSmoothing : sample;
 
     private bool CastToGround(in DetectionFrame frame, Vector2 boundsPoint, out Vector3 hitPosition, out float distance)
     {

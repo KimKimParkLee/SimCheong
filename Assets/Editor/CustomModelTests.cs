@@ -9,7 +9,7 @@ using UnityEngine;
 public class CustomModelTests
 {
     private const string ImagePath = "Assets/Editor/TestData/bus.jpg";
-    private const int InputSize = 640;
+    private static int InputSize => SentisDetector.InputSize; // 모델에서 읽는다(B-11)
     private const int CustomClassCount = 9;
     private const int PersonClass = 6; // Bike, Bollard, Car, Curb, Hole, Kickboard, Person, Pillar, Stairs
 
@@ -91,6 +91,34 @@ public class CustomModelTests
 
         Assert.That(result.Status, Is.EqualTo(ModelRunStatus.Succeeded));
         Assert.That(result.Output, Is.EqualTo(expected).Within(1e-4f));
+    }
+
+    // B-11: 빠른 폰은 프레임당 레이어 수가 64에 막혀 모델 하나를 4~6프레임에 나눠 기다렸다. 상한 없이 모델 레이어 수(297)를 넘어야 한다.
+    [Test]
+    public void LayersPerFrame_GrowsPastOldCapOnFastFrames_AndHalvesOnSlowFrames()
+    {
+        int layers = 8;
+        for (int i = 0; i < 60; i++) layers = SentisDetector.NextLayersPerFrame(layers, 1f / 60f);
+        Assert.That(layers, Is.GreaterThan(297), "빠른 프레임이 이어지면 한 프레임에 모델 전체를 넘길 수 있어야 한다");
+
+        int halved = SentisDetector.NextLayersPerFrame(layers, 0.2f);
+        Assert.That(halved, Is.EqualTo(layers / 2), "프레임이 길면 반으로 줄인다");
+
+        Assert.That(SentisDetector.NextLayersPerFrame(1, 0.5f), Is.EqualTo(1), "1 아래로는 줄이지 않는다");
+        Assert.That(SentisDetector.NextLayersPerFrame(20, 0.06f), Is.EqualTo(20), "목표 근처(1/15초의 75~100%)면 그대로 둔다");
+    }
+
+    // B-11: 입력 크기는 모델 파일에서 읽는다. 크기를 바꿔 내보내도 출력 형식(1x300x6)은 같아야 ProcessOutput이 그대로 읽는다.
+    [Test]
+    public void InputSize_IsReadFromModel_AndOutputStays300x6()
+    {
+        Assert.That(SentisDetector.LoadModels(), Is.True);
+        Assert.That(new[] { 640, 416, 320 }, Does.Contain(SentisDetector.InputSize));
+        Assert.That(CoreMLBridge.InputSize, Is.EqualTo(SentisDetector.InputSize));
+
+        float[] stock = SentisDetector.RunInference(LoadInput(), isCustom: false);
+        Assert.That(stock, Is.Not.Null);
+        Assert.That(stock.Length, Is.EqualTo(300 * 6));
     }
 
     [Test]

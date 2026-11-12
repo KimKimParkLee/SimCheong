@@ -17,7 +17,8 @@ using UnityEngine.XR.ARSubsystems;
 /// </summary>
 public class CameraObjectDetector : MonoBehaviour, IObjectDetector
 {
-    private const int ModelInputSize = 640;
+    // 모델 입력 한 변. 모델 파일에서 읽어서 640/416/320 등이 된다(B-11).
+    private static int ModelInputSize => CoreMLBridge.InputSize;
 
     // COCO 학습 순서 그대로. 모델 출력의 classId가 인덱스다.
     private static readonly string[] stockLabels = {
@@ -46,6 +47,12 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     [Header("B-11 비동기 추론")]
     [SerializeField] private bool asyncInference = true; // 끄면 예전처럼 TryRequest 안에서 추론까지 끝낸다 (탐지마다 앱이 멈춘다)
 
+    // custom 모델은 몇 주기에 한 번만 돌린다. 1이면 매 주기.
+    // 두 모델을 차례로 돌려서 Buddy3에서 한 주기가 1.6초(stock 0.83 + custom 0.76)였다. custom만 잡는 것은 볼라드·계단·턱·구멍·기둥·킥보드이고
+    // 킥보드 말고는 움직이지 않는다. 계단·구멍은 놓치면 위험해서 2보다 늘리지 않기로 했다(찬빈 11/9 공지). 사람·차는 stock이 매 주기 잡는다.
+    // 건너뛴 주기의 custom 상태는 Skipped다. B는 custom 물체를 custom이 돈 주기 기준으로 기다린다.
+    [SerializeField, Min(1)] private int customEveryCycles = 2;
+
     [Header("A-8 캡처 시점 투영 (폰 확인 전까지 꺼 둠)")]
     [SerializeField] private bool useCapturedProjection = false;
     [SerializeField] private CameraProjectionTracker projectionTracker;
@@ -67,6 +74,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     private bool warmUpDone;
     private bool ranModels;
     private float cycleStart, preprocessEnd, stockEnd, customEnd;
+    private int modelCycleCount; // 모델까지 돈 주기 수. custom을 돌릴 차례를 정한다
 
     // 워밍업 중에 같은 Worker로 추론하면 안 되므로 끝날 때까지 준비되지 않은 것으로 본다.
     public bool IsReady => cameraManager != null && modelsLoaded && warmUpDone;
@@ -178,9 +186,11 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         {
             ranModels = true;
             preprocessEnd = Time.realtimeSinceStartup;
+            bool runCustom = ShouldRunCustom(modelCycleCount++, customEveryCycles);
             RunModel(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, false);
             stockEnd = Time.realtimeSinceStartup;
-            RunModel(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+            if (runCustom) RunModel(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+            else modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
             customEnd = Time.realtimeSinceStartup;
         }
         else
@@ -200,9 +210,11 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             {
                 ranModels = true;
                 preprocessEnd = Time.realtimeSinceStartup;
+                bool runCustom = ShouldRunCustom(modelCycleCount++, customEveryCycles);
                 yield return RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, false);
                 stockEnd = Time.realtimeSinceStartup;
-                yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+                if (runCustom) yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+                else modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
                 customEnd = Time.realtimeSinceStartup;
             }
             else
@@ -217,6 +229,12 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             requesting = false;
             cycleRoutine = null;
         }
+    }
+
+    /// <summary>모델까지 돈 cycleIndex번째(0부터) 주기에 custom을 돌릴지. 첫 주기는 항상 돌린다.</summary>
+    public static bool ShouldRunCustom(int cycleIndex, int everyCycles)
+    {
+        return everyCycles <= 1 || cycleIndex % everyCycles == 0;
     }
 
     private CycleInput BeginCycle()
