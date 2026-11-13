@@ -48,8 +48,26 @@ public static class DetectionMapping
             && (label == DetectionLabels.Person || label == DetectionLabels.Bicycle || label == DetectionLabels.Car);
     }
 
+    /// <summary>계단 상자가 화면을 이만큼(폭·높이 모두) 덮으면 "화면 꽉 찬 계단"으로 본다(A-16).</summary>
+    public const float FullFrameStairsCoverage = 0.9f;
+    /// <summary>화면 꽉 찬 계단은 이 점수 이상이어야 믿는다(A-16).</summary>
+    public const float FullFrameStairsMinConfidence = 0.9f;
+
+    /// <summary>
+    /// A-16: 바닥 무늬(보도블록·점자블록)를 가까이 보면 custom 모델이 화면 전체를 계단 상자로 잡는다(찬빈 11/13 걷기 3번, 재현 0.79·0.83).
+    /// 진짜 계단은 화면 꽉 찬 상자여도 점수가 높거나, 다가오는 동안 더 작은 상자로 먼저 잡힌다. 그래서 꽉 찬 계단 상자만 기준을 0.9로 올린다.
+    /// </summary>
+    public static bool IsDoubtfulFullFrameStairs(string label, Rect bounds, float confidence)
+    {
+        return label == DetectionLabels.Stairs
+            && bounds.width >= FullFrameStairsCoverage
+            && bounds.height >= FullFrameStairsCoverage
+            && confidence < FullFrameStairsMinConfidence;
+    }
+
     /// <summary>
     /// 모델 출력 한 개에서 기준을 넘은 탐지를 results에 더한다. 어떤 라벨을 경고할지는 B가 정하므로 stock과 겹치는 것만 거른다.
+    /// 화면 꽉 찬 계단 상자는 기준을 올려서 거른다(A-16).
     /// bestLabel, bestConfidence는 기준을 못 넘은 것까지 포함한 최고값이다 (기준값을 정할 때 로그로 본다).
     /// </summary>
     public static void AppendResults(float[] output, string modelKey, string[] labels, float confThreshold, float scale, int padX, int padY,
@@ -74,7 +92,8 @@ public static class DetectionMapping
 
             if (confidence >= confThreshold
                 && !IsCoveredByStock(modelKey, label)
-                && TryModelBoxToBounds(output[i], output[i + 1], output[i + 2], output[i + 3], scale, padX, padY, rotatedWidth, rotatedHeight, out Rect bounds))
+                && TryModelBoxToBounds(output[i], output[i + 1], output[i + 2], output[i + 3], scale, padX, padY, rotatedWidth, rotatedHeight, out Rect bounds)
+                && !IsDoubtfulFullFrameStairs(label, bounds, confidence))
             {
                 results.Add(new DetectionResult(modelKey, classId, label, confidence, bounds));
             }
