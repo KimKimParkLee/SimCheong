@@ -55,10 +55,12 @@ public class ParkedRowSimulationTests
         player.rotation = Quaternion.identity;
     }
 
-    // 통로를 40m 걷는 동안, 움직이는 차로 판정된 채 "위험"이 된 트랙 수(시드 평균).
-    // 결과는 시드가 고정이라 매번 같다. 2026-11-13 기준값(고치기 전 → 뒤):
-    //   탐지 50%·흔들림 8%: 주차 오탐 15.1 → 5.0번, 5m/s 첫 위험 5.7 → 4.8m(놓침 7 → 8), 10m/s 6.7m(놓침 15) 그대로
-    //   탐지 75%·흔들림 4%: 주차 오탐 7.8 → 2.2번, 5m/s 8.3 → 8.2m(놓침 1), 10m/s 6.8m(놓침 6) 그대로
+    // 통로를 40m 걷는 동안, 5m 밖에서 다가오는 차로 "위험"이 된 트랙 수(시드 평균).
+    // 결과는 시드가 고정이라 매번 같다. 2026-11-13 기준값(main → #158). 오탐은 5m 밖에서 다가오는 차로 위험이 된 트랙 수다.
+    // 5m 안 복도의 주차 차는 서 있어도 위험이 맞아서 세지 않는다.
+    //   탐지 50%·흔들림 8%: 주차 오탐 13.3 → 5.4번
+    //   탐지 75%·흔들림 4%: 주차 오탐 7.8 → 2.6번, 다가오는 차 5m/s 첫 위험 8.3 → 8.2m(놓침 1), 10m/s 6.8m(놓침 6) 그대로
+    // 뒤따라오는 차를 근거에서 빼기 전(#158 1차)은 4.4번·2.2번이었다. 그 대신 앞차를 놓치지 않는다(WorldTrackerTests.FollowingCarDoesNotHideLeadingCar).
     // 10m/s 차를 자주 놓치는 것은 관측 3번 기준(#152) 때문이다. 15m 안에서 세 번 보기 전에 가까워진다. 그동안은 주의(낮은 톤)다.
     [TestCase(0.5f, 0.08f, 6f)]
     [TestCase(0.75f, 0.04f, 3f)]
@@ -67,7 +69,7 @@ public class ParkedRowSimulationTests
         DetectProbability = detectProbability;
         RadialNoiseRatio = radialNoise;
         float average = ParkedRowFalseApproaches();
-        Debug.Log($"[#145 시뮬] 탐지 {detectProbability:P0}·흔들림 {radialNoise:P0}: 주차 통로 40m 움직이는 차 위험 평균 {average:F2}번");
+        Debug.Log($"[#145 시뮬] 탐지 {detectProbability:P0}·흔들림 {radialNoise:P0}: 주차 통로 40m 5m 밖 다가옴 위험 평균 {average:F2}번");
         Assert.That(average, Is.LessThanOrEqualTo(maxAverage));
     }
 
@@ -102,7 +104,8 @@ public class ParkedRowSimulationTests
                 Cycle(parked);
                 foreach (WorldTrack t in tracker.GetAllTracks())
                 {
-                    if (!t.BehavesStatic && Evaluate(t) == HazardDecision.Imminent) falseTracks.Add(t.id);
+                    // 5m 안 복도의 차는 서 있어도 위험이 맞다. 그 밖에서 다가오는 차로 위험이 된 것만 오탐으로 센다.
+                    if (Evaluate(t) == HazardDecision.Imminent && Flat(t.position - player.position).magnitude > StaticImminentDistance) falseTracks.Add(t.id);
                 }
                 player.position += Vector3.forward * (WalkSpeed * InferInterval);
             }
@@ -180,6 +183,8 @@ public class ParkedRowSimulationTests
         }
         tracker.UpdateStatesAndRemove(30f, player.position, null);
     }
+
+    private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
 
     private float Gaussian()
     {

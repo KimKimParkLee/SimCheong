@@ -705,9 +705,70 @@ public class WorldTrackerTests
         Assert.IsFalse(hopped.motionContradicted);
 
         RunCycle(("car", first));
+        Assert.IsTrue(hopped.motionContradicted, "떠난 자리에서 차가 보이면 일단 의심한다.");
+        Assert.IsFalse(hopped.contradictionConfirmed, "한 번은 지나가는 차일 수 있다.");
+
+        RunCycle(("car", first));
 
         Assert.IsTrue(hopped.motionContradicted, "떠난 자리에 차가 그대로 있다.");
+        Assert.IsTrue(hopped.contradictionConfirmed);
         Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    // #158 리뷰 1: 같은 차선으로 뒤따라오는 차의 관측이 앞차가 지나간 자리에 찍혀도, 앞차는 계속 다가오는 차여야 한다.
+    [TestCase(5f)]
+    [TestCase(8f)]
+    public void FollowingCarDoesNotHideLeadingCar(float gap)
+    {
+        var playerObject = new GameObject("#158 Player");
+        try
+        {
+            Vector3 lead = new Vector3(0.3f, 0f, 20f);
+            Vector3 step = Vector3.back * (5f * InferInterval);
+            for (int i = 0; i < 8; i++)
+            {
+                RunCycle(("car", lead + step * i), ("car", lead + Vector3.forward * gap + step * i));
+            }
+
+            WorldTrack leading = null;
+            foreach (WorldTrack t in tracker.GetAllTracks())
+            {
+                if (leading == null || t.position.z < leading.position.z) leading = t;
+            }
+            Assert.AreEqual(2, tracker.GetAllTracks().Count);
+            Assert.IsFalse(leading.motionContradicted);
+            Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(leading, playerObject.transform, 15f, 2f, 5f));
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
+    }
+
+    // #158 리뷰 2: 사용자 바로 앞 주차 차가 사용자 쪽으로 출발하면 처음 3m 안에서도 위험이다.
+    [TestCase(1f)]
+    [TestCase(2f)]
+    public void ParkedCarPullingOutRightAheadIsImminent(float speed)
+    {
+        var playerObject = new GameObject("#158 Player");
+        try
+        {
+            Vector3 spot = new Vector3(0.5f, 0f, 3.5f);
+            for (int i = 0; i < 5; i++) RunCycle(("car", spot));
+            WorldTrack track = SingleTrack();
+            Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(track, playerObject.transform, 15f, 2f, 5f));
+
+            for (int i = 1; i <= 4; i++)
+            {
+                RunCycle(("car", spot + Vector3.back * (speed * InferInterval * i)));
+                Assert.AreSame(track, SingleTrack());
+                Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(track, playerObject.transform, 15f, 2f, 5f), $"{i}번째 관측");
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
     }
 
     // #145, 11/13 실외 car#277: 주차 차 옆을 지나가면 보이는 바닥 지점이 사용자 쪽으로 미끄러져 멈춤이 풀렸다.
@@ -718,7 +779,8 @@ public class WorldTrackerTests
         var playerObject = new GameObject("#145 Player");
         try
         {
-            Vector3 spot = new Vector3(1.8f, 0f, 6f);
+            // 5m 밖이라 "가까운 차" 규칙이 아니라 다가옴 판정만 본다. 5m 안이면 서 있을 때처럼 위험이다.
+            Vector3 spot = new Vector3(1.8f, 0f, 9f);
             for (int i = 0; i < 5; i++) RunCycle(("car", spot));
             WorldTrack track = SingleTrack();
             Assert.IsTrue(track.BehavesStatic);

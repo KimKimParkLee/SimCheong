@@ -29,7 +29,9 @@ public static class HazardEvaluator
 
         // 멈춘 차·사람도 같은 기준이다. 물체 자체는 안 움직이니 IsApproaching으로는 잡히지 않는다.
         // 가깝지 않으면 아래 판정대로 낮은 톤을 유지한다.
-        if (track.BehavesStatic && closeInHallway) return HazardDecision.Imminent;
+        // #158 리뷰: 주차 자리 근처에서 움직이기 시작한 차도 같다. 바로 앞 주차 차가 출발해 사용자 쪽으로 나오는 경우다.
+        // 움직임을 믿지 않는 동안(WorldTracker.IsNearParkedSpot)에도 5m 안이면 서 있을 때처럼 위험이다.
+        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track)) && closeInHallway) return HazardDecision.Imminent;
 
         // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
         if (inHallway && IsApproaching(track, player)) return HazardDecision.Imminent;

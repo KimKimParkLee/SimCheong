@@ -70,6 +70,11 @@ public class WorldTrack
     public readonly List<Vector3> measuredHistory = new List<Vector3>();
     public readonly List<float> measuredHistoryTimes = new List<float>();
     public bool motionContradicted;
+    // 처음 본 관측 하나로 의심만 한 상태면, 그 관측의 트랙(contradictedBy)이 다음에 같은 자리(contradictedAt)에 또 보이면 확정하고,
+    // 다른 곳에서 보이면(뒤따라오던 차) 푼다(#158 리뷰).
+    public WorldTrack contradictedBy;
+    public Vector3 contradictedAt;
+    public bool contradictionConfirmed;
 
     // #145: 차가 멈춘 것으로 판정된 자리. 주차 차 옆을 지나가면 보이는 바닥 지점이 미끄러져 멈춤이 풀리고,
     // 놓쳤을 때 그 속도로 예측돼 "위험"이 났다(11/13 car#277·#436). 이 자리에서 충분히 벗어나기 전까지는 움직임을 믿지 않는다.
@@ -363,12 +368,36 @@ public class WorldTracker
 
     // #145: 이 관측이 다른 차 트랙이 최근 떠났다는 자리에서 나왔으면 그 트랙의 움직임을 믿지 않는다.
     // 지금 그 트랙이 있는 자리(마지막 관측) 근처면 그냥 같은 자리에 있는 것이라 보지 않는다.
+    // #158 리뷰: 같은 차선으로 뒤따라오는 차의 관측도 앞차가 지나간 자리에 찍힌다. 그걸로 앞차를 계속 막으면 더 가까운 앞차가 주의로만 나온다.
+    // 주차 차는 그 자리에 계속 있고 뒤차는 지나간다. 그래서
+    //   - 처음 본 관측이면 의심만 한다. 그 관측의 트랙이 다음에 같은 자리에 또 보이면 확정, 다른 곳에서 보이면 푼다.
+    //   - 이미 움직이는 것으로 보인 트랙(이전 관측이 다른 자리)의 관측은 근거로 쓰지 않는다.
+    // 두 번 보일 때까지 기다리기만 하면 주차 차를 거르는 효과가 절반쯤 줄었다(ParkedRowSimulationTests).
     private void CheckLeftBehind(string label, Vector3 measuredPos, WorldTrack owner, float now)
     {
         if (!IsFastVehicle(label)) return;
+
+        foreach (WorldTrack t in tracks)
+        {
+            if (t.contradictedBy != owner || t.contradictionConfirmed) continue;
+            if (HorizontalDistance(t.contradictedAt, measuredPos) < leftBehindRadius)
+            {
+                t.contradictionConfirmed = true;
+            }
+            else
+            {
+                t.motionContradicted = false;
+                t.contradictedBy = null;
+            }
+        }
+
+        bool firstSighting = owner.measuredHistory.Count == 0;
+        bool stayed = !firstSighting && StayedHere(owner, measuredPos, now);
+
         foreach (WorldTrack t in tracks)
         {
             if (t == owner || t.label != label || t.motionContradicted || t.measuredHistory.Count < 2) continue;
+            if (!firstSighting && !stayed && IsFollowing(owner, t)) continue;
             if (HorizontalDistance(t.measuredHistory[t.measuredHistory.Count - 1], measuredPos) < leftBehindRadius) continue;
             for (int k = 0; k < t.measuredHistory.Count - 1; k++)
             {
@@ -376,10 +405,36 @@ public class WorldTracker
                 if (HorizontalDistance(t.measuredHistory[k], measuredPos) < leftBehindRadius)
                 {
                     t.motionContradicted = true;
+                    t.contradictedBy = owner;
+                    t.contradictedAt = measuredPos;
+                    t.contradictionConfirmed = !firstSighting;
                     break;
                 }
             }
         }
+    }
+
+    // owner가 t와 같은 방향으로 꾸준히 달리는 차인지(뒤따라오는 차). 최근 두 관측 사이 속도가 둘 다 t의 진행 방향과 45° 안이다.
+    private static bool IsFollowing(WorldTrack owner, WorldTrack t)
+    {
+        if (owner.rawVelocityCount < 1) return false;
+        Vector3 ownerVelocity = owner.lastRawVelocity;
+        Vector3 leaderVelocity = t.velocity;
+        ownerVelocity.y = 0f;
+        leaderVelocity.y = 0f;
+        if (ownerVelocity.magnitude < 1f || leaderVelocity.magnitude < 1f) return false;
+        return Vector3.Angle(ownerVelocity, leaderVelocity) <= 45f;
+    }
+
+    // 이 트랙이 최근(leftBehindSeconds) 이 자리 근처(leftBehindRadius)에서 관측된 적이 있는지. 이번 관측은 아직 기록 전이다.
+    private static bool StayedHere(WorldTrack owner, Vector3 measuredPos, float now)
+    {
+        for (int k = 0; k < owner.measuredHistory.Count; k++)
+        {
+            if (now - owner.measuredHistoryTimes[k] <= leftBehindSeconds && HorizontalDistance(owner.measuredHistory[k], measuredPos) < leftBehindRadius)
+                return true;
+        }
+        return false;
     }
 
     private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now)
