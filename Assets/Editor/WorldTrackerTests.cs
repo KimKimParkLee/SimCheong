@@ -710,6 +710,62 @@ public class WorldTrackerTests
         Assert.AreEqual(2, tracker.GetAllTracks().Count);
     }
 
+    // #145, 11/13 실외 car#277: 주차 차 옆을 지나가면 보이는 바닥 지점이 사용자 쪽으로 미끄러져 멈춤이 풀렸다.
+    // 그 속도(약 2.7m/s)로 다가오는 차가 되고, 놓친 뒤에는 예측 위치로 1.6m 앞 "위험"이 났다.
+    [Test]
+    public void ParkedCarSlidingWhileWalkingPastIsNotApproachingOrPredicted()
+    {
+        var playerObject = new GameObject("#145 Player");
+        try
+        {
+            Vector3 spot = new Vector3(1.8f, 0f, 6f);
+            for (int i = 0; i < 5; i++) RunCycle(("car", spot));
+            WorldTrack track = SingleTrack();
+            Assert.IsTrue(track.BehavesStatic);
+
+            for (int i = 1; i <= 3; i++) RunCycle(("car", spot + Vector3.back * (0.8f * i)));
+            Assert.AreSame(track, SingleTrack());
+            Assert.IsFalse(track.BehavesStatic, "미끄러진 바닥 지점 때문에 멈춤은 풀린다.");
+            Assert.IsTrue(WorldTracker.IsNearParkedSpot(track));
+            Assert.AreNotEqual(HazardDecision.Imminent,
+                HazardEvaluator.Evaluate(track, playerObject.transform, 15f, 2f, 5f), "주차 자리 근처에서는 다가오는 차가 아니다.");
+
+            float lastZ = track.position.z;
+            for (int i = 0; i < 3; i++) RunCycle();
+            Assert.AreEqual(WorldTrackState.Lost, track.state);
+            Assert.AreEqual(lastZ, track.position.z, 0.01f, "놓친 뒤에도 예측해서 옮기지 않는다.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
+    }
+
+    // 주차 자리에서 출발해 다가오는 차는 3m를 벗어나면 다시 다가오는 차로 본다.
+    [Test]
+    public void CarLeavingParkedSpotIsApproachingAfterThreeMeters()
+    {
+        var playerObject = new GameObject("#145 Player");
+        try
+        {
+            Vector3 spot = new Vector3(0f, 0f, 10f);
+            for (int i = 0; i < 5; i++) RunCycle(("car", spot));
+
+            WorldTrack track = SingleTrack();
+            for (int i = 1; i <= 2; i++) RunCycle(("car", spot + Vector3.back * (1f * i)));
+            Assert.IsTrue(WorldTracker.IsNearParkedSpot(track));
+
+            for (int i = 3; i <= 4; i++) RunCycle(("car", spot + Vector3.back * (1f * i)));
+            Assert.AreSame(track, SingleTrack());
+            Assert.IsFalse(WorldTracker.IsNearParkedSpot(track));
+            Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(track, playerObject.transform, 15f, 2f, 5f));
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
+    }
+
     // 계속 달리는 차는 지나온 자리에서 다시 탐지될 일이 없다.
     [Test]
     public void DrivingCarMotionIsNotContradicted()

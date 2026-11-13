@@ -97,6 +97,7 @@ public static class HazardEvaluator
         velocity.y = 0f;
         if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
         if (track.motionContradicted || track.rawVelocityCount < 2) return false;
+        if (WorldTracker.IsNearParkedSpot(track)) return false; // 멈췄던 차는 주차 자리에서 3m 벗어나야 움직임을 믿는다
 
         Vector3 last = track.lastRawVelocity;
         Vector3 previous = track.previousRawVelocity;

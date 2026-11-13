@@ -71,6 +71,10 @@ public class WorldTrack
     public readonly List<float> measuredHistoryTimes = new List<float>();
     public bool motionContradicted;
 
+    // #145: 차가 멈춘 것으로 판정된 자리. 주차 차 옆을 지나가면 보이는 바닥 지점이 미끄러져 멈춤이 풀리고,
+    // 놓쳤을 때 그 속도로 예측돼 "위험"이 났다(11/13 car#277·#436). 이 자리에서 충분히 벗어나기 전까지는 움직임을 믿지 않는다.
+    public Vector3? parkedSpot;
+
     // 사람의 멈춤 판정 기준점(#121). 관측 위치를 시간(약 1초)으로 평균낸 값이다.
     // 서 있는 사람은 위치가 흔들려도 이 점 근처에 머물고, 걷는 사람은 이 점보다 (속도 × 약 1초) 앞서 간다.
     public Vector3 stillAnchor;
@@ -153,6 +157,17 @@ public class WorldTracker
     private const int measuredHistoryLength = 5;
     private const float leftBehindRadius = 0.8f; // 이보다 가까우면 같은 자리. 통로 가운데로 달리는 차와 양옆 주차 차(약 1.5m)는 구별된다
     private const float leftBehindSeconds = 2f; // 이만큼 지난 자리는 보지 않는다. 차가 떠난 뒤 다른 차가 서는 경우와 섞이지 않게 한다
+
+    // 차 길이(약 4.5m)의 절반보다 조금 크게 잡는다. 지나가며 보이는 바닥 지점이 차 앞뒤로 미끄러지는 만큼은 움직임이 아니다.
+    // 대신 주차 자리에서 출발한 차는 3m를 벗어날 때까지 "다가옴"이 아니라 주의로 알린다.
+    public const float ParkedSpotRadius = 3f;
+
+    /// <summary>멈췄던 차가 다시 움직이는 것처럼 보이지만 아직 주차 자리 근처인지(#145). 이 동안은 움직임을 믿지 않고 예측하지 않는다.</summary>
+    public static bool IsNearParkedSpot(WorldTrack t)
+    {
+        return t.parkedSpot.HasValue && !t.BehavesStatic && IsFastVehicle(t.label)
+            && HorizontalDistance(t.lastMeasuredPosition, t.parkedSpot.Value) < ParkedSpotRadius;
+    }
 
     /// <summary>이 거리(m)에서 탐지 위치가 흔들리는 정도(m). 차량이 아닌 동적 물체의 멈춤·다가옴 판정에 쓴다.</summary>
     public static float PositionNoise(float distance) => Mathf.Min(positionNoiseRatio * distance, maxPositionNoise);
@@ -237,6 +252,7 @@ public class WorldTracker
                     best.stillFrameCount++;
                 else
                     best.stillFrameCount = 0;
+                if (isFastVehicle && best.BehavesStatic) best.parkedSpot = best.position;
             }
 
             // 위치가 이미 확정(정적+confirmed, 또는 동적인데 행동상 정적)됐으면 더 이상 흔들지 않는다.
@@ -545,6 +561,8 @@ public class WorldTracker
             // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
             // 한 번만 본 트랙은 속도가 0이라 움직이지 않는다.
             if (t.BehavesStatic) continue;
+            // 주차 자리 근처의 차는 미끄러진 바닥 지점에서 나온 속도라 예측하지 않는다(#145).
+            if (IsNearParkedSpot(t)) continue;
             // 탐지가 끊긴(Lost) 트랙은 예전처럼 항상 예측한다(#112). 보이는 중인 차는 옮기지 않는다(PredictsCurrentPosition).
             if (t.state != WorldTrackState.Lost && !PredictsCurrentPosition(t.label)) continue;
             t.position += t.velocity * deltaTime;
