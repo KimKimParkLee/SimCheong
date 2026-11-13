@@ -693,6 +693,34 @@ public class WorldTrackerTests
         tracker.UpdateStatesAndRemove(RemovalDistance, Vector3.zero, removed.Add);
     }
 
+    // #145: 한 번 본 주차 차 트랙에 옆 차 관측이 붙어 "움직인" 뒤, 떠났다는 자리에서 차가 다시 탐지되면 그 움직임은 믿지 않는다.
+    [Test]
+    public void ParkedSpotSeenAgainContradictsMotion()
+    {
+        Vector3 first = new Vector3(1.8f, 0f, 12.5f);
+        Vector3 neighbor = new Vector3(1.8f, 0f, 10f);
+        RunCycle(("car", first));
+        RunCycle(("car", neighbor));
+        WorldTrack hopped = SingleTrack();
+        Assert.IsFalse(hopped.motionContradicted);
+
+        RunCycle(("car", first));
+
+        Assert.IsTrue(hopped.motionContradicted, "떠난 자리에 차가 그대로 있다.");
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    // 계속 달리는 차는 지나온 자리에서 다시 탐지될 일이 없다.
+    [Test]
+    public void DrivingCarMotionIsNotContradicted()
+    {
+        DriveAndObserve("car", new Vector3(0f, 0f, 25f), Vector3.back * 8f, 5);
+
+        WorldTrack track = SingleTrack();
+        Assert.IsFalse(track.motionContradicted);
+        Assert.AreEqual(4, track.rawVelocityCount);
+    }
+
     private WorldTrack SingleTrack()
     {
         List<WorldTrack> tracks = tracker.GetAllTracks();
