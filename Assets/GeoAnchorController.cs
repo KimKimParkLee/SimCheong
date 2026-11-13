@@ -1,6 +1,7 @@
 using UnityEngine;
 using System.Collections;
 using Esri.ArcGISMapsSDK.Components;
+using Esri.ArcGISMapsSDK.Utils;
 using Esri.GameEngine.Geometry;
 using Esri.ArcGISMapsSDK.Utils.GeoCoord;
 using Esri.GameEngine.Extent;
@@ -60,6 +61,14 @@ public class GeoAnchorController : MonoBehaviour
     private float headingWaitStartTime;
 
     private const double MetersPerDegreeLat = 111320.0; // 위도 1도당 거리(m), 지구를 구로 근사한 상수
+
+    // #160: 지도는 범위(원) 안에만 지형이 있다. 위치 정렬 때 한 번만 정하면 시작점에서 반경(씬 값 500m)을 벗어나는 순간
+    // 바닥 광선이 아무 데도 안 맞아 탐지가 전부 버려졌다(11/13 실외 15분 걷기: 700m 넘는 곳에서 98%).
+    // 사용자가 범위 중심에서 반경의 이 비율만큼 멀어지면 범위 중심만 사용자 위치로 옮긴다(500m면 150m).
+    // 지도 원점은 그대로라 월드 좌표와 추적 중인 트랙은 흔들리지 않는다.
+    public const double ExtentRecenterFraction = 0.3;
+    private double extentCenterEast;  // 시작점 기준 범위 중심(m, 동쪽 +)
+    private double extentCenterNorth; // 시작점 기준 범위 중심(m, 북쪽 +)
     private Vector3 arStartPosition; // tracking 기준 좌표(외부 트래커는 기존 world 좌표). 기준점과 현재 위치의 좌표계를 통일한다.
     private double startLon, startLat;
     private float yawOffsetDegrees; // AR 좌표계 yaw와 실제 나침반 방향 사이의 고정 오프셋
@@ -162,11 +171,7 @@ public class GeoAnchorController : MonoBehaviour
         // ArcGIS 지도 원점과 초기 반경 설정
         arcGISMap.OriginPosition = new ArcGISPoint(lon, lat, 0, ArcGISSpatialReference.WGS84());
         arcGISMap.EnableExtent = true;
-        var extentData = arcGISMap.Extent;
-        extentData.UseOriginAsCenter = true;
-        extentData.ExtentShape = MapExtentShapes.Circle;
-        extentData.ShapeDimensions = new double2(extentRadiusMeters, 0);
-        arcGISMap.Extent = extentData;
+        SetExtentCenter(lon, lat, 0.0, 0.0);
 
         playerLocation.Position = new ArcGISPoint(lon, lat, eyeHeight, ArcGISSpatialReference.WGS84());
         playerLocation.Rotation = new ArcGISRotation(heading, 0, 0);
@@ -402,11 +407,39 @@ public class GeoAnchorController : MonoBehaviour
 
         playerLocation.Position = new ArcGISPoint(newLon, newLat, eyeHeight, ArcGISSpatialReference.WGS84());
 
+        if (ShouldRecenterExtent(worldDelta.x - extentCenterEast, worldDelta.z - extentCenterNorth, extentRadiusMeters))
+        {
+            SetExtentCenter(newLon, newLat, worldDelta.x, worldDelta.z);
+            Debug.Log($"[GeoAnchor] 지도 범위 중심을 사용자 위치로 옮김: 시작점에서 동 {worldDelta.x:F0}m·북 {worldDelta.z:F0}m (반경 {extentRadiusMeters:F0}m)");
+        }
+
         // ArcGIS의 pitch 표현 방식(0=바닥, 90=수평)에 맞추기 위해 변환
         Quaternion currentRotation = GetMappedArRotation();
         float rawPitch = currentRotation.eulerAngles.x;
         float signedPitch = rawPitch > 180f ? rawPitch - 360f : rawPitch;
         playerLocation.Rotation = new ArcGISRotation(currentRotation.eulerAngles.y, 90f - signedPitch, 0);
+    }
+
+    /// <summary>범위 중심에서 사용자까지(동·북, m)가 반경의 ExtentRecenterFraction을 넘었는지(#160).</summary>
+    public static bool ShouldRecenterExtent(double eastFromCenter, double northFromCenter, double radiusMeters)
+    {
+        double limit = radiusMeters * ExtentRecenterFraction;
+        return eastFromCenter * eastFromCenter + northFromCenter * northFromCenter > limit * limit;
+    }
+
+    // 지도 범위(원)의 중심을 정한다. Extent에서 받은 객체를 고쳐 다시 넣으면 SDK가 같은 객체라 바뀌지 않은 것으로 보고 무시한다.
+    // 그래서 예전 코드의 반경(extentRadiusMeters)은 실제로 쓰이지 않고 씬의 지도 범위 값이 쓰였다(둘 다 500m). 새 객체를 넣는다.
+    private void SetExtentCenter(double lon, double lat, double eastFromStart, double northFromStart)
+    {
+        extentCenterEast = eastFromStart;
+        extentCenterNorth = northFromStart;
+        arcGISMap.Extent = new ArcGISExtentInstanceData
+        {
+            GeographicCenter = new ArcGISPoint(lon, lat, 0, ArcGISSpatialReference.WGS84()).ToInstanceData(),
+            ExtentShape = MapExtentShapes.Circle,
+            ShapeDimensions = new double2(extentRadiusMeters, 0),
+            UseOriginAsCenter = false,
+        };
     }
 
     // 자식 카메라의 world pose에는 xrOrigin의 회전이 이미 포함되어 있다.
