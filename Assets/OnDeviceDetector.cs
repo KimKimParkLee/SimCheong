@@ -25,7 +25,7 @@ public class OnDeviceDetector : MonoBehaviour
     private const float maxRaycastDistance = 17f; // 광선이 지형을 찾는 최대 거리
 
     // #155 진단: 땅이 눈높이(약 1.5m) 아래 제대로 있으면, 이 각도보다 아래를 본 광선은 17m 안에서 맞아야 한다(atan(1.5/17) ≈ 5°).
-    // 그런데도 아무것도 안 맞으면 지도 지형이 실제 땅과 어긋난 것이다.
+    // 그런데도 아무것도 안 맞으면 지형이 없거나(지도 범위 밖, #160) 카메라가 지형 아래로 내려간 것이다(HeightAboveTerrain이 음수).
     public const float SteepMissDegrees = 6f;
     // 발밑 지형 높이를 잴 때 이만큼 위에서부터 아래로 쏜다. 지형이 사용자보다 위에 깔려 있어도 잡힌다.
     private const float terrainProbeUp = 50f;
@@ -273,13 +273,13 @@ public class OnDeviceDetector : MonoBehaviour
 
     /// <summary>
     /// #155 진단: 이 위치에서 지도 지형까지의 높이(m). 지형이 아래에 있으면 양수, 위에 깔려 있으면 음수다.
-    /// 지형이 없으면 null이다. 사용자 위치(눈높이)를 넣으면 정상일 때 약 1.5m가 나온다.
+    /// 지형이 없으면 null이다. AR 카메라 위치를 넣으면 지형 위 폰 높이가 나온다(정상이면 약 1.2~1.6m).
     /// 지형 레이어에 건물도 있으면 지붕에 맞아 큰 음수가 나온다. 그것도 지도가 어긋났다는 뜻이다.
     /// </summary>
     public float? HeightAboveTerrain(Vector3 position)
     {
         Vector3 start = position + Vector3.up * terrainProbeUp;
-        if (Physics.Raycast(start, Vector3.down, out RaycastHit hit, terrainProbeUp + terrainProbeDown, terrainLayerMask))
+        if (Physics.Raycast(start, Vector3.down, out RaycastHit hit, terrainProbeUp + terrainProbeDown, terrainLayerMask, QueryTriggerInteraction.Ignore))
             return position.y - hit.point.y;
         return null;
     }
