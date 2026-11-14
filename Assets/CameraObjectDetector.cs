@@ -338,8 +338,8 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             try
             {
                 DetectionMapping.AppendResults(output, modelKey, labels, threshold, cycle.Scale, cycle.PadX, cycle.PadY, cycle.ImageSize.x, cycle.ImageSize.y, results,
-                    out string bestLabel, out float bestConfidence);
-                Debug.Log($"[{modelKey}] 프레임 최고conf: {bestLabel}={bestConfidence:F3} (threshold={threshold})");
+                    out string bestLabel, out float bestConfidence, out Rect bestBounds);
+                Debug.Log(DetectionMapping.FormatBestLog(modelKey, bestLabel, bestConfidence, bestBounds, threshold));
             }
             catch (Exception e)
             {

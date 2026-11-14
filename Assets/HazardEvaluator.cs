@@ -29,7 +29,9 @@ public static class HazardEvaluator
 
         // 멈춘 차·사람도 같은 기준이다. 물체 자체는 안 움직이니 IsApproaching으로는 잡히지 않는다.
         // 가깝지 않으면 아래 판정대로 낮은 톤을 유지한다.
-        if (track.BehavesStatic && closeInHallway) return HazardDecision.Imminent;
+        // #158 리뷰: 주차 자리 근처에서 움직이기 시작한 차도 같다. 바로 앞 주차 차가 출발해 사용자 쪽으로 나오는 경우다.
+        // 움직임을 믿지 않는 동안(WorldTracker.IsNearParkedSpot)에도 5m 안이면 서 있을 때처럼 위험이다.
+        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track)) && closeInHallway) return HazardDecision.Imminent;
 
         // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
         if (inHallway && IsApproaching(track, player)) return HazardDecision.Imminent;
@@ -84,11 +86,29 @@ public static class HazardEvaluator
     public const int MinVehicleApproachHits = 3;
     public const float MinVehicleApproachSpeed = 2f; // m/s, 약 7km/h
 
+    // 11/13 실외 15분 걷기에서는 이 기준으로도 주차 차 "위험"이 약 31번 나왔다(대부분 주차장 통로, 2~15m/s).
+    // 그래서 두 가지를 더 본다(ParkedRowSimulationTests: 주차 통로 오탐 약 70% 감소, 다가오는 차 첫 위험 거리는 거의 같음).
+    //   - 트랙이 떠났다는 자리에서 다른 관측이 나왔으면 주차 차를 옮겨 다닌 것이다(WorldTracker.CheckLeftBehind).
+    //   - 최근 두 관측 사이 속도의 방향·크기가 비슷해야 한다. 옆 차로 옮겨 붙거나 바닥 지점이 튀면 들쭉날쭉하다.
+    public const float MaxVehicleTurnDegrees = 45f;
+    public const float MinVehicleSpeedRatio = 0.4f;
+
     private static bool HasTrustedVehicleMotion(WorldTrack track)
     {
         Vector3 velocity = track.velocity;
         velocity.y = 0f;
-        return track.hitCount >= MinVehicleApproachHits && velocity.magnitude >= MinVehicleApproachSpeed;
+        if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
+        if (track.motionContradicted || track.rawVelocityCount < 2) return false;
+        if (WorldTracker.IsNearParkedSpot(track)) return false; // 멈췄던 차는 주차 자리에서 3m 벗어나야 움직임을 믿는다
+
+        Vector3 last = track.lastRawVelocity;
+        Vector3 previous = track.previousRawVelocity;
+        last.y = 0f;
+        previous.y = 0f;
+        float slower = Mathf.Min(last.magnitude, previous.magnitude);
+        float faster = Mathf.Max(last.magnitude, previous.magnitude);
+        if (faster < 0.01f) return false;
+        return Vector3.Angle(last, previous) <= MaxVehicleTurnDegrees && slower / faster >= MinVehicleSpeedRatio;
     }
 
     // 차량은 0.2m 그대로다. 사람은 위치 흔들림보다 크게 가까워져야 한다(#121).

@@ -73,8 +73,20 @@ public static class DetectionMapping
     public static void AppendResults(float[] output, string modelKey, string[] labels, float confThreshold, float scale, int padX, int padY,
         int rotatedWidth, int rotatedHeight, List<DetectionResult> results, out string bestLabel, out float bestConfidence)
     {
+        AppendResults(output, modelKey, labels, confThreshold, scale, padX, padY, rotatedWidth, rotatedHeight, results,
+            out bestLabel, out bestConfidence, out _);
+    }
+
+    /// <summary>
+    /// 위와 같고, 최고 점수 상자의 화면 비율 상자(bestBounds)도 돌려준다. 상자가 잘못됐으면 크기 0이다.
+    /// 로그로 "화면을 꽉 채운 상자였는지" 보려고 남긴다(#159 찬빈 리뷰).
+    /// </summary>
+    public static void AppendResults(float[] output, string modelKey, string[] labels, float confThreshold, float scale, int padX, int padY,
+        int rotatedWidth, int rotatedHeight, List<DetectionResult> results, out string bestLabel, out float bestConfidence, out Rect bestBounds)
+    {
         bestLabel = null;
         bestConfidence = 0f;
+        bestBounds = default;
 
         for (int i = 0; i + ValuesPerDetection <= output.Length; i += ValuesPerDetection)
         {
@@ -83,21 +95,34 @@ public static class DetectionMapping
 
             int classId = Mathf.RoundToInt(output[i + 5]);
             string label = classId >= 0 && classId < labels.Length ? NormalizeLabel(labels[classId]) : $"{modelKey}_class_{classId}";
+            bool hasBounds = TryModelBoxToBounds(output[i], output[i + 1], output[i + 2], output[i + 3], scale, padX, padY, rotatedWidth, rotatedHeight, out Rect bounds);
 
             if (confidence > bestConfidence)
             {
                 bestConfidence = confidence;
                 bestLabel = label;
+                bestBounds = hasBounds ? bounds : default;
             }
 
             if (confidence >= confThreshold
                 && !IsCoveredByStock(modelKey, label)
-                && TryModelBoxToBounds(output[i], output[i + 1], output[i + 2], output[i + 3], scale, padX, padY, rotatedWidth, rotatedHeight, out Rect bounds)
+                && hasBounds
                 && !IsDoubtfulFullFrameStairs(label, bounds, confidence))
             {
                 results.Add(new DetectionResult(modelKey, classId, label, confidence, bounds));
             }
         }
+    }
+
+    /// <summary>
+    /// 프레임 최고 점수 로그 한 줄. 상자 폭·높이는 화면 비율이다.
+    /// 예: "[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 (threshold=0.7) 꽉 찬 계단이라 거름"
+    /// </summary>
+    public static string FormatBestLog(string modelKey, string bestLabel, float bestConfidence, Rect bestBounds, float threshold)
+    {
+        string box = bestBounds.width > 0f && bestBounds.height > 0f ? $" 상자 {bestBounds.width:F2}x{bestBounds.height:F2}" : "";
+        string dropped = bestConfidence >= threshold && IsDoubtfulFullFrameStairs(bestLabel, bestBounds, bestConfidence) ? " 꽉 찬 계단이라 거름" : "";
+        return $"[{modelKey}] 프레임 최고conf: {bestLabel}={bestConfidence:F3}{box} (threshold={threshold}){dropped}";
     }
 
     /// <summary>모델별 실행 결과로 프레임 상태를 정한다. 결과가 0개인 것은 실패가 아니고, 모델 없음(NotConfigured)도 실패가 아니다.</summary>
