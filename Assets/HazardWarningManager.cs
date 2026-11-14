@@ -70,7 +70,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             ArTrackingMonitor.IsTrackingLost);
     }
 
-    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
+    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1·평면 0)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
     // 배치된 트랙은 앞·옆 거리를 같이 남긴다. 복도는 앞 0~hallwayLength, 옆 ±hallwayHalfWidth다.
     private void LogDiagnostics()
     {
@@ -102,7 +102,8 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         if (!geoAnchorController.IsAnchored) sb.Append("위치 정렬 전이라 탐지 안 함 | ");
         sb.Append($"프레임 {d.Frames}(실패 {d.FailedFrames}, 트래킹 끊김 {d.TrackingLostFrames}) 탐지 {d.Results} → 대상 {s.Relevant}");
         // #155: 허공 중 "가파름"은 아래를 충분히 봤는데도 안 맞은 샘플이다. 많으면 지도 지형이 실제 땅과 어긋났다.
-        sb.Append($" → 크기 {s.BoxSize}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples})·광선 {d.NoRaySamples})");
+        // #155 2단계: 허공 중 "평면"은 지형 대신 바닥 높이 평면으로 위치를 찾은 샘플이다.
+        sb.Append($" → 크기 {s.BoxSize}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
         sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, 가까움 {s.TooNear} → 추적 {s.Accepted}");
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");
