@@ -150,6 +150,39 @@ public class DetectionMappingTests
         Assert.That(bestLabel, Is.EqualTo(DetectionMapping.NormalizeLabel(CustomLabels[classId])));
     }
 
+    // #159 찬빈 리뷰: 최고 점수 로그에 상자 크기를 남겨서 "화면을 꽉 채운 상자였는지" 걷기 로그로 본다.
+    [Test]
+    public void AppendResults_ReturnsBestBoundsEvenBelowThreshold()
+    {
+        float[] output =
+        {
+            PadX, 320f, PadX + RotatedWidth, 640f, 0.6f, StairsClass, // 기준 미달이지만 최고 점수
+            100f, 100f, 200f, 200f, 0.4f, BollardClass,
+        };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Custom, CustomLabels, 0.7f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results,
+            out string bestLabel, out float bestConfidence, out Rect bestBounds);
+
+        Assert.That(results, Is.Empty);
+        Assert.That(bestLabel, Is.EqualTo(DetectionLabels.Stairs));
+        Assert.That(bestBounds.width, Is.EqualTo(1f).Within(1e-5f));
+        Assert.That(bestBounds.height, Is.EqualTo(0.5f).Within(1e-5f));
+    }
+
+    [Test]
+    public void FormatBestLog_ShowsBoxSizeAndFullFrameDrop()
+    {
+        string dropped = DetectionMapping.FormatBestLog(ModelKeys.Custom, DetectionLabels.Stairs, 0.823f, new Rect(0f, 0.01f, 1f, 0.99f), 0.7f);
+        Assert.That(dropped, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 (threshold=0.7) 꽉 찬 계단이라 거름"));
+
+        string kept = DetectionMapping.FormatBestLog(ModelKeys.Custom, DetectionLabels.Stairs, 0.75f, new Rect(0f, 0.5f, 1f, 0.5f), 0.7f);
+        Assert.That(kept, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.750 상자 1.00x0.50 (threshold=0.7)"));
+
+        string noBox = DetectionMapping.FormatBestLog(ModelKeys.Stock, null, 0f, default, 0.5f);
+        Assert.That(noBox, Is.EqualTo("[stock] 프레임 최고conf: =0.000 (threshold=0.5)"));
+    }
+
     [Test]
     public void AppendResults_BestIncludesBelowThreshold()
     {
