@@ -130,6 +130,26 @@ public class DetectionMappingTests
         Assert.That(results[0].Label, Is.EqualTo(DetectionLabels.Person));
     }
 
+    // A-16: 회전 영상 전체(x 80~560, y 0~640)를 덮는 상자. 바닥 무늬를 가까이 볼 때 계단으로 잡히는 모양이다.
+    private const int StairsClass = 8, BollardClass = 1;
+
+    [TestCase(StairsClass, 0f, 640f, 0.83f, false)] // 보도블록 재현 점수(0.79·0.83): 거른다
+    [TestCase(StairsClass, 0f, 640f, 0.92f, true)]  // 꽉 차도 점수가 높으면 믿는다
+    [TestCase(StairsClass, 320f, 640f, 0.75f, true)] // 높이 0.5: 다가오는 계단 모양은 지금 기준 그대로
+    [TestCase(StairsClass, 96f, 640f, 0.8f, true)]  // 높이 0.85: 꽉 찬 것이 아니다
+    [TestCase(BollardClass, 0f, 640f, 0.8f, true)]  // 계단만 바꾼다
+    public void AppendResults_FullFrameStairsNeedsHigherConfidence(int classId, float y1, float y2, float confidence, bool kept)
+    {
+        float[] output = { PadX, y1, PadX + RotatedWidth, y2, confidence, classId };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Custom, CustomLabels, 0.7f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results, out string bestLabel, out float bestConfidence);
+
+        Assert.That(results.Count, Is.EqualTo(kept ? 1 : 0));
+        Assert.That(bestConfidence, Is.EqualTo(confidence), "거른 것도 기준값을 정하는 로그에는 남는다");
+        Assert.That(bestLabel, Is.EqualTo(DetectionMapping.NormalizeLabel(CustomLabels[classId])));
+    }
+
     [Test]
     public void AppendResults_BestIncludesBelowThreshold()
     {
