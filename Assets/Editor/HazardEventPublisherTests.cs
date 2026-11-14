@@ -126,6 +126,10 @@ public class HazardEventPublisherTests
         // #145: 차는 관측 3번 이상 + 2m/s 이상일 때만 다가오는 것으로 본다. 이 테스트는 단계가 바뀌는 순간 바로 보내는지만 본다.
         track.hitCount = HazardEvaluator.MinVehicleApproachHits;
         track.velocity = Vector3.back * 3f;
+        // 최근 두 관측 사이 속도도 일관돼야 한다(#145 주차 통로).
+        track.lastRawVelocity = track.velocity;
+        track.previousRawVelocity = track.velocity;
+        track.rawVelocityCount = 2;
         now += FrameTime;
         Tick();
 
