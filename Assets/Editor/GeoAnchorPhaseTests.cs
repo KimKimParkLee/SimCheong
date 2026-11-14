@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Reflection;
 using Esri.ArcGISMapsSDK.Components;
+using Esri.ArcGISMapsSDK.Utils;
 using Esri.GameEngine.Geometry;
 using NUnit.Framework;
 using UnityEngine;
@@ -204,6 +205,61 @@ public class GeoAnchorPhaseTests
         SetField("editorSimulateLocationServiceOff", true);
 
         Assert.IsFalse(controller.IsLocationServiceOff);
+    }
+
+    // #160: 지도 범위(원)의 중심은 시작점이고, 사용자가 반경의 30%를 벗어나면 사용자 위치로 옮긴다.
+    // 예전에는 Extent에서 받은 객체를 고쳐 다시 넣어 SDK가 무시했고, 시작점에서 멀어지면 지형이 없어 탐지가 전부 버려졌다.
+    [Test]
+    public void MapExtentStartsAtAnchorAndFollowsUser()
+    {
+        const double radius = 500.0;
+        SetField("extentRadiusMeters", radius);
+        AnchorWithFallback();
+        ArcGISMapComponent map = (ArcGISMapComponent)typeof(GeoAnchorController).GetField("arcGISMap", Private).GetValue(controller);
+        Transform tracker = (Transform)typeof(GeoAnchorController).GetField("arTracker", Private).GetValue(controller);
+
+        Assert.IsFalse(map.Extent.UseOriginAsCenter);
+        Assert.AreEqual(radius, map.Extent.ShapeDimensions.x, 0.001);
+        ArcGISPoint start = map.Extent.GeographicCenter.FromInstanceData();
+        Assert.AreEqual(127.0, start.X, 1e-6);
+        Assert.AreEqual(36.0, start.Y, 1e-6);
+
+        tracker.localPosition = new Vector3(0f, 0f, 140f); // 반경의 30%(150m) 안
+        InvokeLateUpdate();
+        Assert.AreEqual(36.0, map.Extent.GeographicCenter.FromInstanceData().Y, 1e-6, "조금 걸어서는 옮기지 않는다.");
+
+        tracker.localPosition = new Vector3(0f, 0f, 160f);
+        LogAssert.Expect(LogType.Log, new System.Text.RegularExpressions.Regex("지도 범위 중심을 사용자 위치로 옮김"));
+        InvokeLateUpdate();
+        ArcGISPoint moved = map.Extent.GeographicCenter.FromInstanceData();
+        Assert.AreEqual(36.0 + 160.0 / 111320.0, moved.Y, 1e-6, "북쪽으로 160m 걸었으면 중심도 그만큼 옮긴다.");
+        Assert.AreEqual(127.0, moved.X, 1e-6);
+        Assert.AreEqual(radius, map.Extent.ShapeDimensions.x, 0.001);
+    }
+
+    [TestCase(149.0, 0.0, false)]
+    [TestCase(151.0, 0.0, true)]
+    [TestCase(110.0, 110.0, true)] // 약 156m
+    [TestCase(-100.0, -100.0, false)] // 약 141m
+    public void ExtentRecentersAfterThirtyPercentOfRadius(double east, double north, bool expected)
+    {
+        Assert.AreEqual(expected, GeoAnchorController.ShouldRecenterExtent(east, north, 500.0));
+    }
+
+    private void AnchorWithFallback()
+    {
+        location.Position = new ArcGISPoint(127.0, 36.0, 0, ArcGISSpatialReference.WGS84());
+        IEnumerator start = InvokeStart();
+        Assert.IsTrue(start.MoveNext());
+        SetPermissionState(PermissionGate.Result.Granted);
+        while (start.MoveNext()) { }
+        Assert.IsTrue(controller.IsAnchored);
+        controller.ManualConfirmHeadingToCurrentDirection();
+    }
+
+    private void InvokeLateUpdate()
+    {
+        typeof(GeoAnchorController).GetMethod("LateUpdate", Private).Invoke(controller, null);
     }
 
     private IEnumerator StartWithGpsFailure()
