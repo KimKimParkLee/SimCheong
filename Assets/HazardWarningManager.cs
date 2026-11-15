@@ -113,12 +113,13 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         Transform player = geoAnchorController.IsAnchored ? geoAnchorController.PlayerTransform : null;
         if (player != null)
         {
-            // #155: AR 카메라에서 지도 지형까지 높이. 바닥 광선이 이 카메라에서 나간다.
-            // 플레이어(GeoPlayer) 높이는 eyeHeight로 고정이고 지형은 평평해서(ExaggerationFactor 0) 플레이어로 재면 늘 약 1.5m다(#156 리뷰).
-            // 폰 높이·경사·AR 높이 흔들림이 그대로 나온다. 음수면 카메라가 지형 아래로 내려가 아래를 본 광선이 전부 허공이 된다.
-            Transform arCamera = geoAnchorController.ArTracker != null ? geoAnchorController.ArTracker : player;
-            float? terrainHeight = onDeviceDetector.HeightAboveTerrain(arCamera.position);
+            // #155: 바닥 광선이 나가는 곳(Camera.main = GeoPlayer)에서 지도 지형까지 높이. 평평한 지형이면 늘 eyeHeight(약 1.5m)이고,
+            // "없음"이면 발밑 지형이 비었다(범위 밖·타일 로딩). AR 카메라는 AR 세션 좌표라 지형과 높이를 비교할 수 없다(11/15 확인).
+            // 실제 폰 높이는 AR 평면이 있을 때 "폰 높이(AR)"로 따로 남긴다. eyeHeight와 차이가 크면 그만큼 거리가 비율로 틀린다.
+            float? terrainHeight = onDeviceDetector.HeightAboveTerrain(player.position);
             sb.Append(terrainHeight.HasValue ? $" | 발밑 지형 {terrainHeight.Value:F1}m" : " | 발밑 지형 없음");
+            float? phoneHeight = onDeviceDetector.ArEyeHeight();
+            sb.Append(phoneHeight.HasValue ? $" | 폰 높이(AR) {phoneHeight.Value:F2}m" : " | 폰 높이(AR) 없음");
 
             Vector3 forward = player.forward;
             forward.y = 0f;

@@ -560,19 +560,21 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(0f, track.position.y, 0.01f);
     }
 
-    // 지형에 한 번도 안 맞았으면 AR 평면 바닥 높이(#157)를 쓴다.
-    [Test]
-    public void ArGroundHeightIsUsedBeforeAnyTerrainHit()
+    // 지형에 한 번도 안 맞았으면 AR 평면으로 잰 폰 높이만큼 광선 출발점(GeoPlayer) 아래를 바닥으로 본다.
+    // AR 평면 높이 자체는 AR 세션 좌표라 그대로 쓰면 안 된다(11/15 확인).
+    [TestCase(1.5f, 0f)]
+    [TestCase(1.0f, 0.5f)]
+    public void ArEyeHeightSetsGroundBelowRayOriginBeforeAnyTerrainHit(float eyeHeight, float expectedGroundY)
     {
-        Set(component, "arGroundHeight", (System.Func<float?>)(() => 0f));
+        Set(component, "arEyeHeight", (System.Func<float?>)(() => eyeHeight));
         ground.transform.position = new Vector3(1000f, 0f, 0f);
         Physics.SyncTransforms();
 
         DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
 
         WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
-        Assert.That(track.position.z, Is.InRange(3f, 8f));
-        Assert.AreEqual(0f, track.position.y, 0.01f);
+        Assert.AreEqual(expectedGroundY, track.position.y, 0.01f);
+        Assert.That(track.position.z, Is.InRange(1.5f, 8f));
     }
 
     [TestCase(10f, true)]

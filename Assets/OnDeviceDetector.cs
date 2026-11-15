@@ -34,10 +34,14 @@ public class OnDeviceDetector : MonoBehaviour
     // #155 2단계: 지형에 아무것도 안 맞으면(허공) 바닥 높이의 수평면과 만나게 한다.
     // 씬 지형은 ExaggerationFactor 0이라 평평한 판이고, 지도 범위 밖(#160)이나 타일이 아직 안 올라온 순간에는 비어 있다.
     // 바닥 높이는 최근 지형에 맞은 높이를 먼저 쓴다. 같은 물체가 지형과 평면에 번갈아 맞아도 거리가 튀지 않게 하려는 것이다.
-    // 지형에 한 번도 안 맞았으면 AR 평면 바닥 높이(GroundPlaneHeight, #157)를 쓴다. 둘 다 없으면 예전처럼 버린다.
+    // 지형에 한 번도 안 맞았으면 AR 평면으로 잰 폰 높이(ArEyeHeight)만큼 광선 출발점 아래를 바닥으로 본다. 둘 다 없으면 예전처럼 버린다.
     // 벽(3D 건물 등)에 막힌 광선은 그대로 버리고, 17m 제한도 같다.
+    //
+    // 좌표 주의(11/15 확인): 바닥 광선은 Camera.main에서 나가는데, 씬에서 MainCamera 태그는 GeoPlayer(지도 위 사용자, eyeHeight 고정)에 있다.
+    // AR 카메라(GeoAnchorController.ArTracker)와 AR 평면은 AR 세션 좌표라 높이 기준이 다르다. 그래서 AR 평면 높이를 그대로 쓰지 않고
+    // "AR 카메라 - AR 평면" 높이 차(폰 높이)만 가져와 광선 출발점에서 뺀다.
     private float? lastTerrainY;
-    private System.Func<float?> arGroundHeight = () => GroundPlaneHeight.TryGetGroundHeight(out float y) ? y : (float?)null;
+    private System.Func<float?> arEyeHeight;
     // 지형에 맞은 점이 광선 출발점보다 이만큼은 아래여야 바닥 높이로 기억한다. 낮은 구조물 위에 맞은 것을 바닥으로 삼지 않게 한다.
     private const float minEyeHeightForGround = 0.5f;
 
@@ -115,6 +119,7 @@ public class OnDeviceDetector : MonoBehaviour
 
     void Awake()
     {
+        if (arEyeHeight == null) arEyeHeight = ArEyeHeight;
         processor = new DetectionFrameProcessor(worldTracker, CastToGround, ApplyVisuals);
         try { benchWithoutAnchor = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")); }
         catch (System.Exception) { benchWithoutAnchor = false; }
@@ -280,13 +285,40 @@ public class OnDeviceDetector : MonoBehaviour
         diagnostics.MissSamples++;
         if (IsSteepRay(ray)) diagnostics.SteepMissSamples++;
 
-        float? groundY = lastTerrainY ?? arGroundHeight?.Invoke();
+        float? groundY = lastTerrainY;
+        if (!groundY.HasValue)
+        {
+            // 광선 출발점은 카메라 앞 근평면이라 카메라보다 조금 낮다. 바닥은 카메라(캡처 시점 위치) 기준으로 뺀다.
+            float? eyeHeight = arEyeHeight?.Invoke();
+            if (eyeHeight.HasValue) groundY = CameraHeight(frame, ray) - eyeHeight.Value;
+        }
         if (groundY.HasValue && TryIntersectGroundPlane(ray, groundY.Value, maxRaycastDistance, out hitPosition, out distance))
         {
             diagnostics.PlaneSamples++;
             return true;
         }
         return false;
+    }
+
+    // 탐지 프레임을 캡처한 카메라 높이. 없으면 지금 Camera.main, 그것도 없으면 광선 출발점.
+    private static float CameraHeight(in DetectionFrame frame, Ray ray)
+    {
+        if (frame.Projection.HasValue) return frame.Projection.Value.position.y;
+        Camera camera = Camera.main;
+        return camera != null ? camera.transform.position.y : ray.origin.y;
+    }
+
+    /// <summary>
+    /// AR 평면으로 잰 폰 높이(m): AR 카메라와 AR 바닥 평면(GroundPlaneHeight, #157)의 높이 차. 둘 다 AR 세션 좌표라 바로 뺄 수 있다.
+    /// 평면이 없거나 AR 카메라를 모르면 null이다. 진단 로그에도 남긴다.
+    /// </summary>
+    public float? ArEyeHeight()
+    {
+        if (!GroundPlaneHeight.TryGetGroundHeight(out float floorY)) return null;
+        Transform arCamera = geoAnchorController != null ? geoAnchorController.ArTracker : null;
+        if (arCamera == null) return null;
+        float height = arCamera.position.y - floorY;
+        return height > 0f ? height : (float?)null;
     }
 
     /// <summary>광선이 높이 groundY의 수평면과 maxDistance 안에서 만나는 점(#155 2단계). 위를 보거나 출발점이 평면 아래면 false.</summary>
