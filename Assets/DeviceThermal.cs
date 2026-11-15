@@ -26,7 +26,11 @@ public class DeviceThermal : MonoBehaviour
     public static ThermalReading Latest { get; private set; } = ThermalReading.Empty;
 
     private float nextReadTime;
-    private bool failed;
+    private bool failed; // 준비(안드로이드 객체 얻기)부터 실패하면 아무것도 읽지 않는다
+    // 값마다 따로 끈다(#166 찬빈 리뷰). 발열 여유만 예외가 나는 기기에서도 배터리 온도·발열 단계는 계속 남긴다.
+    private bool batteryOff;
+    private bool statusOff;
+    private bool headroomOff;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
     private AndroidJavaObject activity;
@@ -68,9 +72,9 @@ public class DeviceThermal : MonoBehaviour
         }
         catch (Exception e)
         {
-            // 온도를 못 읽어도 앱은 계속 돌아야 한다. 한 번만 알리고 그만 읽는다.
+            // 값마다 따로 잡으니 여기 오는 건 준비(안드로이드 객체 얻기)가 실패한 경우다. 앱은 계속 돌아야 하니 한 번만 알리고 그만 읽는다.
             failed = true;
-            Debug.LogWarning($"[A 온도] 읽기 실패, 더 읽지 않음: {e.Message}");
+            Debug.LogWarning($"[A 온도] 준비 실패, 더 읽지 않음: {e.Message}");
         }
     }
 
@@ -87,16 +91,16 @@ public class DeviceThermal : MonoBehaviour
             powerManager = activity.Call<AndroidJavaObject>("getSystemService", "power");
         }
 
-        float? batteryC = ReadBatteryCelsius();
-
-        int? status = null;
-        float? headroom = null;
-        if (powerManager != null && sdkInt >= 29) status = powerManager.Call<int>("getCurrentThermalStatus");
-        if (powerManager != null && sdkInt >= 30)
+        float? batteryC = ReadOnce<float>(ref batteryOff, ReadBatteryCelsius, "배터리 온도");
+        int? status = ReadOnce<int>(ref statusOff, () => powerManager != null && sdkInt >= 29
+            ? powerManager.Call<int>("getCurrentThermalStatus")
+            : (int?)null, "발열 단계");
+        float? headroom = ReadOnce<float>(ref headroomOff, () =>
         {
+            if (powerManager == null || sdkInt < 30) return null;
             float value = powerManager.Call<float>("getThermalHeadroom", 10);
-            if (!float.IsNaN(value)) headroom = value;
-        }
+            return float.IsNaN(value) ? (float?)null : value; // 너무 자주 부르면 NaN이다. 10초 간격이라 거의 없다
+        }, "발열 여유");
         return new ThermalReading(batteryC, status, headroom);
 #else
         return ThermalReading.Empty;
@@ -139,6 +143,25 @@ public class DeviceThermal : MonoBehaviour
         }
     }
 #endif
+
+    /// <summary>
+    /// 값 하나를 읽는다. 예외가 나면 그 값만 끄고(disabled = true) 경고를 한 번 남긴 뒤 null을 돌려준다.
+    /// 꺼진 값은 다시 읽지 않는다. 다른 값은 계속 읽는다(#166 찬빈 리뷰).
+    /// </summary>
+    public static T? ReadOnce<T>(ref bool disabled, Func<T?> read, string name) where T : struct
+    {
+        if (disabled) return null;
+        try
+        {
+            return read();
+        }
+        catch (Exception e)
+        {
+            disabled = true;
+            Debug.LogWarning($"[A 온도] {name} 읽기 실패, 이 값은 더 읽지 않음: {e.Message}");
+            return null;
+        }
+    }
 
     /// <summary>로그 한 줄. 값이 없으면 "없음"으로 쓴다.</summary>
     public static string FormatLog(float appTimeSeconds, ThermalReading reading)
