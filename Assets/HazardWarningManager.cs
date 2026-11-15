@@ -100,7 +100,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     }
 
     // #145: 차가 왜 "다가옴"이 됐는지 보려고 판정에 쓰인 값을 남긴다(11/15 걷기에서 주차장 오탐 7번이 남았는데 관측별 기록이 없었다).
-    // 예: | 차 속도 직전 5.1·그전 4.8m/s 방향차 12° 의심 없음 주차자리 아님 관측 (-255.1,362.5,1.2초전) (-255.3,360.1,0.9초전) …
+    // 예: | 차 속도 직전 5.1·그전 4.8m/s 방향차 12° 의심 없음 주차자리 없음 시작 혼자 관측 (-255.1,362.5,1.2초전) (-255.3,360.1,0.9초전) …
     // 관측은 스무딩 전 월드 위치(x,z)다. [B 진단]의 사용자 위치와 맞춰 보면 옆 주차 차로 옮겨 붙었는지 보인다.
     private static void AppendVehicleEvidence(StringBuilder sb, WorldTrack track, float now)
     {
@@ -112,6 +112,8 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         string doubt = !track.motionContradicted ? "없음" : track.contradictionConfirmed ? "확정" : "의심";
         sb.Append($" | 차 속도 직전 {last.magnitude:F1}·그전 {previous.magnitude:F1}m/s 방향차 {turn} 의심 {doubt}");
         sb.Append(WorldTracker.IsNearParkedSpot(track) ? " 주차자리 근처" : track.parkedSpot.HasValue ? " 주차자리 벗어남" : " 주차자리 없음");
+        // #170: 두 번째 관측 때 주변에 다른 차가 있었는지. "혼자"면 관측 2번 예외(빠른 차)로 위험이 됐을 수 있다.
+        sb.Append(track.startedNearOtherVehicle ? " 시작 주변 차 있음" : " 시작 혼자");
         sb.Append(" 관측");
         for (int k = 0; k < track.measuredHistory.Count; k++)
         {
@@ -153,7 +155,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             ArTrackingMonitor.IsTrackingLost);
     }
 
-    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
+    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1·평면 0)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
     // 배치된 트랙은 앞·옆 거리를 같이 남긴다. 복도는 앞 0~hallwayLength, 옆 ±hallwayHalfWidth다.
     private void LogDiagnostics()
     {
@@ -185,7 +187,8 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         if (!geoAnchorController.IsAnchored) sb.Append("위치 정렬 전이라 탐지 안 함 | ");
         sb.Append($"프레임 {d.Frames}(실패 {d.FailedFrames}, 트래킹 끊김 {d.TrackingLostFrames}) 탐지 {d.Results} → 대상 {s.Relevant}");
         // #155: 허공 중 "가파름"은 아래를 충분히 봤는데도 안 맞은 샘플이다. 많으면 지도 지형이 실제 땅과 어긋났다.
-        sb.Append($" → 크기 {s.BoxSize}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples})·광선 {d.NoRaySamples})");
+        // #155 2단계: 허공 중 "평면"은 지형 대신 바닥 높이 평면으로 위치를 찾은 샘플이다.
+        sb.Append($" → 크기 {s.BoxSize}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
         sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, 가까움 {s.TooNear} → 추적 {s.Accepted}");
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");
@@ -195,12 +198,13 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         Transform player = geoAnchorController.IsAnchored ? geoAnchorController.PlayerTransform : null;
         if (player != null)
         {
-            // #155: AR 카메라에서 지도 지형까지 높이. 바닥 광선이 이 카메라에서 나간다.
-            // 플레이어(GeoPlayer) 높이는 eyeHeight로 고정이고 지형은 평평해서(ExaggerationFactor 0) 플레이어로 재면 늘 약 1.5m다(#156 리뷰).
-            // 폰 높이·경사·AR 높이 흔들림이 그대로 나온다. 음수면 카메라가 지형 아래로 내려가 아래를 본 광선이 전부 허공이 된다.
-            Transform arCamera = geoAnchorController.ArTracker != null ? geoAnchorController.ArTracker : player;
-            float? terrainHeight = onDeviceDetector.HeightAboveTerrain(arCamera.position);
+            // #155: 바닥 광선이 나가는 곳(Camera.main = GeoPlayer)에서 지도 지형까지 높이. 평평한 지형이면 늘 eyeHeight(약 1.5m)이고,
+            // "없음"이면 발밑 지형이 비었다(범위 밖·타일 로딩). AR 카메라는 AR 세션 좌표라 지형과 높이를 비교할 수 없다(11/15 확인).
+            // 실제 폰 높이는 AR 평면이 있을 때 "폰 높이(AR)"로 따로 남긴다. eyeHeight와 차이가 크면 그만큼 거리가 비율로 틀린다.
+            float? terrainHeight = onDeviceDetector.HeightAboveTerrain(player.position);
             sb.Append(terrainHeight.HasValue ? $" | 발밑 지형 {terrainHeight.Value:F1}m" : " | 발밑 지형 없음");
+            float? phoneHeight = onDeviceDetector.ArEyeHeight();
+            sb.Append(phoneHeight.HasValue ? $" | 폰 높이(AR) {phoneHeight.Value:F2}m" : " | 폰 높이(AR) 없음");
 
             Vector3 forward = player.forward;
             forward.y = 0f;

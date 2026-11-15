@@ -60,8 +60,9 @@ public class ParkedRowSimulationTests
     // 5m 안 복도의 주차 차는 서 있어도 위험이 맞아서 세지 않는다.
     //   탐지 50%·흔들림 8%: 주차 오탐 13.3 → 5.4번
     //   탐지 75%·흔들림 4%: 주차 오탐 7.8 → 2.6번, 다가오는 차 5m/s 첫 위험 8.3 → 8.2m(놓침 1), 10m/s 6.8m(놓침 6) 그대로
+    // #169(빠르고 주변에 차가 없으면 관측 2번): 주차 오탐 그대로, 5m/s 9.4m(놓침 1), 10m/s 6.8 → 9.4m(놓침 6 → 0), 14m/s 놓침 11 → 4
     // 뒤따라오는 차를 근거에서 빼기 전(#158 1차)은 4.4번·2.2번이었다. 그 대신 앞차를 놓치지 않는다(WorldTrackerTests.FollowingCarDoesNotHideLeadingCar).
-    // 10m/s 차를 자주 놓치는 것은 관측 3번 기준(#152) 때문이다. 15m 안에서 세 번 보기 전에 가까워진다. 그동안은 주의(낮은 톤)다.
+    // 빠른 차는 15m 안에서 세 번 보기 전에 가까워져서, 주변에 차가 없으면 관측 2번으로 본다(#169). 남은 놓침은 두 번도 못 본 경우다.
     [TestCase(0.5f, 0.08f, 6f)]
     [TestCase(0.75f, 0.04f, 3f)]
     public void ParkedRowRarelyLooksLikeAnApproachingCar(float detectProbability, float radialNoise, float maxAverage)
@@ -73,8 +74,9 @@ public class ParkedRowSimulationTests
         Assert.That(average, Is.LessThanOrEqualTo(maxAverage));
     }
 
-    [TestCase(5f, 7f, 1)]
-    [TestCase(10f, 6f, 6)]
+    [TestCase(5f, 8f, 1)]
+    [TestCase(10f, 8f, 1)]
+    [TestCase(14f, 4f, 5)]
     public void OncomingCarIsStillImminent(float speed, float minDistance, int maxMissed)
     {
         DetectProbability = 0.75f;
@@ -83,6 +85,40 @@ public class ParkedRowSimulationTests
         Debug.Log($"[#145 시뮬] {speed:F0}m/s로 다가오는 차: 첫 위험 평균 {distance:F1}m, 놓침 {missed}/{Seeds}");
         Assert.That(distance, Is.GreaterThanOrEqualTo(minDistance));
         Assert.That(missed, Is.LessThanOrEqualTo(maxMissed));
+    }
+
+    // #169: 같은 차선 5m 뒤에 차가 따라와도 앞차를 위험으로 알린다.
+    [Test]
+    public void LeadingCarWithFollowerIsImminent()
+    {
+        DetectProbability = 0.75f;
+        RadialNoiseRatio = 0.04f;
+        int missed = FollowingLeaderMissed(5f);
+        Debug.Log($"[#145 시뮬] 뒤따르는 차가 있을 때 앞차 놓침 {missed}/{Seeds}");
+        Assert.That(missed, Is.LessThanOrEqualTo(2));
+    }
+
+    private int FollowingLeaderMissed(float gap)
+    {
+        int missed = 0;
+        for (int seed = 0; seed < Seeds; seed++)
+        {
+            Reset(2000 + seed);
+            Vector3 lead = new Vector3(0.3f, 0f, 20f);
+            bool warned = false;
+            while (lead.z - player.position.z > 1f && !warned)
+            {
+                Cycle(new List<Vector3> { lead, lead + Vector3.forward * gap });
+                foreach (WorldTrack t in tracker.GetAllTracks())
+                {
+                    if (Evaluate(t) == HazardDecision.Imminent && Flat(t.position - lead).magnitude < 2f) { warned = true; break; }
+                }
+                lead += Vector3.back * (5f * InferInterval);
+                player.position += Vector3.forward * (WalkSpeed * InferInterval);
+            }
+            if (!warned) missed++;
+        }
+        return missed;
     }
 
     private float ParkedRowFalseApproaches()

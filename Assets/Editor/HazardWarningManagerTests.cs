@@ -60,7 +60,7 @@ public class HazardWarningManagerTests
 
         string line = HazardWarningManager.FormatImminentStart(Event(HazardChange.Raised, HazardLevel.Imminent, HazardLevel.None), track, 10f);
 
-        StringAssert.Contains("| 차 속도 직전 5.0·그전 4.0m/s 방향차 0° 의심 의심 주차자리 없음 관측 (1.8,12.5,0.6초전) (1.8,10.0,0.3초전)", line);
+        StringAssert.Contains("| 차 속도 직전 5.0·그전 4.0m/s 방향차 0° 의심 의심 주차자리 없음 시작 혼자 관측 (1.8,12.5,0.6초전) (1.8,10.0,0.3초전)", line);
     }
 
     [Test]
