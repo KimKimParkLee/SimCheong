@@ -75,6 +75,9 @@ public class WorldTrack
     public WorldTrack contradictedBy;
     public Vector3 contradictedAt;
     public bool contradictionConfirmed;
+    // #169: 두 번째 관측 때 주변(WorldTracker.NeighborVehicleRadius)에 다른 차 트랙이 있었는지.
+    // 있으면 한 번만 본 트랙에 옆 차 관측이 붙었을 수 있어서, 관측 2번으로 "다가옴"을 판정하지 않는다(HazardEvaluator).
+    public bool startedNearOtherVehicle;
 
     // #145: 차가 멈춘 것으로 판정된 자리. 주차 차 옆을 지나가면 보이는 바닥 지점이 미끄러져 멈춤이 풀리고,
     // 놓쳤을 때 그 속도로 예측돼 "위험"이 났다(11/13 car#277·#436). 이 자리에서 충분히 벗어나기 전까지는 움직임을 믿지 않는다.
@@ -238,6 +241,7 @@ public class WorldTracker
         if (best != null)
         {
             CheckLeftBehind(label, measuredPos, best, now);
+            if (isFastVehicle && best.hitCount == 1) best.startedNearOtherVehicle = HasNeighborVehicle(best, measuredPos);
             RecordMeasurement(best, measuredPos, now);
 
             // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
@@ -432,6 +436,22 @@ public class WorldTracker
         for (int k = 0; k < owner.measuredHistory.Count; k++)
         {
             if (now - owner.measuredHistoryTimes[k] <= leftBehindSeconds && HorizontalDistance(owner.measuredHistory[k], measuredPos) < leftBehindRadius)
+                return true;
+        }
+        return false;
+    }
+
+    // 줄지어 선 주차 차 간격(옆 칸 약 2.5m, 통로 건너편 약 3.6m)보다 조금 크게 잡는다.
+    public const float NeighborVehicleRadius = 3.5f;
+
+    // 이 차 트랙의 첫 관측 자리나 이번 관측 자리 근처에 다른 차 트랙이 있는지(#169).
+    private bool HasNeighborVehicle(WorldTrack owner, Vector3 measuredPos)
+    {
+        foreach (WorldTrack t in tracks)
+        {
+            if (t == owner || t.label != owner.label) continue;
+            if (HorizontalDistance(t.lastMeasuredPosition, measuredPos) < NeighborVehicleRadius
+                || HorizontalDistance(t.lastMeasuredPosition, owner.lastMeasuredPosition) < NeighborVehicleRadius)
                 return true;
         }
         return false;

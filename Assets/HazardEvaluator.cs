@@ -93,10 +93,16 @@ public static class HazardEvaluator
     public const float MaxVehicleTurnDegrees = 45f;
     public const float MinVehicleSpeedRatio = 0.4f;
 
+    // #169: 빠른 차는 15m 안에서 세 번 보기 전에 가까워진다(시뮬레이션: 10m/s 차 20번 중 6번, 14m/s 11번을 위험으로 못 알림).
+    // 그래서 관측 2번이어도 이만큼 빠르고, 두 번째 관측 때 주변에 다른 차가 없었으면 믿는다(WorldTrack.startedNearOtherVehicle).
+    // 주변 조건이 없으면 주차 통로 오탐이 약 4배가 됐다. 이 조건이면 오탐은 그대로이고 10m/s 놓침 6 → 0, 14m/s 11 → 4번이다.
+    public const float FastVehicleTwoHitSpeed = 5f; // m/s, 약 18km/h
+
     private static bool HasTrustedVehicleMotion(WorldTrack track)
     {
         Vector3 velocity = track.velocity;
         velocity.y = 0f;
+        if (IsFastLoneVehicleOnSecondSighting(track)) return true;
         if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
         if (track.motionContradicted || track.rawVelocityCount < 2) return false;
         if (WorldTracker.IsNearParkedSpot(track)) return false; // 멈췄던 차는 주차 자리에서 3m 벗어나야 움직임을 믿는다
@@ -109,6 +115,15 @@ public static class HazardEvaluator
         float faster = Mathf.Max(last.magnitude, previous.magnitude);
         if (faster < 0.01f) return false;
         return Vector3.Angle(last, previous) <= MaxVehicleTurnDegrees && slower / faster >= MinVehicleSpeedRatio;
+    }
+
+    private static bool IsFastLoneVehicleOnSecondSighting(WorldTrack track)
+    {
+        if (track.hitCount != 2 || track.rawVelocityCount < 1 || track.startedNearOtherVehicle) return false;
+        if (track.motionContradicted || WorldTracker.IsNearParkedSpot(track)) return false;
+        Vector3 raw = track.lastRawVelocity;
+        raw.y = 0f;
+        return raw.magnitude >= FastVehicleTwoHitSpeed;
     }
 
     // 차량은 0.2m 그대로다. 사람은 위치 흔들림보다 크게 가까워져야 한다(#121).

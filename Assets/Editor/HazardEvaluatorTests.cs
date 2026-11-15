@@ -140,16 +140,17 @@ public class HazardEvaluatorTests
     }
 
     // #145: 11/11 주차장에서 관측 2번짜리 차가 옆에 주차된 차 관측과 붙어 5m/s 넘게 찍혀 위험이 났다.
-    // 두 번만 본 차는 빨라 보여도 다가오는 것으로 보지 않고, 세 번째 관측부터 본다.
+    // 그래서 두 번만 본 차는 세 번째 관측부터 다가오는 것으로 본다. #169부터 예외는 빠르고(5m/s 이상) 주변에 다른 차가 없던 차뿐이다
+    // (WorldTrackerTests.LoneFastCarIsImminentOnSecondSighting, FastCarNextToAnotherCarWaitsForThirdSighting).
     [Test]
-    public void VehicleSeenTwiceIsNotYetApproaching()
+    public void SlowVehicleSeenTwiceIsNotYetApproaching()
     {
         WorldTrack track = null;
-        for (int i = 0; i < 2; i++) track = Observe("car", new Vector3(0f, 0f, 12f - 2.5f * i));
+        for (int i = 0; i < 2; i++) track = Observe("car", new Vector3(0f, 0f, 12f - 1.2f * i)); // 4m/s
         Assert.AreEqual(2, track.hitCount);
-        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track), "두 번 본 차는 복도 안이면 주의까지만이다.");
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track), "두 번 본 느린 차는 복도 안이면 주의까지만이다.");
 
-        track = Observe("car", new Vector3(0f, 0f, 7f));
+        track = Observe("car", new Vector3(0f, 0f, 9.6f));
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track), "세 번째 관측부터는 다가오는 차다.");
     }
 

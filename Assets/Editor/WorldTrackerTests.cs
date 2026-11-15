@@ -828,6 +828,52 @@ public class WorldTrackerTests
         }
     }
 
+    // #169: 혼자 빠르게 다가오는 차는 관측 2번에 위험이다.
+    [Test]
+    public void LoneFastCarIsImminentOnSecondSighting()
+    {
+        var playerObject = new GameObject("#169 Player");
+        try
+        {
+            RunCycle(("car", new Vector3(0.3f, 0f, 12f)));
+            RunCycle(("car", new Vector3(0.3f, 0f, 9f))); // 10m/s
+            WorldTrack track = SingleTrack();
+            Assert.IsFalse(track.startedNearOtherVehicle);
+            Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(track, playerObject.transform, 15f, 2f, 5f));
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
+    }
+
+    // 주변에 다른 차가 있으면 옆 차로 옮겨 붙었을 수 있어서 관측 3번(방향 일관)까지 기다린다.
+    [Test]
+    public void FastCarNextToAnotherCarWaitsForThirdSighting()
+    {
+        var playerObject = new GameObject("#169 Player");
+        try
+        {
+            Vector3 parked = new Vector3(2f, 0f, 10f);
+            for (int i = 0; i < 3; i++) RunCycle(("car", parked));
+
+            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 12f)));
+            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 9f)));
+            WorldTrack moving = null;
+            foreach (WorldTrack t in tracker.GetAllTracks()) if (Mathf.Abs(t.lastMeasuredPosition.x - 0.3f) < 0.01f) moving = t;
+            Assert.IsNotNull(moving);
+            Assert.IsTrue(moving.startedNearOtherVehicle);
+            Assert.AreNotEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(moving, playerObject.transform, 15f, 2f, 5f), "관측 2번으로는 아직 아니다.");
+
+            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 6f)));
+            Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(moving, playerObject.transform, 15f, 2f, 5f), "관측 3번째에 위험이다.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(playerObject);
+        }
+    }
+
     // 계속 달리는 차는 지나온 자리에서 다시 탐지될 일이 없다.
     [Test]
     public void DrivingCarMotionIsNotContradicted()
