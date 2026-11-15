@@ -42,6 +42,91 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     void Start()
     {
         worldTracker = onDeviceDetector.GetWorldTracker();
+        publisher.HazardChanged += LogImminentStart;
+    }
+
+    void OnDestroy()
+    {
+        publisher.HazardChanged -= LogImminentStart;
+    }
+
+    // #145: 위험이 시작되는 순간마다 근거를 한 줄 남긴다. 5초마다 남기는 진단 줄은 배치된 트랙 3개만 보여서
+    // 헛경고 순간을 놓쳤다(11/11 실외 "바로 앞" 13번 중 10번). 주차된 차를 움직이는 차로 보는 기준을 이 줄로 정한다.
+    private void LogImminentStart(HazardEvent e)
+    {
+        if (!logDiagnostics || worldTracker == null || !IsImminentStart(e)) return;
+
+        WorldTrack track = null;
+        foreach (WorldTrack t in worldTracker.GetAllTracks())
+        {
+            if (t.id == e.TrackId) { track = t; break; }
+        }
+        Debug.Log(FormatImminentStart(e, track, Time.realtimeSinceStartup));
+    }
+
+    /// <summary>위험(Imminent)이 새로 시작된 이벤트인지. 위험이 이어지는 동안의 값 갱신은 아니다.</summary>
+    public static bool IsImminentStart(in HazardEvent e)
+    {
+        return e.Level == HazardLevel.Imminent && (e.Change == HazardChange.Raised || e.PreviousLevel != HazardLevel.Imminent);
+    }
+
+    // 예: [B 위험 시작] car#57 근거 Observed 거리 2.1m 방향 -12° 다가옴 0.8m/s | 트랙 Confirmed 속도 1.8m/s 멈춤 0회(정지 아님) 관측 4번 이력 5개 이동 2.3m 위치-측정 0.4m 마지막 관측 0.3초 전
+    // 속도·이동은 수평 거리다. "이동"은 이력의 처음과 끝 사이 거리이고, 판정의 "다가옴"(HazardEvaluator.IsApproaching)이 이 이력을 쓴다.
+    /// <summary>위험 시작 한 줄. track이 없으면 이벤트 값만 남긴다. now는 트래커와 같은 실제 시간(초)이다.</summary>
+    public static string FormatImminentStart(in HazardEvent e, WorldTrack track, float now)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"[B 위험 시작] {e.Label}#{e.TrackId} 근거 {e.Evidence}");
+        sb.Append(e.DistanceMeters.HasValue ? $" 거리 {e.DistanceMeters.Value:F1}m" : " 거리 ?");
+        sb.Append(e.BearingDegrees.HasValue ? $" 방향 {e.BearingDegrees.Value:F0}°" : " 방향 ?");
+        sb.Append(e.ClosingSpeedMetersPerSecond.HasValue ? $" 다가옴 {e.ClosingSpeedMetersPerSecond.Value:F1}m/s" : " 다가옴 ?");
+
+        if (track == null)
+        {
+            sb.Append(" | 트랙 없음");
+            return sb.ToString();
+        }
+
+        Vector3 velocity = track.velocity;
+        velocity.y = 0f;
+        float historyMove = track.positionHistory.Count >= 2
+            ? HorizontalDistance(track.positionHistory[0], track.positionHistory[track.positionHistory.Count - 1])
+            : 0f;
+        sb.Append($" | 트랙 {track.state} 속도 {velocity.magnitude:F1}m/s 멈춤 {track.stillFrameCount}회({(track.BehavesStatic ? "정지" : "정지 아님")})");
+        sb.Append($" 관측 {track.hitCount}번 이력 {track.positionHistory.Count}개 이동 {historyMove:F1}m");
+        sb.Append($" 위치-측정 {HorizontalDistance(track.position, track.lastMeasuredPosition):F1}m 마지막 관측 {now - track.lastUpdateTime:F1}초 전");
+        if (WorldTracker.IsFastVehicle(track.label)) AppendVehicleEvidence(sb, track, now);
+        return sb.ToString();
+    }
+
+    // #145: 차가 왜 "다가옴"이 됐는지 보려고 판정에 쓰인 값을 남긴다(11/15 걷기에서 주차장 오탐 7번이 남았는데 관측별 기록이 없었다).
+    // 예: | 차 속도 직전 5.1·그전 4.8m/s 방향차 12° 의심 없음 주차자리 없음 시작 혼자 관측 (-255.1,362.5,1.2초전) (-255.3,360.1,0.9초전) …
+    // 관측은 스무딩 전 월드 위치(x,z)다. [B 진단]의 사용자 위치와 맞춰 보면 옆 주차 차로 옮겨 붙었는지 보인다.
+    private static void AppendVehicleEvidence(StringBuilder sb, WorldTrack track, float now)
+    {
+        Vector3 last = track.lastRawVelocity;
+        Vector3 previous = track.previousRawVelocity;
+        last.y = 0f;
+        previous.y = 0f;
+        string turn = last.magnitude > 0.01f && previous.magnitude > 0.01f ? $"{Vector3.Angle(last, previous):F0}°" : "?";
+        string doubt = !track.motionContradicted ? "없음" : track.contradictionConfirmed ? "확정" : "의심";
+        sb.Append($" | 차 속도 직전 {last.magnitude:F1}·그전 {previous.magnitude:F1}m/s 방향차 {turn} 의심 {doubt}");
+        sb.Append(WorldTracker.IsNearParkedSpot(track) ? " 주차자리 근처" : track.parkedSpot.HasValue ? " 주차자리 벗어남" : " 주차자리 없음");
+        // #170: 두 번째 관측 때 주변에 다른 차가 있었는지. "혼자"면 관측 2번 예외(빠른 차)로 위험이 됐을 수 있다.
+        sb.Append(track.startedNearOtherVehicle ? " 시작 주변 차 있음" : " 시작 혼자");
+        sb.Append(" 관측");
+        for (int k = 0; k < track.measuredHistory.Count; k++)
+        {
+            Vector3 p = track.measuredHistory[k];
+            sb.Append($" ({p.x:F1},{p.z:F1},{now - track.measuredHistoryTimes[k]:F1}초전)");
+        }
+    }
+
+    private static float HorizontalDistance(Vector3 a, Vector3 b)
+    {
+        a.y = 0f;
+        b.y = 0f;
+        return Vector3.Distance(a, b);
     }
 
     void Update()
