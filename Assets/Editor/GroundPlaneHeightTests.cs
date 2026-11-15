@@ -97,5 +97,27 @@ public class GroundPlaneHeightTests
         // 에디터 테스트 씬에는 AR 평면 감지가 없다. 이때는 늘 지형만 쓴다.
         Assert.IsFalse(GroundPlaneHeight.IsPlaneDetectionOn);
         Assert.IsFalse(GroundPlaneHeight.TryGetGroundHeight(out _));
+        Assert.IsFalse(GroundPlaneHeight.TryGetPhoneHeight(out _));
+    }
+
+    // 찬빈 11/15 (1): 로그에는 AR 좌표끼리 뺀 폰 높이를 남긴다. GeoPlayer·지형과 섞지 않는다.
+    [Test]
+    public void FormatLog_ShowsPhoneHeightFromArCamera()
+    {
+        Assert.That(GroundPlaneHeight.FormatLog(4, 2, 0.18f, -1.14f),
+            Is.EqualTo("[A 바닥] 평면 4개(쓸 만한 수평 2) 폰 높이 1.32m (AR 카메라 y=0.18, 바닥 y=-1.14)"));
+        Assert.That(GroundPlaneHeight.FormatLog(1, 0, 0.18f, null),
+            Is.EqualTo("[A 바닥] 평면 1개(쓸 만한 수평 0) 바닥 없음 (AR 카메라 y=0.18)"));
+    }
+
+    [Test]
+    public void PicksFloorBelowArCameraNotGeoPlayer()
+    {
+        // GeoPlayer는 지형 위 1.5m(예: y=1.5)에 고정이고, AR 세션 좌표의 카메라는 y=0.2, 바닥 평면은 y=-1.1이다.
+        // GeoPlayer 높이(1.5)로 고르면 바닥(-1.1)이 2.6m 아래라 범위(2.5m) 밖으로 버려진다. AR 카메라 높이로 골라야 한다.
+        var planes = new List<Sample> { Floor(-1.1f) };
+        Assert.IsFalse(GroundHeightEstimator.TryPick(planes, 1.5f, out _, out _), "GeoPlayer 높이로 고르면 놓친다");
+        Assert.IsTrue(GroundHeightEstimator.TryPick(planes, 0.2f, out float y, out _));
+        Assert.AreEqual(-1.1f, y, 1e-5f);
     }
 }

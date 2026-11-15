@@ -13,21 +13,27 @@ using UnityEngine.XR.ARSubsystems;
 /// - 씬의 ARPlaneManager가 없거나 꺼져 있으면 높이가 없다(TryGetGroundHeight가 false). 지금 main이 이 상태라 동작은 그대로다.
 /// - 켜져 있어도 시작하고 몇 초는 평면이 없다. 그동안도 false다. 에디터·리플레이에는 AR 평면이 없어서 늘 false다.
 /// - 앱 시작 때 스스로 생성되므로 씬을 수정할 필요가 없다 (ArTrackingMonitor와 같은 방식).
-/// - 폰 확인용으로 5초마다 [A 바닥] 로그에 평면 바닥 높이와 카메라 아래 지형 높이의 차이를 남긴다.
+/// - 폰 확인용으로 5초마다 [A 바닥] 로그에 폰 높이(AR 카메라와 AR 바닥 평면의 높이 차)를 남긴다.
+///
+/// 좌표 주의(찬빈 11/15 (1)): AR 평면과 AR 카메라(ARCameraManager가 붙은 카메라)는 AR 세션 좌표다.
+/// 씬의 Camera.main은 GeoPlayer(지도 위 사용자, 높이 eyeHeight 고정)라서 AR 평면과 높이 기준이 다르다.
+/// 그래서 평면을 고를 때(카메라 아래 0.5~2.5m)도 AR 카메라 높이를 쓴다. 예전(#157)에는 Camera.main을 써서 둘을 섞었다.
+/// TryGetGroundHeight의 값도 AR 세션 좌표라, 지형·GeoPlayer와 바로 비교하지 말고 AR 카메라 높이와만 빼서 쓴다(TryGetPhoneHeight).
 /// </summary>
 public class GroundPlaneHeight : MonoBehaviour
 {
     private const float UpdateIntervalSeconds = 0.5f; // 평면 목록을 다시 보는 간격. 평면은 천천히 바뀐다
     private const float LogIntervalSeconds = 5f;
-    private const float TerrainProbeDistance = 10f; // 카메라 아래 지형을 찾는 거리
     private const float SearchIntervalSeconds = 5f; // ARPlaneManager를 못 찾았을 때 다시 찾는 간격
 
     private static GroundPlaneHeight instance;
 
     private ARPlaneManager planeManager;
+    private ARCameraManager arCameraManager;
     private float nextSearchTime;
     private readonly List<GroundHeightEstimator.PlaneSample> samples = new List<GroundHeightEstimator.PlaneSample>();
     private float? groundY;
+    private float? arCameraY;
     private int lastPlaneCount;
     private int lastUsableCount;
     private float nextUpdateTime;
@@ -38,14 +44,26 @@ public class GroundPlaneHeight : MonoBehaviour
     public static bool IsPlaneDetectionOn => instance != null && instance.planeManager != null && instance.planeManager.isActiveAndEnabled;
 
     /// <summary>
-    /// AR 평면으로 찾은 바닥 높이(world y). 평면 감지가 꺼져 있거나, 아직 쓸 만한 수평 평면이 없으면 false다.
-    /// false일 때는 지금처럼 지도 지형만 쓰면 된다.
+    /// AR 평면으로 찾은 바닥 높이(AR 세션 좌표의 world y). 평면 감지가 꺼져 있거나, 아직 쓸 만한 수평 평면이 없으면 false다.
+    /// AR 카메라와 같은 좌표라서 AR 카메라 높이와 빼서 쓴다. 지형·GeoPlayer 높이와는 기준이 달라 바로 비교하면 안 된다.
     /// </summary>
     public static bool TryGetGroundHeight(out float worldY)
     {
         worldY = 0f;
         if (instance == null || !instance.groundY.HasValue || !IsPlaneDetectionOn) return false;
         worldY = instance.groundY.Value;
+        return true;
+    }
+
+    /// <summary>
+    /// AR 평면으로 잰 폰 높이(m): AR 카메라가 AR 바닥 평면보다 얼마나 위에 있는지. 평면이 없으면 false다.
+    /// B가 GeoPlayer의 eyeHeight(지금 1.5m 고정)를 실제 폰 높이로 맞출 때 쓴다(찬빈 11/15 (1)).
+    /// </summary>
+    public static bool TryGetPhoneHeight(out float meters)
+    {
+        meters = 0f;
+        if (!TryGetGroundHeight(out float floorY) || !instance.arCameraY.HasValue) return false;
+        meters = instance.arCameraY.Value - floorY;
         return true;
     }
 
@@ -69,31 +87,46 @@ public class GroundPlaneHeight : MonoBehaviour
         if (now < nextUpdateTime) return;
         nextUpdateTime = now + UpdateIntervalSeconds;
 
-        if (planeManager == null && now >= nextSearchTime)
+        if ((planeManager == null || arCameraManager == null) && now >= nextSearchTime)
         {
             // 씬이 다시 로드되면 찾아 둔 것이 사라지므로 다시 찾는다. 없는 씬(에디터 테스트 등)에서는 가끔만 찾는다.
-            planeManager = FindFirstObjectByType<ARPlaneManager>(FindObjectsInactive.Include);
+            if (planeManager == null) planeManager = FindFirstObjectByType<ARPlaneManager>(FindObjectsInactive.Include);
+            // AR 카메라. Camera.main(GeoPlayer)이 아니다.
+            if (arCameraManager == null) arCameraManager = FindFirstObjectByType<ARCameraManager>(FindObjectsInactive.Include);
             nextSearchTime = now + SearchIntervalSeconds;
         }
 
-        Camera cam = Camera.main;
-        if (!IsPlaneDetectionOn || cam == null)
+        if (!IsPlaneDetectionOn || arCameraManager == null)
         {
             groundY = null;
+            arCameraY = null;
             LogOffOnce();
             return;
         }
         loggedOff = false;
 
         CollectSamples();
-        float cameraY = cam.transform.position.y;
+        float cameraY = arCameraManager.transform.position.y;
+        arCameraY = cameraY;
         groundY = GroundHeightEstimator.TryPick(samples, cameraY, out float y, out lastUsableCount) ? y : (float?)null;
 
         if (now >= nextLogTime)
         {
             nextLogTime = now + LogIntervalSeconds;
-            LogStatus(cam.transform.position);
+            Debug.Log(FormatLog(lastPlaneCount, lastUsableCount, cameraY, groundY));
         }
+    }
+
+    /// <summary>
+    /// 로그 한 줄. 예: [A 바닥] 평면 4개(쓸 만한 수평 2) 폰 높이 1.32m (AR 카메라 y=0.18, 바닥 y=-1.14)
+    /// </summary>
+    public static string FormatLog(int planeCount, int usableCount, float arCameraY, float? floorY)
+    {
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        string body = floorY.HasValue
+            ? $"폰 높이 {(arCameraY - floorY.Value).ToString("F2", c)}m (AR 카메라 y={arCameraY.ToString("F2", c)}, 바닥 y={floorY.Value.ToString("F2", c)})"
+            : $"바닥 없음 (AR 카메라 y={arCameraY.ToString("F2", c)})";
+        return $"[A 바닥] 평면 {planeCount}개(쓸 만한 수평 {usableCount}) {body}";
     }
 
     private void CollectSamples()
@@ -110,28 +143,6 @@ public class GroundPlaneHeight : MonoBehaviour
                 plane.alignment == PlaneAlignment.HorizontalUp,
                 plane.trackingState == TrackingState.Tracking));
         }
-    }
-
-    // 예: [A 바닥] 평면 4개(쓸 만한 수평 2) 바닥 y=-1.42 (카메라 아래 1.38m) | 카메라 아래 지형 y=-1.10 (평면보다 0.32m 위)
-    private void LogStatus(Vector3 cameraPos)
-    {
-        string ground = groundY.HasValue
-            ? $"바닥 y={groundY.Value:F2} (카메라 아래 {cameraPos.y - groundY.Value:F2}m)"
-            : "바닥 없음";
-
-        string terrain;
-        if (Physics.Raycast(cameraPos, Vector3.down, out RaycastHit hit, TerrainProbeDistance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
-        {
-            terrain = groundY.HasValue
-                ? $"카메라 아래 지형 y={hit.point.y:F2} (평면보다 {hit.point.y - groundY.Value:+0.00;-0.00}m)"
-                : $"카메라 아래 지형 y={hit.point.y:F2}";
-        }
-        else
-        {
-            terrain = $"카메라 아래 {TerrainProbeDistance:F0}m 안에 지형 없음";
-        }
-
-        Debug.Log($"[A 바닥] 평면 {lastPlaneCount}개(쓸 만한 수평 {lastUsableCount}) {ground} | {terrain}");
     }
 
     private void LogOffOnce()
