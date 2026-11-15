@@ -45,6 +45,24 @@ public class HazardWarningManagerTests
         StringAssert.Contains("위치-측정 0.4m 마지막 관측 0.3초 전", line);
     }
 
+    // #145: 차는 판정에 쓰인 관측 사이 속도·의심 상태·관측 위치를 같이 남긴다.
+    [Test]
+    public void VehicleLineHasMotionEvidence()
+    {
+        var track = new WorldTrack { id = 57, label = "car", state = WorldTrackState.Confirmed, lastUpdateTime = 9.7f };
+        track.lastRawVelocity = new Vector3(0f, 0f, -5f);
+        track.previousRawVelocity = new Vector3(0f, 0f, -4f);
+        track.motionContradicted = true;
+        track.measuredHistory.Add(new Vector3(1.8f, 0f, 12.5f));
+        track.measuredHistoryTimes.Add(9.4f);
+        track.measuredHistory.Add(new Vector3(1.8f, 0f, 10f));
+        track.measuredHistoryTimes.Add(9.7f);
+
+        string line = HazardWarningManager.FormatImminentStart(Event(HazardChange.Raised, HazardLevel.Imminent, HazardLevel.None), track, 10f);
+
+        StringAssert.Contains("| 차 속도 직전 5.0·그전 4.0m/s 방향차 0° 의심 의심 주차자리 없음 관측 (1.8,12.5,0.6초전) (1.8,10.0,0.3초전)", line);
+    }
+
     [Test]
     public void LineWithoutTrackStillHasEventValues()
     {

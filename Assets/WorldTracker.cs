@@ -60,6 +60,26 @@ public class WorldTrack
     // 스무딩이나 예측이 섞이지 않은 직전 관측 위치. 차량의 속도 추정과 다음 위치 예측에 쓴다.
     public Vector3 lastMeasuredPosition;
 
+    // #145: 차량의 관측 사이 속도(스무딩 전) 최근 두 개와 그 개수. 움직임이 일관된지 볼 때 쓴다(HazardEvaluator).
+    public Vector3 lastRawVelocity;
+    public Vector3 previousRawVelocity;
+    public int rawVelocityCount;
+
+    // #145: 차량의 최근 관측 위치와 시각(스무딩 전). 이 트랙이 떠났다는 자리에서 다른 관측이 나오면
+    // 그 자리에 차가 그대로 있다는 뜻이라 움직임을 믿지 않는다(motionContradicted).
+    public readonly List<Vector3> measuredHistory = new List<Vector3>();
+    public readonly List<float> measuredHistoryTimes = new List<float>();
+    public bool motionContradicted;
+    // 처음 본 관측 하나로 의심만 한 상태면, 그 관측의 트랙(contradictedBy)이 다음에 같은 자리(contradictedAt)에 또 보이면 확정하고,
+    // 다른 곳에서 보이면(뒤따라오던 차) 푼다(#158 리뷰).
+    public WorldTrack contradictedBy;
+    public Vector3 contradictedAt;
+    public bool contradictionConfirmed;
+
+    // #145: 차가 멈춘 것으로 판정된 자리. 주차 차 옆을 지나가면 보이는 바닥 지점이 미끄러져 멈춤이 풀리고,
+    // 놓쳤을 때 그 속도로 예측돼 "위험"이 났다(11/13 car#277·#436). 이 자리에서 충분히 벗어나기 전까지는 움직임을 믿지 않는다.
+    public Vector3? parkedSpot;
+
     // 사람의 멈춤 판정 기준점(#121). 관측 위치를 시간(약 1초)으로 평균낸 값이다.
     // 서 있는 사람은 위치가 흔들려도 이 점 근처에 머물고, 걷는 사람은 이 점보다 (속도 × 약 1초) 앞서 간다.
     public Vector3 stillAnchor;
@@ -135,6 +155,25 @@ public class WorldTracker
     private const float gateMaxElapsed = 0.6f; // 오래 놓친 트랙의 게이트가 끝없이 넓어지지 않게 하는 상한(초)
     private const float vehicleSingleSightingMaxAge = 1f; // 한 번만 본 차량을 같은 차 후보로 넓게 보는 시간(초). 한두 주기를 놓쳐도 이어지게 한다
 
+    // #145: 11/13 실외 15분 걷기에서 차 "위험" 51번 중 약 31번이 주차 차를 다가오는 차로 본 것이었다(대부분 주차장 통로).
+    // 한 번만 본 차는 다음 관측을 6~11m 안에서 같은 차로 받아서(위 maxVehicleSpeed), 탐지가 빠진 사이 옆 주차 차 관측이 붙는다.
+    // 주차 칸 간격이 일정해서 옮겨 붙을 때마다 비슷한 속도가 나와 위치만으로는 진짜 달리는 차와 구별되지 않는다.
+    // 대신 주차 차는 그 자리에 계속 있으므로, 트랙이 떠났다는 자리에서 곧 다시 탐지된다.
+    private const int measuredHistoryLength = 5;
+    private const float leftBehindRadius = 0.8f; // 이보다 가까우면 같은 자리. 통로 가운데로 달리는 차와 양옆 주차 차(약 1.5m)는 구별된다
+    private const float leftBehindSeconds = 2f; // 이만큼 지난 자리는 보지 않는다. 차가 떠난 뒤 다른 차가 서는 경우와 섞이지 않게 한다
+
+    // 차 길이(약 4.5m)의 절반보다 조금 크게 잡는다. 지나가며 보이는 바닥 지점이 차 앞뒤로 미끄러지는 만큼은 움직임이 아니다.
+    // 대신 주차 자리에서 출발한 차는 3m를 벗어날 때까지 "다가옴"이 아니라 주의로 알린다.
+    public const float ParkedSpotRadius = 3f;
+
+    /// <summary>멈췄던 차가 다시 움직이는 것처럼 보이지만 아직 주차 자리 근처인지(#145). 이 동안은 움직임을 믿지 않고 예측하지 않는다.</summary>
+    public static bool IsNearParkedSpot(WorldTrack t)
+    {
+        return t.parkedSpot.HasValue && !t.BehavesStatic && IsFastVehicle(t.label)
+            && HorizontalDistance(t.lastMeasuredPosition, t.parkedSpot.Value) < ParkedSpotRadius;
+    }
+
     /// <summary>이 거리(m)에서 탐지 위치가 흔들리는 정도(m). 차량이 아닌 동적 물체의 멈춤·다가옴 판정에 쓴다.</summary>
     public static float PositionNoise(float distance) => Mathf.Min(positionNoiseRatio * distance, maxPositionNoise);
 
@@ -198,6 +237,9 @@ public class WorldTracker
 
         if (best != null)
         {
+            CheckLeftBehind(label, measuredPos, best, now);
+            RecordMeasurement(best, measuredPos, now);
+
             // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
             // 예측이 정확할수록 "가만히 있었다"로 잘못 판정된다.
@@ -215,6 +257,7 @@ public class WorldTracker
                     best.stillFrameCount++;
                 else
                     best.stillFrameCount = 0;
+                if (isFastVehicle && best.BehavesStatic) best.parkedSpot = best.position;
             }
 
             // 위치가 이미 확정(정적+confirmed, 또는 동적인데 행동상 정적)됐으면 더 이상 흔들지 않는다.
@@ -243,6 +286,9 @@ public class WorldTracker
                         Vector3 rawVelocity = Vector3.ClampMagnitude((measuredPos - best.lastMeasuredPosition) / dt, maxVehicleSpeed);
                         // 첫 매칭에는 이전 속도가 없으므로 측정값을 그대로 쓴다.
                         best.velocity = best.hitCount == 1 ? rawVelocity : Vector3.Lerp(best.velocity, rawVelocity, 0.5f);
+                        best.previousRawVelocity = best.lastRawVelocity;
+                        best.lastRawVelocity = rawVelocity;
+                        best.rawVelocityCount++;
                     }
                     else if (dt > 0.001f)
                     {
@@ -314,8 +360,93 @@ public class WorldTracker
         // 폰에서는 관측 한 번이 1~2초라 한 번 늦어지는 만큼 크다. 탐지가 빠르면 기다려도 늦지 않으니,
         // 사람은 스무딩된 위치끼리 비교해 위치 흔들림을 다가옴으로 볼 가능성을 줄인다(#113 리뷰).
         if (isFastVehicle || (!isStatic && intervalScale > 1f)) newTrack.positionHistory.Add(measuredPos);
+        CheckLeftBehind(label, measuredPos, newTrack, now);
+        RecordMeasurement(newTrack, measuredPos, now);
         tracks.Add(newTrack);
         return (newTrack, true);
+    }
+
+    // #145: 이 관측이 다른 차 트랙이 최근 떠났다는 자리에서 나왔으면 그 트랙의 움직임을 믿지 않는다.
+    // 지금 그 트랙이 있는 자리(마지막 관측) 근처면 그냥 같은 자리에 있는 것이라 보지 않는다.
+    // #158 리뷰: 같은 차선으로 뒤따라오는 차의 관측도 앞차가 지나간 자리에 찍힌다. 그걸로 앞차를 계속 막으면 더 가까운 앞차가 주의로만 나온다.
+    // 주차 차는 그 자리에 계속 있고 뒤차는 지나간다. 그래서
+    //   - 처음 본 관측이면 의심만 한다. 그 관측의 트랙이 다음에 같은 자리에 또 보이면 확정, 다른 곳에서 보이면 푼다.
+    //   - 이미 움직이는 것으로 보인 트랙(이전 관측이 다른 자리)의 관측은 근거로 쓰지 않는다.
+    // 두 번 보일 때까지 기다리기만 하면 주차 차를 거르는 효과가 절반쯤 줄었다(ParkedRowSimulationTests).
+    private void CheckLeftBehind(string label, Vector3 measuredPos, WorldTrack owner, float now)
+    {
+        if (!IsFastVehicle(label)) return;
+
+        foreach (WorldTrack t in tracks)
+        {
+            if (t.contradictedBy != owner || t.contradictionConfirmed) continue;
+            if (HorizontalDistance(t.contradictedAt, measuredPos) < leftBehindRadius)
+            {
+                t.contradictionConfirmed = true;
+            }
+            else
+            {
+                t.motionContradicted = false;
+                t.contradictedBy = null;
+            }
+        }
+
+        bool firstSighting = owner.measuredHistory.Count == 0;
+        bool stayed = !firstSighting && StayedHere(owner, measuredPos, now);
+
+        foreach (WorldTrack t in tracks)
+        {
+            if (t == owner || t.label != label || t.motionContradicted || t.measuredHistory.Count < 2) continue;
+            if (!firstSighting && !stayed && IsFollowing(owner, t)) continue;
+            if (HorizontalDistance(t.measuredHistory[t.measuredHistory.Count - 1], measuredPos) < leftBehindRadius) continue;
+            for (int k = 0; k < t.measuredHistory.Count - 1; k++)
+            {
+                if (now - t.measuredHistoryTimes[k] > leftBehindSeconds) continue;
+                if (HorizontalDistance(t.measuredHistory[k], measuredPos) < leftBehindRadius)
+                {
+                    t.motionContradicted = true;
+                    t.contradictedBy = owner;
+                    t.contradictedAt = measuredPos;
+                    t.contradictionConfirmed = !firstSighting;
+                    break;
+                }
+            }
+        }
+    }
+
+    // owner가 t와 같은 방향으로 꾸준히 달리는 차인지(뒤따라오는 차). 최근 두 관측 사이 속도가 둘 다 t의 진행 방향과 45° 안이다.
+    private static bool IsFollowing(WorldTrack owner, WorldTrack t)
+    {
+        if (owner.rawVelocityCount < 1) return false;
+        Vector3 ownerVelocity = owner.lastRawVelocity;
+        Vector3 leaderVelocity = t.velocity;
+        ownerVelocity.y = 0f;
+        leaderVelocity.y = 0f;
+        if (ownerVelocity.magnitude < 1f || leaderVelocity.magnitude < 1f) return false;
+        return Vector3.Angle(ownerVelocity, leaderVelocity) <= 45f;
+    }
+
+    // 이 트랙이 최근(leftBehindSeconds) 이 자리 근처(leftBehindRadius)에서 관측된 적이 있는지. 이번 관측은 아직 기록 전이다.
+    private static bool StayedHere(WorldTrack owner, Vector3 measuredPos, float now)
+    {
+        for (int k = 0; k < owner.measuredHistory.Count; k++)
+        {
+            if (now - owner.measuredHistoryTimes[k] <= leftBehindSeconds && HorizontalDistance(owner.measuredHistory[k], measuredPos) < leftBehindRadius)
+                return true;
+        }
+        return false;
+    }
+
+    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now)
+    {
+        if (!IsFastVehicle(t.label)) return;
+        t.measuredHistory.Add(measuredPos);
+        t.measuredHistoryTimes.Add(now);
+        if (t.measuredHistory.Count > measuredHistoryLength)
+        {
+            t.measuredHistory.RemoveAt(0);
+            t.measuredHistoryTimes.RemoveAt(0);
+        }
     }
 
     // 차량 트랙 하나가 이번 관측 시점에 있을 법한 위치와, 같은 차로 인정할 거리를 계산한다.
@@ -485,6 +616,8 @@ public class WorldTracker
             // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
             // 한 번만 본 트랙은 속도가 0이라 움직이지 않는다.
             if (t.BehavesStatic) continue;
+            // 주차 자리 근처의 차는 미끄러진 바닥 지점에서 나온 속도라 예측하지 않는다(#145).
+            if (IsNearParkedSpot(t)) continue;
             // 탐지가 끊긴(Lost) 트랙은 예전처럼 항상 예측한다(#112). 보이는 중인 차는 옮기지 않는다(PredictsCurrentPosition).
             if (t.state != WorldTrackState.Lost && !PredictsCurrentPosition(t.label)) continue;
             t.position += t.velocity * deltaTime;

@@ -23,7 +23,8 @@ public class DetectionFrameProcessor
         DetectionLabels.Bollard, DetectionLabels.Stairs,
     };
 
-    private const float MaxBoxDiagonalPixels = 900f; // 이보다 크면 화면 대부분을 덮은 것이라 위치를 믿을 수 없다
+    // 상자가 폭·높이 모두 화면의 이 비율 넘게 덮으면 발밑이 화면 밖이라 위치를 알 수 없어 버린다(#162).
+    private const float FullFrameCoverage = 0.95f;
     private const float MinDistanceMeters = 1.5f; // 안전 마진보다 가까우면 계산 오류일 가능성이 더 높다고 보고 버린다
     private const float MaxSpreadRatio = 1.5f;
     private const float ExtendedSampleRatio = 0.08f; // 물체 발밑을 더 안정적으로 잡으려고 상자 아래로 조금 더 본다
@@ -34,7 +35,7 @@ public class DetectionFrameProcessor
     public struct StageCounts
     {
         public int Relevant; // 경고할 라벨
-        public int BoxSize; // 상자가 너무 작거나 커서 버림
+        public int BoxSize; // 상자가 너무 작거나 화면을 꽉 채워서 버림
         public int NoGround; // 발밑 샘플이 하나도 지면에 안 맞음
         public int Spread; // 샘플 거리가 크게 엇갈려 버림
         public int TooFar;
@@ -105,7 +106,11 @@ public class DetectionFrameProcessor
             float widthPixels = result.Bounds.width * frame.ImageSize.x;
             float heightPixels = result.Bounds.height * frame.ImageSize.y;
             float diagonal = Mathf.Sqrt(widthPixels * widthPixels + heightPixels * heightPixels);
-            if (diagonal < GetMinBoxDiagonalPixels(result.Label) || diagonal > MaxBoxDiagonalPixels)
+            // #162: 예전에는 대각선 900px보다 큰 상자를 "화면 대부분을 덮어 위치를 못 믿음"으로 버렸다(1학기부터).
+            // 픽셀 고정이라 Flip5(480x640, 화면 전체 800px)에서는 한 번도 안 걸렸고, 아이폰(1440x1920 추정)에서는 약 3m 안 사람이 버려졌다.
+            // 그래서 화면 비율로 본다. 화면을 꽉 채운 상자만 버리고, 가까운 사람·차처럼 크게 잡힌 상자는 남긴다.
+            bool fillsFrame = result.Bounds.width >= FullFrameCoverage && result.Bounds.height >= FullFrameCoverage;
+            if (diagonal < GetMinBoxDiagonalPixels(result.Label) || fillsFrame)
             {
                 counts.BoxSize++;
                 continue;

@@ -209,6 +209,19 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(2, fake.RequestCount);
     }
 
+    // #135: 화면이 자동으로 꺼지면 앱이 멈춰 경고가 끊긴다. 탐지가 도는 동안은 화면을 켜 두고, 꺼지면 시스템 설정으로 돌린다.
+    [Test]
+    public void KeepsScreenOnWhileEnabled()
+    {
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+
+        Invoke("OnDisable");
+        Assert.AreEqual(SleepTimeout.SystemSetting, Screen.sleepTimeout);
+
+        Invoke("OnEnable");
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+    }
+
     // 탐지가 끊겨도 오래된 트랙 정리는 계속돼야 한다.
     [Test]
     public void TracksAreStillCleanedUpWhenDetectorFails()
@@ -484,6 +497,44 @@ public class OnDeviceDetectorTests
         WorldTracker tracker = component.GetWorldTracker();
         Assert.AreEqual(3f, tracker.StillLostTimeoutSeconds, 0.0001f, "탐지 간격 1초 기준은 그대로다.");
         Assert.AreEqual(6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "custom 간격 2초의 3배까지 기다린다.");
+    }
+
+    // #155: 발밑 지형 높이. 정상이면 눈높이, 지형이 위에 깔리면 음수, 없으면 null.
+    [Test]
+    public void HeightAboveTerrainMeasuresFromTheGround()
+    {
+        Assert.AreEqual(1.5f, component.HeightAboveTerrain(new Vector3(0f, 1.5f, 0f)).Value, 0.01f);
+
+        ground.transform.position = new Vector3(0f, 3f, 0f);
+        Physics.SyncTransforms();
+        Assert.AreEqual(-1.5f, component.HeightAboveTerrain(new Vector3(0f, 1.5f, 0f)).Value, 0.01f, "지형이 사용자보다 위에 있어도 잡혀야 한다.");
+
+        Assert.IsNull(component.HeightAboveTerrain(new Vector3(500f, 1.5f, 0f)), "지형 밖이면 높이가 없다.");
+    }
+
+    [TestCase(10f, true)]
+    [TestCase(3f, false)]
+    [TestCase(-10f, false)]
+    public void SteepRayLooksFarEnoughDown(float degreesDown, bool expected)
+    {
+        Vector3 direction = Quaternion.Euler(degreesDown, 0f, 0f) * Vector3.forward;
+        Assert.AreEqual(expected, OnDeviceDetector.IsSteepRay(new Ray(Vector3.zero, direction)));
+    }
+
+    // #155: 땅이 실제보다 한참 낮게 깔리면, 아래를 본 광선도 허공으로 빠지고 "가파름"으로 센다.
+    [Test]
+    public void SunkenTerrainCountsSteepMisses()
+    {
+        component.TakeDiagnostics();
+        ground.transform.position = new Vector3(0f, -30f, 0f);
+        Physics.SyncTransforms();
+
+        DetectCar(new Rect(0.4f, 0.7f, 0.2f, 0.2f), true);
+
+        OnDeviceDetector.PipelineDiagnostics d = component.TakeDiagnostics();
+        Assert.AreEqual(0, component.GetWorldTracker().GetAllTracks().Count);
+        Assert.That(d.MissSamples, Is.GreaterThan(0));
+        Assert.AreEqual(d.MissSamples, d.SteepMissSamples, "화면 아래쪽 상자 광선은 모두 충분히 아래를 본다.");
     }
 
     private void RespondEvery(double interval, int count)

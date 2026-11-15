@@ -338,8 +338,8 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             try
             {
                 DetectionMapping.AppendResults(output, modelKey, labels, threshold, cycle.Scale, cycle.PadX, cycle.PadY, cycle.ImageSize.x, cycle.ImageSize.y, results,
-                    out string bestLabel, out float bestConfidence);
-                Debug.Log($"[{modelKey}] 프레임 최고conf: {bestLabel}={bestConfidence:F3} (threshold={threshold})");
+                    out string bestLabel, out float bestConfidence, out Rect bestBounds);
+                Debug.Log(DetectionMapping.FormatBestLog(modelKey, bestLabel, bestConfidence, bestBounds, threshold));
             }
             catch (Exception e)
             {
@@ -371,17 +371,19 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         int width, height;
         using (image)
         {
-            width = image.width;
-            height = image.height;
-            if (useCapturedProjection && !loggedCpuImageSize)
+            // 모델 입력(640)보다 훨씬 큰 영상(아이폰 1920x1440)은 변환할 때 정수배로 줄인다. 아래 설명은 CaptureSize.
+            Vector2Int output = CaptureSize(image.width, image.height, ModelInputSize);
+            width = output.x;
+            height = output.y;
+            if (!loggedCpuImageSize)
             {
                 loggedCpuImageSize = true; // 폰 확인용: GPU 텍스처 크기(CameraProjectionTracker 로그)와 비율 비교
-                Debug.Log($"[CameraObjectDetector] CPU 이미지 {width}x{height}");
+                Debug.Log($"[CameraObjectDetector] CPU 이미지 {image.width}x{image.height} → 변환 {width}x{height}");
             }
 
             var conversionParams = new XRCpuImage.ConversionParams
             {
-                inputRect = new RectInt(0, 0, width, height),
+                inputRect = new RectInt(0, 0, image.width, image.height),
                 outputDimensions = new Vector2Int(width, height),
                 outputFormat = TextureFormat.RGBA32,
                 transformation = XRCpuImage.Transformation.MirrorY
@@ -405,6 +407,20 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         else if (rotatedTex.width != height || rotatedTex.height != width) rotatedTex.Reinitialize(height, width);
         RotateInto(captureTex, rotatedTex);
         return true;
+    }
+
+    /// <summary>
+    /// CPU 영상을 변환할 크기. 긴 변이 모델 입력의 2배 이상이면 정수배로 줄이되, 긴 변이 모델 입력보다 작아지지는 않게 한다.
+    /// 아이폰(ARKit)은 CPU 영상이 1920x1440이라 예전에는 원래 크기로 변환하고, 90도 돌리고(C# 반복 276만 픽셀),
+    /// 레터박스에서 다시 3배 최근접으로 줄였다(#163 리뷰). AR Foundation도 변환할 때 최근접으로 줄이므로
+    /// 3배를 변환에서 줄이면 모델이 받는 픽셀은 같고, 변환·회전은 1/9로 준다. 안드로이드(640x480)는 그대로다.
+    /// 상자는 화면 비율이라 영향이 없고, B의 픽셀 기준(최소 상자 크기 등)은 아이폰도 안드로이드와 같은 크기로 보게 된다.
+    /// </summary>
+    public static Vector2Int CaptureSize(int width, int height, int modelInputSize)
+    {
+        if (width <= 0 || height <= 0 || modelInputSize <= 0) return new Vector2Int(Mathf.Max(width, 0), Mathf.Max(height, 0));
+        int factor = Mathf.Max(1, Mathf.Max(width, height) / modelInputSize);
+        return new Vector2Int(width / factor, height / factor);
     }
 
     // 카메라 센서는 가로라서 세로 화면에 맞게 90도 돌린다. 픽셀이 아래 줄부터 저장되는 특성 때문에 직접 옮긴다.
