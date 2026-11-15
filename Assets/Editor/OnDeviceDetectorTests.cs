@@ -209,6 +209,47 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(2, fake.RequestCount);
     }
 
+    // #172: 폰이 뜨거우면(발열 단계 2 이상 또는 여유 0.9 이상) 요청 간격을 0.5초로 늘리고, 식으면 되돌린다.
+    [Test]
+    public void HotPhoneWaitsLongerBetweenRequests()
+    {
+        float now = 10f;
+        ThermalReading reading = new ThermalReading(38f, 2, 0.91f);
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.3f);
+        Set(component, "thermalReading", (System.Func<ThermalReading>)(() => reading));
+        fake.RespondImmediately = true;
+
+        LogAssert.Expect(LogType.Log, new Regex(@"\[B 발열\] 탐지 간격 0\.3 → 0\.5초"));
+        Invoke("Update"); // 10.0초: 요청
+        now = 10.35f;
+        Invoke("Update");
+        Assert.AreEqual(1, fake.RequestCount, "뜨거우면 0.5초가 지나기 전에는 요청하지 않는다.");
+        now = 10.5f;
+        Invoke("Update");
+        Assert.AreEqual(2, fake.RequestCount);
+
+        reading = new ThermalReading(33f, 1, 0.75f);
+        LogAssert.Expect(LogType.Log, new Regex(@"\[B 발열\] 탐지 간격 다시 0\.3초"));
+        now = 11.0f;
+        Invoke("Update"); // 식은 뒤 요청: 다음 간격은 0.3초
+        now = 11.3f;
+        Invoke("Update");
+        Assert.AreEqual(4, fake.RequestCount);
+    }
+
+    [TestCase(false, 2, 0.5f, true)]   // 단계 2면 들어간다
+    [TestCase(false, 1, 0.92f, true)]  // 여유 0.9 이상이어도 들어간다
+    [TestCase(true, 1, 0.85f, true)]   // 여유 0.8~0.9 사이면 그대로(왔다 갔다 하지 않게)
+    [TestCase(true, 1, 0.75f, false)]  // 단계 1 이하이고 여유 0.8 미만이면 나온다
+    [TestCase(true, -1, -1f, true)]    // 값이 없으면(iOS·에디터) 그대로
+    [TestCase(false, -1, -1f, false)]
+    public void ThermalSlowdownHasHysteresis(bool current, int status, float headroom, bool expected)
+    {
+        var reading = new ThermalReading(30f, status >= 0 ? status : (int?)null, headroom >= 0f ? headroom : (float?)null);
+        Assert.AreEqual(expected, OnDeviceDetector.NextThermalSlowdown(current, reading));
+    }
+
     // #135: 화면이 자동으로 꺼지면 앱이 멈춰 경고가 끊긴다. 탐지가 도는 동안은 화면을 켜 두고, 꺼지면 시스템 설정으로 돌린다.
     [Test]
     public void KeepsScreenOnWhileEnabled()

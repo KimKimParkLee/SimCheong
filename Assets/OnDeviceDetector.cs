@@ -51,6 +51,16 @@ public class OnDeviceDetector : MonoBehaviour
     private float nextInferTime; // 다음 트랙 정리 시각
     private float nextRequestTime; // 다음 요청을 보내도 되는 시각. 요청이 받아들여졌을 때만 미룬다
     private System.Func<float> clock = () => Time.time; // 테스트에서 바꿀 수 있게 분리
+
+    // #172: 오래 쓰면 발열로 탐지가 느려진다(Flip5 실내 17분: stock 60 → 190ms, 발열 단계 3, 온도와 상관 0.96).
+    // 폰이 뜨거우면 요청 간격을 늘려 쉬는 시간을 만든다. 단계·여유는 A의 DeviceThermal(#166)이 10초마다 읽는다.
+    // 들어갈 때(단계 2 이상 또는 여유 0.9 이상)와 나올 때(단계 1 이하이고 여유 0.8 미만) 기준을 달리해 왔다 갔다 하지 않게 한다.
+    public const float HotInferInterval = 0.5f;
+    private const int hotThermalStatus = 2;
+    private const float hotHeadroom = 0.9f;
+    private const float coolHeadroom = 0.8f;
+    private System.Func<ThermalReading> thermalReading = () => DeviceThermal.Latest;
+    private bool thermalSlowdown;
     private long nextFrameId = 1;
     // 탐지 입력 끊김은 결과가 마지막으로 도착한 뒤 지난 시간을 최근 탐지 간격과 비교해서 정한다.
     // 폰에서는 탐지 한 번이 2초 가까이 걸려(B-9), 캡처 시각과 고정 기준으로 재면 결과가 계속 와도 끊김이 된다.
@@ -198,7 +208,37 @@ public class OnDeviceDetector : MonoBehaviour
         if (!detector.TryRequest(nextFrameId)) return; // 이전 요청이 안 끝났다. 다음 프레임에 다시 본다
 
         nextFrameId++;
-        nextRequestTime = clock() + inferInterval;
+        nextRequestTime = clock() + CurrentRequestInterval();
+    }
+
+    // 요청 사이 간격. 폰이 뜨거우면 HotInferInterval로 늘린다(#172).
+    private float CurrentRequestInterval()
+    {
+        ThermalReading reading = thermalReading != null ? thermalReading() : ThermalReading.Empty;
+        bool next = NextThermalSlowdown(thermalSlowdown, reading);
+        if (next != thermalSlowdown)
+        {
+            thermalSlowdown = next;
+            string status = reading.ThermalStatus.HasValue ? reading.ThermalStatus.Value.ToString() : "없음";
+            string headroom = reading.Headroom.HasValue ? reading.Headroom.Value.ToString("F2") : "없음";
+            Debug.Log(next
+                ? $"[B 발열] 탐지 간격 {inferInterval:F1} → {HotInferInterval:F1}초 (발열 단계 {status}, 여유 {headroom})"
+                : $"[B 발열] 탐지 간격 다시 {inferInterval:F1}초 (발열 단계 {status}, 여유 {headroom})");
+        }
+        return thermalSlowdown ? Mathf.Max(inferInterval, HotInferInterval) : inferInterval;
+    }
+
+    /// <summary>발열 때문에 탐지를 덜 자주 돌릴지(#172). 값이 없으면(iOS·에디터) 지금 상태를 그대로 둔다.</summary>
+    public static bool NextThermalSlowdown(bool current, ThermalReading reading)
+    {
+        bool hot = (reading.ThermalStatus.HasValue && reading.ThermalStatus.Value >= hotThermalStatus)
+            || (reading.Headroom.HasValue && reading.Headroom.Value >= hotHeadroom);
+        if (hot) return true;
+
+        bool cool = (!reading.ThermalStatus.HasValue || reading.ThermalStatus.Value < hotThermalStatus)
+            && (!reading.Headroom.HasValue || reading.Headroom.Value < coolHeadroom);
+        bool known = reading.ThermalStatus.HasValue || reading.Headroom.HasValue;
+        return known && cool ? false : current;
     }
 
     private void HandleFrame(DetectionFrame frame)
