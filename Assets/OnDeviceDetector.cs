@@ -14,7 +14,9 @@ public class OnDeviceDetector : MonoBehaviour
 {
     [SerializeField] private MonoBehaviour objectDetector; // IObjectDetector를 구현한 컴포넌트. 비우면 같은 오브젝트에서 찾는다
     [SerializeField] private GameObject cylinderPrefab; // 스폰될 장애물의 기본 3D 모델 (원기둥)
-    [SerializeField] private float inferInterval = 0.3f; // 추론 주기 - 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림
+    // 요청 사이 최소 간격이자 트랙 정리 주기(초). 너무 짧으면 발열/배터리 부담, 너무 길면 반응이 느림.
+    // 탐지기가 이보다 느리면 결과가 오자마자 다음 요청을 보낸다(#125).
+    [SerializeField] private float inferInterval = 0.3f;
     [SerializeField] private GeoAnchorController geoAnchorController;
     [SerializeField] private UnityEngine.UI.RawImage previewImage; // YOLO가 실제로 보는 화면을 그대로 보여주는 디버그용 미리보기
     [SerializeField] private LayerMask terrainLayerMask = ~0; // Raycast가 "지면"으로 인식할 레이어 (ArcGIS 지형)
@@ -22,10 +24,33 @@ public class OnDeviceDetector : MonoBehaviour
 
     private const float maxRaycastDistance = 17f; // 광선이 지형을 찾는 최대 거리
 
+    // #155 진단: 땅이 눈높이(약 1.5m) 아래 제대로 있으면, 이 각도보다 아래를 본 광선은 17m 안에서 맞아야 한다(atan(1.5/17) ≈ 5°).
+    // 그런데도 아무것도 안 맞으면 지형이 없거나(지도 범위 밖, #160) 카메라가 지형 아래로 내려간 것이다(HeightAboveTerrain이 음수).
+    public const float SteepMissDegrees = 6f;
+    // 발밑 지형 높이를 잴 때 이만큼 위에서부터 아래로 쏜다. 지형이 사용자보다 위에 깔려 있어도 잡힌다.
+    private const float terrainProbeUp = 50f;
+    private const float terrainProbeDown = 100f;
+
+    // #155 2단계: 지형에 아무것도 안 맞으면(허공) 바닥 높이의 수평면과 만나게 한다.
+    // 씬 지형은 ExaggerationFactor 0이라 평평한 판이고, 지도 범위 밖(#160)이나 타일이 아직 안 올라온 순간에는 비어 있다.
+    // 바닥 높이는 최근 지형에 맞은 높이를 먼저 쓴다. 같은 물체가 지형과 평면에 번갈아 맞아도 거리가 튀지 않게 하려는 것이다.
+    // 지형에 한 번도 안 맞았으면 AR 평면으로 잰 폰 높이(ArEyeHeight)만큼 광선 출발점 아래를 바닥으로 본다. 둘 다 없으면 예전처럼 버린다.
+    // 벽(3D 건물 등)에 막힌 광선은 그대로 버리고, 17m 제한도 같다.
+    //
+    // 좌표 주의(11/15 확인): 바닥 광선은 Camera.main에서 나가는데, 씬에서 MainCamera 태그는 GeoPlayer(지도 위 사용자, eyeHeight 고정)에 있다.
+    // AR 카메라(GeoAnchorController.ArTracker)와 AR 평면은 AR 세션 좌표라 높이 기준이 다르다. 그래서 AR 평면 높이를 그대로 쓰지 않고
+    // "AR 카메라 - AR 평면" 높이 차(폰 높이)만 가져와 광선 출발점에서 뺀다.
+    private float? lastTerrainY;
+    private System.Func<float?> arEyeHeight;
+    // 지형에 맞은 점이 광선 출발점보다 이만큼은 아래여야 바닥 높이로 기억한다. 낮은 구조물 위에 맞은 것을 바닥으로 삼지 않게 한다.
+    private const float minEyeHeightForGround = 0.5f;
+
     private readonly WorldTracker worldTracker = new WorldTracker();
     private DetectionFrameProcessor processor;
     private IObjectDetector detector;
-    private float nextInferTime;
+    private float nextInferTime; // 다음 트랙 정리 시각
+    private float nextRequestTime; // 다음 요청을 보내도 되는 시각. 요청이 받아들여졌을 때만 미룬다
+    private System.Func<float> clock = () => Time.time; // 테스트에서 바꿀 수 있게 분리
     private long nextFrameId = 1;
     // 탐지 입력 끊김은 결과가 마지막으로 도착한 뒤 지난 시간을 최근 탐지 간격과 비교해서 정한다.
     // 폰에서는 탐지 한 번이 2초 가까이 걸려(B-9), 캡처 시각과 고정 기준으로 재면 결과가 계속 와도 끊김이 된다.
@@ -52,6 +77,8 @@ public class OnDeviceDetector : MonoBehaviour
         public int Results; // 모든 라벨의 탐지 수
         public int WallSamples; // 지면 대신 벽처럼 가파른 면에 맞은 발밑 샘플
         public int MissSamples; // 아무것도 안 맞은 발밑 샘플
+        public int SteepMissSamples; // 그중 SteepMissDegrees보다 아래를 봤는데도 안 맞은 샘플(#155). 많으면 지형이 어긋났다
+        public int PlaneSamples; // 허공 중 바닥 높이 평면으로 위치를 찾은 샘플(#155 2단계)
         public int NoRaySamples; // 광선을 만들지 못한 샘플 (카메라 없음)
         public DetectionFrameProcessor.StageCounts Stages;
     }
@@ -88,9 +115,15 @@ public class OnDeviceDetector : MonoBehaviour
     /// <summary>탐지기를 거치지 않고 트래커에 위치를 넣는 쪽(FakeHazardDriver)이 입력이 살아 있다고 알린다.</summary>
     public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
 
+    bool benchWithoutAnchor;
+
     void Awake()
     {
+        if (arEyeHeight == null) arEyeHeight = ArEyeHeight;
         processor = new DetectionFrameProcessor(worldTracker, CastToGround, ApplyVisuals);
+        try { benchWithoutAnchor = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")); }
+        catch (System.Exception) { benchWithoutAnchor = false; }
+        if (benchWithoutAnchor) Debug.Log("[OnDeviceDetector] 실험: 위치 정렬 전에도 탐지만 돌림(bench_no_anchor)");
 
         if (detector == null) detector = objectDetector as IObjectDetector ?? GetComponent<IObjectDetector>();
         if (detector == null)
@@ -103,11 +136,16 @@ public class OnDeviceDetector : MonoBehaviour
     void OnEnable()
     {
         if (detector != null) detector.OnFrame += HandleFrame;
+
+        // 화면이 자동으로 꺼지면 앱이 일시정지되어 카메라·탐지·경고가 모두 멈춘다(#135).
+        // 사용자는 화면을 보지 않으므로 꺼진 줄 모르고 걷게 된다. 탐지가 도는 동안은 화면을 켜 둔다.
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
     }
 
     void OnDisable()
     {
         if (detector != null) detector.OnFrame -= HandleFrame;
+        Screen.sleepTimeout = SleepTimeout.SystemSetting;
     }
 
     void Update()
@@ -117,19 +155,25 @@ public class OnDeviceDetector : MonoBehaviour
         float realDelta = lastFrameRealtime.HasValue ? (float)(realtimeNow - lastFrameRealtime.Value) : 0f;
         lastFrameRealtime = realtimeNow;
 
-        if (!geoAnchorController.IsAnchored) return; // GPS/방향 정렬이 끝나기 전엔 return
+        if (!geoAnchorController.IsAnchored) // GPS/방향 정렬이 끝나기 전엔 return
+        {
+            // 실험(A-13): 앱 저장 폴더에 bench_no_anchor 파일이 있으면 정렬 전에도 탐지만 돌려 추론 시간을 잰다. 결과는 버린다.
+            if (benchWithoutAnchor) RequestDetectionWhenFree();
+            return;
+        }
 
         if (!lastInputSeconds.HasValue) MarkInputAlive(); // 지금부터 입력이 끊긴 시간을 잰다
 
         // 라벨에 표시되는 거리 숫자는, 추론 주기와 무관하게 매 프레임 갱신해서
         // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
         UpdateAllDistances();
-        worldTracker.ExtrapolateLostTracks(realDelta); // 매 프레임, Lost 상태 동적 트랙 위치 예측
+        worldTracker.ExtrapolateMovingTracks(realDelta); // 매 프레임, 움직이는 동적 트랙 위치 예측(#143)
 
-        if (Time.time < nextInferTime) return;
-        nextInferTime = Time.time + inferInterval;
+        RequestDetectionWhenFree();
 
-        if (detector != null && detector.IsReady) detector.TryRequest(nextFrameId++);
+        if (clock() < nextInferTime) return;
+        nextInferTime = clock() + inferInterval;
+
         UpdatePreview();
 
         // 매 추론 사이클마다, 오래되거나 너무 멀어진 트랙을 정리한다. 탐지가 실패해도 정리는 계속한다.
@@ -145,9 +189,23 @@ public class OnDeviceDetector : MonoBehaviour
         );
     }
 
+    // 탐지기가 비면 바로 다음 요청을 보낸다(#125). 바빠서 거절된 틱까지 써 버리면, 빠른 폰에서는 결과가 온 뒤
+    // 다음 틱까지 약 0.4초를 쉬었다(#124 측정: 한 주기 0.6초인데 간격 1.03초). 요청 사이는 inferInterval만큼 띄운다.
+    // 대신 빠른 폰은 쉬는 시간이 줄어 GPU를 더 오래 쓴다. 발열은 오래 돌려 보며 확인한다(B-13).
+    private void RequestDetectionWhenFree()
+    {
+        if (detector == null || !detector.IsReady || clock() < nextRequestTime) return;
+        if (!detector.TryRequest(nextFrameId)) return; // 이전 요청이 안 끝났다. 다음 프레임에 다시 본다
+
+        nextFrameId++;
+        nextRequestTime = clock() + inferInterval;
+    }
+
     private void HandleFrame(DetectionFrame frame)
     {
         // 트래킹이 끊기면 카메라 위치를 믿을 수 없어 광선이 엉뚱한 곳을 가리킨다. 잘못된 트랙을 만들지 않게 버린다.
+        if (!geoAnchorController.IsAnchored) return; // 실험(A-13) 정렬 전 탐지: 시간만 재고 결과는 버린다
+
         // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
         RecordArrival(frame.CompletedAtSeconds);
         RecordCustomArrival(frame);
@@ -211,12 +269,90 @@ public class OnDeviceDetector : MonoBehaviour
             diagnostics.NoRaySamples++;
             return false;
         }
-        if (TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, maxRaycastDistance, out hitPosition, out distance)) return true;
+        if (TouchPlacer.TryPlaceAlongRay(ray, terrainLayerMask, maxRaycastDistance, out hitPosition, out distance))
+        {
+            if (ray.origin.y - hitPosition.y >= minEyeHeightForGround) lastTerrainY = hitPosition.y;
+            return true;
+        }
 
         // 진단용: 실패가 벽(3D 건물 등)에 막힌 것인지, 아무것도 없는 것인지 나눈다. 실패할 때만 한 번 더 쏜다.
-        if (Physics.Raycast(ray, maxRaycastDistance, terrainLayerMask)) diagnostics.WallSamples++;
-        else diagnostics.MissSamples++;
+        if (Physics.Raycast(ray, maxRaycastDistance, terrainLayerMask))
+        {
+            diagnostics.WallSamples++;
+            return false;
+        }
+
+        diagnostics.MissSamples++;
+        if (IsSteepRay(ray)) diagnostics.SteepMissSamples++;
+
+        float? groundY = lastTerrainY;
+        if (!groundY.HasValue)
+        {
+            // 광선 출발점은 카메라 앞 근평면이라 카메라보다 조금 낮다. 바닥은 카메라(캡처 시점 위치) 기준으로 뺀다.
+            float? eyeHeight = arEyeHeight?.Invoke();
+            if (eyeHeight.HasValue) groundY = CameraHeight(frame, ray) - eyeHeight.Value;
+        }
+        if (groundY.HasValue && TryIntersectGroundPlane(ray, groundY.Value, maxRaycastDistance, out hitPosition, out distance))
+        {
+            diagnostics.PlaneSamples++;
+            return true;
+        }
         return false;
+    }
+
+    // 탐지 프레임을 캡처한 카메라 높이. 없으면 지금 Camera.main, 그것도 없으면 광선 출발점.
+    private static float CameraHeight(in DetectionFrame frame, Ray ray)
+    {
+        if (frame.Projection.HasValue) return frame.Projection.Value.position.y;
+        Camera camera = Camera.main;
+        return camera != null ? camera.transform.position.y : ray.origin.y;
+    }
+
+    /// <summary>
+    /// AR 평면으로 잰 폰 높이(m): AR 카메라와 AR 바닥 평면(GroundPlaneHeight, #157)의 높이 차. 둘 다 AR 세션 좌표라 바로 뺄 수 있다.
+    /// 평면이 없거나 AR 카메라를 모르면 null이다. 진단 로그에도 남긴다.
+    /// </summary>
+    public float? ArEyeHeight()
+    {
+        if (!GroundPlaneHeight.TryGetGroundHeight(out float floorY)) return null;
+        Transform arCamera = geoAnchorController != null ? geoAnchorController.ArTracker : null;
+        if (arCamera == null) return null;
+        float height = arCamera.position.y - floorY;
+        return height > 0f ? height : (float?)null;
+    }
+
+    /// <summary>광선이 높이 groundY의 수평면과 maxDistance 안에서 만나는 점(#155 2단계). 위를 보거나 출발점이 평면 아래면 false.</summary>
+    public static bool TryIntersectGroundPlane(Ray ray, float groundY, float maxDistance, out Vector3 point, out float distance)
+    {
+        point = default;
+        distance = 0f;
+        Vector3 direction = ray.direction.normalized;
+        float height = ray.origin.y - groundY;
+        if (direction.y >= -1e-4f || height <= 0f) return false;
+
+        distance = height / -direction.y;
+        if (distance > maxDistance) return false;
+        point = ray.origin + direction * distance;
+        return true;
+    }
+
+    /// <summary>광선이 SteepMissDegrees보다 아래를 보는지(#155).</summary>
+    public static bool IsSteepRay(Ray ray)
+    {
+        return -ray.direction.normalized.y >= Mathf.Sin(SteepMissDegrees * Mathf.Deg2Rad);
+    }
+
+    /// <summary>
+    /// #155 진단: 이 위치에서 지도 지형까지의 높이(m). 지형이 아래에 있으면 양수, 위에 깔려 있으면 음수다.
+    /// 지형이 없으면 null이다. AR 카메라 위치를 넣으면 지형 위 폰 높이가 나온다(정상이면 약 1.2~1.6m).
+    /// 지형 레이어에 건물도 있으면 지붕에 맞아 큰 음수가 나온다. 그것도 지도가 어긋났다는 뜻이다.
+    /// </summary>
+    public float? HeightAboveTerrain(Vector3 position)
+    {
+        Vector3 start = position + Vector3.up * terrainProbeUp;
+        if (Physics.Raycast(start, Vector3.down, out RaycastHit hit, terrainProbeUp + terrainProbeDown, terrainLayerMask, QueryTriggerInteraction.Ignore))
+            return position.y - hit.point.y;
+        return null;
     }
 
     private void ApplyVisuals(WorldTrack track)

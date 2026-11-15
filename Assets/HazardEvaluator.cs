@@ -21,7 +21,7 @@ public static class HazardEvaluator
     public static HazardDecision Evaluate(WorldTrack track, Transform player, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
     {
         bool inHallway = IsInHallway(track.position, player, hallwayLength, hallwayHalfWidth);
-        bool closeInHallway = inHallway && Vector3.Distance(track.position, player.position) <= staticImminentDistance;
+        bool closeInHallway = inHallway && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
 
         // 정적 물체: "복도 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
         // (안 움직이니까) - 대신 사용자가 그 자리로 다가가고 있는 셈이므로 거리로만 판단.
@@ -29,7 +29,9 @@ public static class HazardEvaluator
 
         // 멈춘 차·사람도 같은 기준이다. 물체 자체는 안 움직이니 IsApproaching으로는 잡히지 않는다.
         // 가깝지 않으면 아래 판정대로 낮은 톤을 유지한다.
-        if (track.BehavesStatic && closeInHallway) return HazardDecision.Imminent;
+        // #158 리뷰: 주차 자리 근처에서 움직이기 시작한 차도 같다. 바로 앞 주차 차가 출발해 사용자 쪽으로 나오는 경우다.
+        // 움직임을 믿지 않는 동안(WorldTracker.IsNearParkedSpot)에도 5m 안이면 서 있을 때처럼 위험이다.
+        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track)) && closeInHallway) return HazardDecision.Imminent;
 
         // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
         if (inHallway && IsApproaching(track, player)) return HazardDecision.Imminent;
@@ -63,14 +65,73 @@ public static class HazardEvaluator
     private static bool IsApproaching(WorldTrack track, Transform player)
     {
         if (track.positionHistory.Count < 2) return false;
+        if (WorldTracker.IsFastVehicle(track.label) && !HasTrustedVehicleMotion(track, player.position)) return false;
 
         Vector3 oldest = track.positionHistory[0];
         Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
 
-        float distOld = Vector3.Distance(oldest, player.position);
-        float distNew = Vector3.Distance(newest, player.position);
+        float distOld = HorizontalDistance(oldest, player.position);
+        float distNew = HorizontalDistance(newest, player.position);
 
         return distNew < distOld - ApproachMargin(track, distNew);
+    }
+
+    // #145: 차는 여러 번 봤고 충분히 빠를 때만 "다가옴"으로 본다.
+    // 11/11 주차장 실외(5분 30초)에서 차 "위험"이 116번 시작됐는데 영상으로 보니 전부 주차된 차였다.
+    //   - 관측 2번짜리 차에 옆에 주차된 차 관측이 붙어 5m/s 넘게 찍혔다(24번). 한 번 본 차는 같은 차로 보는 범위가 넓다.
+    //   - 거의 안 움직이는 차도 위치가 0.2m만 흔들리면 다가오는 것이 됐다(1m/s 미만 39번).
+    //   - 걸으면서 지나갈 때 보이는 바닥 지점이 미끄러져 1~3m/s로 보였다(39번).
+    // 그 로그로 계산하면 이 기준에서 116번이 약 21번으로 준다. 대신 진짜 다가오는 차도 첫 위험이 관측 한 번 늦고,
+    // 2m/s보다 느린 차는 복도 안에서 주의(낮은 톤)로만 알린다. 서 있는 차가 가까우면 정적 물체처럼 위험이다(Evaluate).
+    public const int MinVehicleApproachHits = 3;
+    public const float MinVehicleApproachSpeed = 2f; // m/s, 약 7km/h
+
+    // 11/13 실외 15분 걷기에서는 이 기준으로도 주차 차 "위험"이 약 31번 나왔다(대부분 주차장 통로, 2~15m/s).
+    // 그래서 두 가지를 더 본다(ParkedRowSimulationTests: 주차 통로 오탐 약 70% 감소, 다가오는 차 첫 위험 거리는 거의 같음).
+    //   - 트랙이 떠났다는 자리에서 다른 관측이 나왔으면 주차 차를 옮겨 다닌 것이다(WorldTracker.CheckLeftBehind).
+    //   - 최근 두 관측 사이 속도의 방향·크기가 비슷해야 한다. 옆 차로 옮겨 붙거나 바닥 지점이 튀면 들쭉날쭉하다.
+    public const float MaxVehicleTurnDegrees = 45f;
+    public const float MinVehicleSpeedRatio = 0.4f;
+
+    // #169: 빠른 차는 15m 안에서 세 번 보기 전에 가까워진다(시뮬레이션: 10m/s 차 20번 중 6번, 14m/s 11번을 위험으로 못 알림).
+    // 그래서 관측 2번이어도 이만큼 빠르고, 두 번째 관측 때 주변에 다른 차가 없었으면 믿는다(WorldTrack.startedNearOtherVehicle).
+    // 주변 조건이 없으면 주차 통로 오탐이 약 4배가 됐다. 이 조건이면 오탐은 그대로이고 10m/s 놓침 6 → 0, 14m/s 11 → 4번이다.
+    public const float FastVehicleTwoHitSpeed = 5f; // m/s, 약 18km/h
+
+    private static bool HasTrustedVehicleMotion(WorldTrack track, Vector3 playerPos)
+    {
+        Vector3 velocity = track.velocity;
+        velocity.y = 0f;
+        if (IsFastLoneVehicleOnSecondSighting(track, playerPos)) return true;
+        if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
+        if (track.motionContradicted || track.rawVelocityCount < 2) return false;
+        if (WorldTracker.IsNearParkedSpot(track)) return false; // 멈췄던 차는 주차 자리에서 3m 벗어나야 움직임을 믿는다
+
+        Vector3 last = track.lastRawVelocity;
+        Vector3 previous = track.previousRawVelocity;
+        last.y = 0f;
+        previous.y = 0f;
+        float slower = Mathf.Min(last.magnitude, previous.magnitude);
+        float faster = Mathf.Max(last.magnitude, previous.magnitude);
+        if (faster < 0.01f) return false;
+        return Vector3.Angle(last, previous) <= MaxVehicleTurnDegrees && slower / faster >= MinVehicleSpeedRatio;
+    }
+
+    // #170 리뷰: 혼자 서 있는 차도 두 관측이 위치 흔들림(PositionNoise, 최대 0.8m)만큼 반대로 튀면 0.3초 사이 5m/s처럼 보인다.
+    // 그래서 두 관측 사이 이동이 흔들림의 2배보다 확실히 커야 한다. 10m/s 차는 0.3초에 3m라 통과하고, 5m/s 차는 예전처럼 3번째에 본다.
+    private static bool IsFastLoneVehicleOnSecondSighting(WorldTrack track, Vector3 playerPos)
+    {
+        if (track.hitCount != 2 || track.rawVelocityCount < 1 || track.startedNearOtherVehicle) return false;
+        if (track.motionContradicted || WorldTracker.IsNearParkedSpot(track)) return false;
+        if (track.measuredHistory.Count < 2) return false;
+        Vector3 raw = track.lastRawVelocity;
+        raw.y = 0f;
+        if (raw.magnitude < FastVehicleTwoHitSpeed) return false;
+
+        Vector3 first = track.measuredHistory[track.measuredHistory.Count - 2];
+        Vector3 second = track.measuredHistory[track.measuredHistory.Count - 1];
+        float moved = HorizontalDistance(first, second);
+        return moved > 2f * WorldTracker.PositionNoise(HorizontalDistance(second, playerPos));
     }
 
     // 차량은 0.2m 그대로다. 사람은 위치 흔들림보다 크게 가까워져야 한다(#121).
@@ -95,13 +156,23 @@ public static class HazardEvaluator
         // 거의 안 움직였으면 방향 자체가 무의미하다. 사람은 위치 흔들림만큼은 움직여야 방향을 믿는다(#121).
         float minMovement = WorldTracker.IsFastVehicle(track.label)
             ? 0.3f
-            : Mathf.Max(0.3f, WorldTracker.PositionNoise(Vector3.Distance(newest, player.position)));
+            : Mathf.Max(0.3f, WorldTracker.PositionNoise(HorizontalDistance(newest, player.position)));
         if (movement.magnitude < minMovement) return false;
 
         Vector3 dir = movement.normalized;
         Vector3 projectedPos = newest + dir * 5f;
 
         return IsInHallway(projectedPos, player, hallwayLength, hallwayHalfWidth);
+    }
+
+    // 거리는 모두 수평으로 잰다. 위험 이벤트의 거리(HazardEventPublisher)와 같다(#132).
+    // 사용자 위치는 눈높이(약 1.6m)라 3D 거리로 재면 "5m 이내"가 수평 약 4.74m로 줄었다.
+    // 가까이서는 다가오는 만큼도 작게 계산됐다.
+    private static float HorizontalDistance(Vector3 a, Vector3 b)
+    {
+        a.y = 0f;
+        b.y = 0f;
+        return Vector3.Distance(a, b);
     }
 
     // 월드 좌표 하나가, 사용자 정면 기준 복도(사각형) 안에 있는지 판정.

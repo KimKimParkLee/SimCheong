@@ -130,6 +130,59 @@ public class DetectionMappingTests
         Assert.That(results[0].Label, Is.EqualTo(DetectionLabels.Person));
     }
 
+    // A-16: 회전 영상 전체(x 80~560, y 0~640)를 덮는 상자. 바닥 무늬를 가까이 볼 때 계단으로 잡히는 모양이다.
+    private const int StairsClass = 8, BollardClass = 1;
+
+    [TestCase(StairsClass, 0f, 640f, 0.83f, false)] // 보도블록 재현 점수(0.79·0.83): 거른다
+    [TestCase(StairsClass, 0f, 640f, 0.92f, true)]  // 꽉 차도 점수가 높으면 믿는다
+    [TestCase(StairsClass, 320f, 640f, 0.75f, true)] // 높이 0.5: 다가오는 계단 모양은 지금 기준 그대로
+    [TestCase(StairsClass, 96f, 640f, 0.8f, true)]  // 높이 0.85: 꽉 찬 것이 아니다
+    [TestCase(BollardClass, 0f, 640f, 0.8f, true)]  // 계단만 바꾼다
+    public void AppendResults_FullFrameStairsNeedsHigherConfidence(int classId, float y1, float y2, float confidence, bool kept)
+    {
+        float[] output = { PadX, y1, PadX + RotatedWidth, y2, confidence, classId };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Custom, CustomLabels, 0.7f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results, out string bestLabel, out float bestConfidence);
+
+        Assert.That(results.Count, Is.EqualTo(kept ? 1 : 0));
+        Assert.That(bestConfidence, Is.EqualTo(confidence), "거른 것도 기준값을 정하는 로그에는 남는다");
+        Assert.That(bestLabel, Is.EqualTo(DetectionMapping.NormalizeLabel(CustomLabels[classId])));
+    }
+
+    // #159 찬빈 리뷰: 최고 점수 로그에 상자 크기를 남겨서 "화면을 꽉 채운 상자였는지" 걷기 로그로 본다.
+    [Test]
+    public void AppendResults_ReturnsBestBoundsEvenBelowThreshold()
+    {
+        float[] output =
+        {
+            PadX, 320f, PadX + RotatedWidth, 640f, 0.6f, StairsClass, // 기준 미달이지만 최고 점수
+            100f, 100f, 200f, 200f, 0.4f, BollardClass,
+        };
+        var results = new List<DetectionResult>();
+
+        DetectionMapping.AppendResults(output, ModelKeys.Custom, CustomLabels, 0.7f, Scale, PadX, PadY, RotatedWidth, RotatedHeight, results,
+            out string bestLabel, out float bestConfidence, out Rect bestBounds);
+
+        Assert.That(results, Is.Empty);
+        Assert.That(bestLabel, Is.EqualTo(DetectionLabels.Stairs));
+        Assert.That(bestBounds.width, Is.EqualTo(1f).Within(1e-5f));
+        Assert.That(bestBounds.height, Is.EqualTo(0.5f).Within(1e-5f));
+    }
+
+    [Test]
+    public void FormatBestLog_ShowsBoxSizeAndFullFrameDrop()
+    {
+        string dropped = DetectionMapping.FormatBestLog(ModelKeys.Custom, DetectionLabels.Stairs, 0.823f, new Rect(0f, 0.01f, 1f, 0.99f), 0.7f);
+        Assert.That(dropped, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 (threshold=0.7) 꽉 찬 계단이라 거름"));
+
+        string kept = DetectionMapping.FormatBestLog(ModelKeys.Custom, DetectionLabels.Stairs, 0.75f, new Rect(0f, 0.5f, 1f, 0.5f), 0.7f);
+        Assert.That(kept, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.750 상자 1.00x0.50 (threshold=0.7)"));
+
+        string noBox = DetectionMapping.FormatBestLog(ModelKeys.Stock, null, 0f, default, 0.5f);
+        Assert.That(noBox, Is.EqualTo("[stock] 프레임 최고conf: =0.000 (threshold=0.5)"));
+    }
+
     [Test]
     public void AppendResults_BestIncludesBelowThreshold()
     {

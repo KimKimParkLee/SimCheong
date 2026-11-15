@@ -239,6 +239,20 @@ public class DetectionFrameProcessorTests
         processor.Process(Frame(PortraitImage, results), Vector3.zero);
     }
 
+    // #162: 아이폰 영상(1440x1920)에서 2m 앞 사람처럼 화면을 크게 덮은 상자도 버리지 않는다. 예전 900px 상한에 걸렸다.
+    [Test]
+    public void LargeBoxOnHighResolutionImageIsKept()
+    {
+        EnqueueDistances(2f, 2f, 2f, 2f);
+
+        processor.Process(Frame(new Vector2Int(1440, 1920), Stock(DetectionLabels.Person, new Rect(0.3f, 0.1f, 0.4f, 0.8f))), Vector3.zero);
+
+        DetectionFrameProcessor.StageCounts counts = processor.TakeCounts();
+        Assert.AreEqual(0, counts.BoxSize);
+        Assert.AreEqual(1, counts.Accepted);
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+    }
+
     private void EnqueueDistances(params float[] distances)
     {
         foreach (float distance in distances) rayDistances.Enqueue(distance);

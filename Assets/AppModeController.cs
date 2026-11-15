@@ -85,6 +85,18 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         if (mainARUI != null) mainARUI.SetActive(false);
 
         detector.enabled = false; // 로딩이 끝나기 전까지 확실히 꺼둔다
+        // 실험(A-13): bench_no_anchor 파일이 있으면 로딩 중에도 탐지기를 켜서 추론 시간만 잰다(OnDeviceDetector가 결과는 버린다).
+        try
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")))
+                detector.enabled = true;
+        }
+        catch (System.Exception) { }
+
+        // 로딩 중에도 화면이 자동으로 꺼지지 않게 한다 (C-23). 꺼지면 앱이 일시정지되어 위치 찾기·걷기 안내가 끊기는데,
+        // 사용자는 화면을 보지 않아 꺼진 줄 모른다. 로딩이 끝나면 OnDeviceDetector가 탐지 동안 이어서 켜 둔다(#136).
+        // 위에서 탐지기를 끌 때 OnDeviceDetector.OnDisable이 시스템 설정으로 돌려놓으므로, 그 뒤에 정한다.
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
 
         StartCoroutine(WaitForAnchorThenStart());
     }

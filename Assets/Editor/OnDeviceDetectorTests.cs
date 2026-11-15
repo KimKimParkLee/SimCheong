@@ -173,6 +173,55 @@ public class OnDeviceDetectorTests
         Assert.Throws<System.InvalidOperationException>(() => fake.Complete(DetectionStatus.Success), "요청은 한 번만 들어가야 한다.");
     }
 
+    // #125: 탐지기가 바빠 거절된 틱을 써 버리면 끝난 뒤 다음 틱까지 쉬었다. 끝나자마자 다음 요청이 나가야 한다.
+    [Test]
+    public void RequestsAgainAsSoonAsBusyDetectorFinishes()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.5f);
+
+        Invoke("Update"); // 10.0초: 첫 요청
+        now = 10.5f;
+        Invoke("Update"); // 아직 바빠서 거절된다
+        now = 10.6f;
+        fake.Complete(DetectionStatus.Success);
+        Invoke("Update"); // 끝나자마자 다음 요청
+
+        Assert.AreEqual(2, fake.RequestCount);
+    }
+
+    [Test]
+    public void KeepsMinimumIntervalBetweenRequests()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "inferInterval", 0.5f);
+        fake.RespondImmediately = true;
+
+        Invoke("Update"); // 10.0초: 요청하고 바로 끝난다
+        now = 10.3f;
+        Invoke("Update");
+        Assert.AreEqual(1, fake.RequestCount, "0.5초가 지나기 전에는 요청하지 않는다.");
+
+        now = 10.5f;
+        Invoke("Update");
+        Assert.AreEqual(2, fake.RequestCount);
+    }
+
+    // #135: 화면이 자동으로 꺼지면 앱이 멈춰 경고가 끊긴다. 탐지가 도는 동안은 화면을 켜 두고, 꺼지면 시스템 설정으로 돌린다.
+    [Test]
+    public void KeepsScreenOnWhileEnabled()
+    {
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+
+        Invoke("OnDisable");
+        Assert.AreEqual(SleepTimeout.SystemSetting, Screen.sleepTimeout);
+
+        Invoke("OnEnable");
+        Assert.AreEqual(SleepTimeout.NeverSleep, Screen.sleepTimeout);
+    }
+
     // 탐지가 끊겨도 오래된 트랙 정리는 계속돼야 한다.
     [Test]
     public void TracksAreStillCleanedUpWhenDetectorFails()
@@ -450,6 +499,101 @@ public class OnDeviceDetectorTests
         WorldTracker tracker = component.GetWorldTracker();
         Assert.AreEqual(3f, tracker.StillLostTimeoutSeconds, 0.0001f, "탐지 간격 1초 기준은 그대로다.");
         Assert.AreEqual(6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "custom 간격 2초의 3배까지 기다린다.");
+    }
+
+    // #155: 발밑 지형 높이. 정상이면 눈높이, 지형이 위에 깔리면 음수, 없으면 null.
+    [Test]
+    public void HeightAboveTerrainMeasuresFromTheGround()
+    {
+        Assert.AreEqual(1.5f, component.HeightAboveTerrain(new Vector3(0f, 1.5f, 0f)).Value, 0.01f);
+
+        ground.transform.position = new Vector3(0f, 3f, 0f);
+        Physics.SyncTransforms();
+        Assert.AreEqual(-1.5f, component.HeightAboveTerrain(new Vector3(0f, 1.5f, 0f)).Value, 0.01f, "지형이 사용자보다 위에 있어도 잡혀야 한다.");
+
+        Assert.IsNull(component.HeightAboveTerrain(new Vector3(500f, 1.5f, 0f)), "지형 밖이면 높이가 없다.");
+    }
+
+    [TestCase(10f, true)]
+    [TestCase(3f, false)]
+    [TestCase(-10f, false)]
+    public void SteepRayLooksFarEnoughDown(float degreesDown, bool expected)
+    {
+        Vector3 direction = Quaternion.Euler(degreesDown, 0f, 0f) * Vector3.forward;
+        Assert.AreEqual(expected, OnDeviceDetector.IsSteepRay(new Ray(Vector3.zero, direction)));
+    }
+
+    // #155: 땅이 실제보다 한참 낮게 깔리면, 아래를 본 광선도 허공으로 빠지고 "가파름"으로 센다.
+    [Test]
+    public void SunkenTerrainCountsSteepMisses()
+    {
+        component.TakeDiagnostics();
+        ground.transform.position = new Vector3(0f, -30f, 0f);
+        Physics.SyncTransforms();
+
+        DetectCar(new Rect(0.4f, 0.7f, 0.2f, 0.2f), true);
+
+        OnDeviceDetector.PipelineDiagnostics d = component.TakeDiagnostics();
+        Assert.AreEqual(0, component.GetWorldTracker().GetAllTracks().Count);
+        Assert.That(d.MissSamples, Is.GreaterThan(0));
+        Assert.AreEqual(d.MissSamples, d.SteepMissSamples, "화면 아래쪽 상자 광선은 모두 충분히 아래를 본다.");
+    }
+
+    // #155 2단계: 걷다가 지도 범위 밖으로 나가거나 타일이 비면 지형이 사라진다. 최근 지형 높이의 평면으로 계속 위치를 찾는다.
+    [Test]
+    public void PlaneFallbackKeepsTrackWhenTerrainDisappears()
+    {
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Vector3 before = track.position;
+        component.TakeDiagnostics();
+
+        ground.transform.position = new Vector3(1000f, 0f, 0f);
+        Physics.SyncTransforms();
+        captureClock += 0.3;
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+
+        OnDeviceDetector.PipelineDiagnostics d = component.TakeDiagnostics();
+        Assert.AreEqual(1, component.GetWorldTracker().GetAllTracks().Count, "같은 차로 이어져야 한다.");
+        Assert.AreEqual(2, track.hitCount);
+        Assert.That(d.PlaneSamples, Is.GreaterThan(0));
+        Assert.AreEqual(d.MissSamples, d.PlaneSamples, "지형이 없을 뿐 아래를 본 광선은 모두 평면에서 찾는다.");
+        Assert.AreEqual(before.z, track.position.z, 0.1f, "지형이 있을 때와 같은 자리다.");
+        Assert.AreEqual(0f, track.position.y, 0.01f);
+    }
+
+    // 지형에 한 번도 안 맞았으면 AR 평면으로 잰 폰 높이만큼 광선 출발점(GeoPlayer) 아래를 바닥으로 본다.
+    // AR 평면 높이 자체는 AR 세션 좌표라 그대로 쓰면 안 된다(11/15 확인).
+    [TestCase(1.5f, 0f)]
+    [TestCase(1.0f, 0.5f)]
+    public void ArEyeHeightSetsGroundBelowRayOriginBeforeAnyTerrainHit(float eyeHeight, float expectedGroundY)
+    {
+        Set(component, "arEyeHeight", (System.Func<float?>)(() => eyeHeight));
+        ground.transform.position = new Vector3(1000f, 0f, 0f);
+        Physics.SyncTransforms();
+
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Assert.AreEqual(expectedGroundY, track.position.y, 0.01f);
+        Assert.That(track.position.z, Is.InRange(1.5f, 8f));
+    }
+
+    [TestCase(10f, true)]
+    [TestCase(3f, false)] // 1.5m 높이에서 3°면 약 28.7m라 17m 밖
+    [TestCase(-5f, false)] // 위를 봄
+    public void GroundPlaneIntersectionRespectsDirectionAndRange(float degreesDown, bool expected)
+    {
+        Ray ray = new Ray(new Vector3(0f, 1.5f, 0f), Quaternion.Euler(degreesDown, 0f, 0f) * Vector3.forward);
+
+        bool hit = OnDeviceDetector.TryIntersectGroundPlane(ray, 0f, 17f, out Vector3 point, out float distance);
+
+        Assert.AreEqual(expected, hit);
+        if (hit)
+        {
+            Assert.AreEqual(0f, point.y, 1e-4f);
+            Assert.AreEqual(1.5f / Mathf.Sin(degreesDown * Mathf.Deg2Rad), distance, 1e-3f);
+        }
     }
 
     private void RespondEvery(double interval, int count)
