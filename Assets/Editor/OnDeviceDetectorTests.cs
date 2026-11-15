@@ -537,6 +537,63 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(d.MissSamples, d.SteepMissSamples, "화면 아래쪽 상자 광선은 모두 충분히 아래를 본다.");
     }
 
+    // #155 2단계: 걷다가 지도 범위 밖으로 나가거나 타일이 비면 지형이 사라진다. 최근 지형 높이의 평면으로 계속 위치를 찾는다.
+    [Test]
+    public void PlaneFallbackKeepsTrackWhenTerrainDisappears()
+    {
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Vector3 before = track.position;
+        component.TakeDiagnostics();
+
+        ground.transform.position = new Vector3(1000f, 0f, 0f);
+        Physics.SyncTransforms();
+        captureClock += 0.3;
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+
+        OnDeviceDetector.PipelineDiagnostics d = component.TakeDiagnostics();
+        Assert.AreEqual(1, component.GetWorldTracker().GetAllTracks().Count, "같은 차로 이어져야 한다.");
+        Assert.AreEqual(2, track.hitCount);
+        Assert.That(d.PlaneSamples, Is.GreaterThan(0));
+        Assert.AreEqual(d.MissSamples, d.PlaneSamples, "지형이 없을 뿐 아래를 본 광선은 모두 평면에서 찾는다.");
+        Assert.AreEqual(before.z, track.position.z, 0.1f, "지형이 있을 때와 같은 자리다.");
+        Assert.AreEqual(0f, track.position.y, 0.01f);
+    }
+
+    // 지형에 한 번도 안 맞았으면 AR 평면으로 잰 폰 높이만큼 광선 출발점(GeoPlayer) 아래를 바닥으로 본다.
+    // AR 평면 높이 자체는 AR 세션 좌표라 그대로 쓰면 안 된다(11/15 확인).
+    [TestCase(1.5f, 0f)]
+    [TestCase(1.0f, 0.5f)]
+    public void ArEyeHeightSetsGroundBelowRayOriginBeforeAnyTerrainHit(float eyeHeight, float expectedGroundY)
+    {
+        Set(component, "arEyeHeight", (System.Func<float?>)(() => eyeHeight));
+        ground.transform.position = new Vector3(1000f, 0f, 0f);
+        Physics.SyncTransforms();
+
+        DetectCar(new Rect(0.4f, 0.55f, 0.2f, 0.2f), true);
+
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Assert.AreEqual(expectedGroundY, track.position.y, 0.01f);
+        Assert.That(track.position.z, Is.InRange(1.5f, 8f));
+    }
+
+    [TestCase(10f, true)]
+    [TestCase(3f, false)] // 1.5m 높이에서 3°면 약 28.7m라 17m 밖
+    [TestCase(-5f, false)] // 위를 봄
+    public void GroundPlaneIntersectionRespectsDirectionAndRange(float degreesDown, bool expected)
+    {
+        Ray ray = new Ray(new Vector3(0f, 1.5f, 0f), Quaternion.Euler(degreesDown, 0f, 0f) * Vector3.forward);
+
+        bool hit = OnDeviceDetector.TryIntersectGroundPlane(ray, 0f, 17f, out Vector3 point, out float distance);
+
+        Assert.AreEqual(expected, hit);
+        if (hit)
+        {
+            Assert.AreEqual(0f, point.y, 1e-4f);
+            Assert.AreEqual(1.5f / Mathf.Sin(degreesDown * Mathf.Deg2Rad), distance, 1e-3f);
+        }
+    }
+
     private void RespondEvery(double interval, int count)
     {
         fake.RespondImmediately = true;
