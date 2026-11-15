@@ -34,6 +34,27 @@ public class DeviceThermalTests
         Assert.That(DeviceThermal.StatusName(status), Is.EqualTo(expected));
     }
 
+    // #166 찬빈 리뷰: 값 하나가 실패해도 그 값만 끄고 나머지는 계속 읽는다.
+    [Test]
+    public void ReadOnce_FailedValueIsTurnedOffOnly()
+    {
+        bool headroomOff = false, batteryOff = false;
+        int headroomCalls = 0;
+        System.Func<float?> failingHeadroom = () => { headroomCalls++; throw new System.InvalidOperationException("지원 안 함"); };
+
+        UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Warning, new System.Text.RegularExpressions.Regex("발열 여유 읽기 실패"));
+        Assert.IsNull(DeviceThermal.ReadOnce(ref headroomOff, failingHeadroom, "발열 여유"));
+        Assert.IsTrue(headroomOff);
+
+        // 다시 부르면 읽지 않는다(경고도 다시 안 남는다)
+        Assert.IsNull(DeviceThermal.ReadOnce(ref headroomOff, failingHeadroom, "발열 여유"));
+        Assert.AreEqual(1, headroomCalls);
+
+        // 다른 값은 그대로 읽힌다
+        Assert.AreEqual(31.5f, DeviceThermal.ReadOnce(ref batteryOff, () => (float?)31.5f, "배터리 온도"));
+        Assert.IsFalse(batteryOff);
+    }
+
     [Test]
     public void EditorReadsNothing()
     {
