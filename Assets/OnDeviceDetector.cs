@@ -119,6 +119,18 @@ public class OnDeviceDetector : MonoBehaviour
     // 실험(#172): 앱 저장 폴더에 bench_no_detect 파일이 있으면 탐지 요청을 아예 안 보낸다. AR 추적·카메라·화면만 돌 때
     // 발열을 재서, 열이 탐지에서 나는지 나머지에서 나는지 나눈다. 배포 전에 지운다(#129).
     bool benchNoDetect;
+    // 실험(#172): bench_fps15 파일이 있으면 화면을 1초에 15번만 그린다. 탐지·자동 초점·밝기를 바꿔도 발열이 같아서(11/16~17),
+    // GPU 렌더링(카메라 배경·지도·미니맵)이 원인인지 가린다. AR 세션의 MatchFrameRate가 30fps로 되돌리므로 그것도 끈다. 배포 전에 지운다(#129).
+    public const int BenchFrameRate = 15;
+
+    private static void ApplyBenchFrameRate()
+    {
+        var session = FindFirstObjectByType<UnityEngine.XR.ARFoundation.ARSession>(FindObjectsInactive.Include);
+        if (session != null) session.matchFrameRateRequested = false;
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = BenchFrameRate;
+        Debug.Log($"[OnDeviceDetector] 실험: 화면을 1초에 {BenchFrameRate}번만 그림(bench_fps15), AR MatchFrameRate {(session != null ? "끔" : "못 찾음")}");
+    }
 
     // 실험 스위치 파일(앱 저장 폴더)이 있는지. 파일을 못 읽으면 꺼진 것으로 본다.
     private static bool BenchSwitchExists(string name)
@@ -135,6 +147,7 @@ public class OnDeviceDetector : MonoBehaviour
         catch (System.Exception) { benchWithoutAnchor = false; }
         if (benchWithoutAnchor) Debug.Log("[OnDeviceDetector] 실험: 위치 정렬 전에도 탐지만 돌림(bench_no_anchor)");
         benchNoDetect = BenchSwitchExists("bench_no_detect");
+        if (BenchSwitchExists("bench_fps15")) ApplyBenchFrameRate();
         if (benchNoDetect) Debug.Log("[OnDeviceDetector] 실험: 탐지를 끄고 AR·화면만 돌림(bench_no_detect)");
 
         if (detector == null) detector = objectDetector as IObjectDetector ?? GetComponent<IObjectDetector>();
