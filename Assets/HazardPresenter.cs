@@ -8,7 +8,7 @@ using UnityEngine;
 ///     물체마다 따로 울리면 여러 개일 때 소리가 겹쳐서 어느 쪽이 위험한지 구분이 안 된다.
 ///   - 음성은 1등 대상이 위험(Imminent)일 때만 "정면 5미터 자동차"처럼 방향·거리·대상으로 말한다 (C-1 7장).
 ///     같은 대상 이름의 첫 안내는 4초 동안 다시 하지 않는다 - 사람 여러 명이 서 있어도 계속 말하지 않게 하기 위함.
-///     위험이 계속되면 8초마다, 또는 거리가 마지막 안내의 절반 이하로 줄면 다시 말하고, 1.5m 안으로 들어오면
+///     위험이 계속되면 8초마다(멈춘 대상은 빼고, C-25), 또는 거리가 마지막 안내의 절반 이하로 줄면 다시 말하고, 1.5m 안으로 들어오면
 ///     "바로 앞 자동차"라고 한 번 더 말한다. 문장 사이는 최소 1.5초를 둔다 (C-1 5·6장).
 ///   - 진동: 위험을 처음 안내할 때 짧게 3번(Danger), 1.5m 안에 있는 동안 0.5초마다 톡(Near) (C-1 9장).
 ///   - 비프의 좌우는 스테레오(panStereo)로 직접 정한다 (C-1 8장). 3D 소리는 각도가 작으면 좌우 차이가 거의 없어서,
@@ -32,7 +32,7 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float speechCooldownSeconds = 4f;
     [SerializeField] private float nearDistance = 1.5f; // 이보다 가까우면 "바로 앞" - 비프를 가장 짧은 간격으로 낸다
     [SerializeField] private float tieDistance = 0.5f; // 거리 차이가 이 안이면 더 빨리 다가오는 쪽을 1등으로 본다
-    [SerializeField] private float repeatSeconds = 8f; // 위험이 계속되면 이 간격으로 다시 안내
+    [SerializeField] private float repeatSeconds = 8f; // 움직이는 위험이 계속되면 이 간격으로 다시 안내 (멈춘 대상은 반복하지 않음)
     [SerializeField] private float minSpeechGapSeconds = 1.5f; // 문장 사이 최소 간격. 연달아 말하면 알아듣기 어렵다
     [SerializeField] private bool useStereoPan = true; // 끄면 예전처럼 물체 위치에서 나는 3D 소리 (비교 테스트용)
     [SerializeField] private float centerDeadZone = 5f; // 이 각도 안이면 가운데 (정말 정면인 것만)
@@ -221,9 +221,11 @@ public class HazardPresenter : MonoBehaviour
 
         // 다시 안내: 바로 앞에 처음 들어왔을 때, 또는 실제로 보이는 대상이 8초 지났거나 거리가 절반 이하로 줄었을 때.
         // Lost/Predicted는 마지막으로 본 거리라서 새 숫자를 말하지 않는다.
+        // 멈춘 대상(주차 차·볼라드·서 있는 사람)은 8초 반복을 하지 않는다 (C-25). 좁은 통로에서 같은 말을 계속 들으면
+        // 피곤해서 경고를 흘려듣게 된다. 다가가서 거리가 절반이 되거나 바로 앞이 되면 다시 말하고, 비프는 계속 울린다.
         bool becameNear = near && !last.near;
         bool observed = top.Evidence == HazardEvidence.Observed;
-        bool timeToRepeat = Time.time - last.time >= repeatSeconds;
+        bool timeToRepeat = !top.IsStatic && Time.time - last.time >= repeatSeconds;
         bool halved = distance.HasValue && distance.Value <= last.distance * 0.5f;
         if (becameNear || (observed && (timeToRepeat || halved))) Speak(top, distance);
     }
