@@ -191,6 +191,23 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(2, fake.RequestCount);
     }
 
+    // #172 실험 스위치: 탐지를 끄면 요청을 보내지 않는다(AR·화면만의 발열을 잰다).
+    [Test]
+    public void BenchNoDetectSendsNoRequests()
+    {
+        float now = 10f;
+        Set(component, "clock", (System.Func<float>)(() => now));
+        Set(component, "benchNoDetect", true);
+
+        for (int i = 0; i < 5; i++)
+        {
+            Invoke("Update");
+            now += 1f;
+        }
+
+        Assert.AreEqual(0, fake.RequestCount);
+    }
+
     [Test]
     public void KeepsMinimumIntervalBetweenRequests()
     {

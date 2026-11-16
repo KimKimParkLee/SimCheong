@@ -116,6 +116,16 @@ public class OnDeviceDetector : MonoBehaviour
     public void MarkInputAlive() => lastInputSeconds = Time.realtimeSinceStartupAsDouble;
 
     bool benchWithoutAnchor;
+    // 실험(#172): 앱 저장 폴더에 bench_no_detect 파일이 있으면 탐지 요청을 아예 안 보낸다. AR 추적·카메라·화면만 돌 때
+    // 발열을 재서, 열이 탐지에서 나는지 나머지에서 나는지 나눈다. 배포 전에 지운다(#129).
+    bool benchNoDetect;
+
+    // 실험 스위치 파일(앱 저장 폴더)이 있는지. 파일을 못 읽으면 꺼진 것으로 본다.
+    private static bool BenchSwitchExists(string name)
+    {
+        try { return System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, name)); }
+        catch (System.Exception) { return false; }
+    }
 
     void Awake()
     {
@@ -124,6 +134,8 @@ public class OnDeviceDetector : MonoBehaviour
         try { benchWithoutAnchor = System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, "bench_no_anchor")); }
         catch (System.Exception) { benchWithoutAnchor = false; }
         if (benchWithoutAnchor) Debug.Log("[OnDeviceDetector] 실험: 위치 정렬 전에도 탐지만 돌림(bench_no_anchor)");
+        benchNoDetect = BenchSwitchExists("bench_no_detect");
+        if (benchNoDetect) Debug.Log("[OnDeviceDetector] 실험: 탐지를 끄고 AR·화면만 돌림(bench_no_detect)");
 
         if (detector == null) detector = objectDetector as IObjectDetector ?? GetComponent<IObjectDetector>();
         if (detector == null)
@@ -194,6 +206,7 @@ public class OnDeviceDetector : MonoBehaviour
     // 대신 빠른 폰은 쉬는 시간이 줄어 GPU를 더 오래 쓴다. 발열은 오래 돌려 보며 확인한다(B-13).
     private void RequestDetectionWhenFree()
     {
+        if (benchNoDetect) return;
         if (detector == null || !detector.IsReady || clock() < nextRequestTime) return;
         if (!detector.TryRequest(nextFrameId)) return; // 이전 요청이 안 끝났다. 다음 프레임에 다시 본다
 
