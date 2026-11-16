@@ -26,10 +26,25 @@ public class GeoAnchorController : MonoBehaviour
     [SerializeField] private Transform arTracker; // AR Foundation이 실시간으로 움직이는 카메라 트랜스폼
     [SerializeField] private Transform xrOrigin;   // AR 좌표계 전체를 회전시키는 기준 오브젝트
     [SerializeField] private bool useGps = true;
-    [SerializeField] private float eyeHeight = 1.6f;
+    [SerializeField] private float eyeHeight = 1.6f; // AR 평면으로 폰 높이를 재기 전까지 쓰는 기본값(#180)
     [SerializeField] private double extentRadiusMeters = 1000.0;
     [SerializeField] private float gpsWaitTimeoutSeconds = 10f;
     [SerializeField] private float gpsRetryIntervalSeconds = 5f; // GPS를 못 잡았을 때 다시 시도하기까지 기다리는 시간
+
+    // #180: 바닥 광선은 GeoPlayer(Camera.main)에서 나가고 지형은 평평한 판이라, GeoPlayer 높이가 곧 "폰이 땅에서 얼마나 위에 있나"다.
+    // eyeHeight(1.5m 고정)로 두면 폰을 1.3m에 들었을 때 거리가 약 15% 길게 나온다. AR 평면으로 잰 실제 폰 높이(#168
+    // GroundPlaneHeight.TryGetPhoneHeight)가 그럴듯한 범위면 몇 초에 걸쳐 그 높이로 옮긴다. 한 번 잰 값은 평면이 잠깐 안 보여도 유지한다.
+    public const float MinPhoneHeight = 0.8f;
+    public const float MaxPhoneHeight = 2.2f;
+    private const float eyeHeightTimeConstant = 3f; // 초. 걸을 때 폰이 위아래로 흔들리는 것까지 따라가지 않게 천천히 옮긴다
+    private const float eyeHeightLogStep = 0.05f;
+    private System.Func<float?> phoneHeightSource = () => GroundPlaneHeight.TryGetPhoneHeight(out float meters) ? meters : (float?)null;
+    private float? measuredPhoneHeight;
+    private float? currentEyeHeight;
+    private float lastLoggedEyeHeight = float.NaN;
+
+    /// <summary>지금 GeoPlayer에 쓰는 높이(m). 폰 높이를 아직 못 쟀으면 eyeHeight다.</summary>
+    public float CurrentEyeHeight => currentEyeHeight ?? eyeHeight;
 
     // 시연 전용. 켜면 GPS를 못 잡아도 저장된 좌표로 안내를 시작한다. 실제 위치가 아니므로 사용자 빌드에서는 켜지 않는다 (C-1 Q8).
     [SerializeField] private bool allowFallbackLocation = false;
@@ -173,7 +188,7 @@ public class GeoAnchorController : MonoBehaviour
         arcGISMap.EnableExtent = true;
         SetExtentCenter(lon, lat, 0.0, 0.0);
 
-        playerLocation.Position = new ArcGISPoint(lon, lat, eyeHeight, ArcGISSpatialReference.WGS84());
+        playerLocation.Position = new ArcGISPoint(lon, lat, CurrentEyeHeight, ArcGISSpatialReference.WGS84());
         playerLocation.Rotation = new ArcGISRotation(heading, 0, 0);
 
         // 지도 로딩 전에 미리 알린다. 안내를 듣고 멈출 시간이 있어야 아래 안정화 확인이 빨리 끝난다.
@@ -405,7 +420,7 @@ public class GeoAnchorController : MonoBehaviour
         double newLat = startLat + (worldDelta.z / MetersPerDegreeLat);
         if (double.IsNaN(newLon) || double.IsNaN(newLat)) return;
 
-        playerLocation.Position = new ArcGISPoint(newLon, newLat, eyeHeight, ArcGISSpatialReference.WGS84());
+        playerLocation.Position = new ArcGISPoint(newLon, newLat, StepEyeHeight(Time.unscaledDeltaTime), ArcGISSpatialReference.WGS84());
 
         if (ShouldRecenterExtent(worldDelta.x - extentCenterEast, worldDelta.z - extentCenterNorth, extentRadiusMeters))
         {
@@ -418,6 +433,33 @@ public class GeoAnchorController : MonoBehaviour
         float rawPitch = currentRotation.eulerAngles.x;
         float signedPitch = rawPitch > 180f ? rawPitch - 360f : rawPitch;
         playerLocation.Rotation = new ArcGISRotation(currentRotation.eulerAngles.y, 90f - signedPitch, 0);
+    }
+
+    // GeoPlayer 높이를 한 프레임만큼 폰 높이 쪽으로 옮기고 돌려준다(#180).
+    private float StepEyeHeight(float deltaTime)
+    {
+        float? phone = phoneHeightSource?.Invoke();
+        if (phone.HasValue && phone.Value >= MinPhoneHeight && phone.Value <= MaxPhoneHeight) measuredPhoneHeight = phone.Value;
+
+        float target = measuredPhoneHeight ?? eyeHeight;
+        float current = SmoothEyeHeight(CurrentEyeHeight, target, deltaTime);
+        currentEyeHeight = current;
+
+        if (float.IsNaN(lastLoggedEyeHeight) || Mathf.Abs(current - lastLoggedEyeHeight) >= eyeHeightLogStep)
+        {
+            lastLoggedEyeHeight = current;
+            string source = measuredPhoneHeight.HasValue ? $"AR 평면 폰 높이 {measuredPhoneHeight.Value:F2}m" : "기본값";
+            Debug.Log($"[B 높이] GeoPlayer 높이 {current:F2}m ({source})");
+        }
+        return current;
+    }
+
+    /// <summary>높이를 시간 상수 eyeHeightTimeConstant로 목표 쪽으로 옮긴다(#180).</summary>
+    public static float SmoothEyeHeight(float current, float target, float deltaTime)
+    {
+        if (deltaTime <= 0f) return current;
+        float alpha = 1f - Mathf.Exp(-deltaTime / eyeHeightTimeConstant);
+        return Mathf.Lerp(current, target, alpha);
     }
 
     /// <summary>범위 중심에서 사용자까지(동·북, m)가 반경의 ExtentRecenterFraction을 넘었는지(#160).</summary>
