@@ -120,6 +120,13 @@ public class OnDeviceDetector : MonoBehaviour
     // 발열을 재서, 열이 탐지에서 나는지 나머지에서 나는지 나눈다. 배포 전에 지운다(#129).
     bool benchNoDetect;
 
+    // 실험 스위치 파일(앱 저장 폴더)이 있는지. 파일을 못 읽으면 꺼진 것으로 본다.
+    private static bool BenchSwitchExists(string name)
+    {
+        try { return System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, name)); }
+        catch (System.Exception) { return false; }
+    }
+
     void Awake()
     {
         if (arEyeHeight == null) arEyeHeight = ArEyeHeight;
@@ -197,12 +204,6 @@ public class OnDeviceDetector : MonoBehaviour
     // 탐지기가 비면 바로 다음 요청을 보낸다(#125). 바빠서 거절된 틱까지 써 버리면, 빠른 폰에서는 결과가 온 뒤
     // 다음 틱까지 약 0.4초를 쉬었다(#124 측정: 한 주기 0.6초인데 간격 1.03초). 요청 사이는 inferInterval만큼 띄운다.
     // 대신 빠른 폰은 쉬는 시간이 줄어 GPU를 더 오래 쓴다. 발열은 오래 돌려 보며 확인한다(B-13).
-    private static bool BenchSwitchExists(string name)
-    {
-        try { return System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, name)); }
-        catch (System.Exception) { return false; }
-    }
-
     private void RequestDetectionWhenFree()
     {
         if (benchNoDetect) return;
