@@ -1094,6 +1094,10 @@ MonoBehaviour:
   eyeHeight: 1.5
   extentRadiusMeters: 500
   gpsWaitTimeoutSeconds: 10
+  gpsRetryIntervalSeconds: 5
+  allowFallbackLocation: 0
+  editorSimulateGpsFailure: 0
+  editorSimulateLocationServiceOff: 0
   compassCorrectionDegrees: 24
   maxAcceptableHorizontalAccuracy: 8
   maxAcceptableHeadingAccuracy: 15
@@ -1367,6 +1371,11 @@ MonoBehaviour:
   errorRepeatSeconds: 30
   holdRepeatSeconds: 5
   editorSimulatePermissionDenied: 0
+  outageRepeatSeconds: 5
+  outageMaxSpeeches: 3
+  detectionLostAfterSeconds: 3
+  editorSimulateTrackingLost: 0
+  editorSimulateDetectionLost: 0
 --- !u!4 &837674288
 Transform:
   m_ObjectHideFlags: 0
@@ -3013,6 +3022,8 @@ MonoBehaviour:
   hallwayHalfWidth: 1.25
   staticImminentDistance: 5
   imminentReleaseHoldSeconds: 1
+  logDiagnostics: 1
+  diagnosticsIntervalSeconds: 5
 --- !u!4 &1909115036
 Transform:
   m_ObjectHideFlags: 0
@@ -3079,21 +3090,15 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 04aa1a809736d4539a5d2ec3b109cae4, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::OnDeviceDetector
-  cameraManager: {fileID: 1926595009}
+  objectDetector: {fileID: 0}
   cylinderPrefab: {fileID: 8643220625255485146, guid: 07f8ded789d104955bf9b21630e611ac, type: 3}
   inferInterval: 0.3
-  stockConfThreshold: 0.5
-  customConfThreshold: 0.7
   geoAnchorController: {fileID: 761129462}
   previewImage: {fileID: 1300073065}
   terrainLayerMask:
     serializedVersion: 2
     m_Bits: 1
   removalDistance: 20
-  maxAllowedMovementDuringCapture: 0.5
-  useCapturedProjection: 0
-  projectionTracker: {fileID: 0}
-  flipProjectionV: 0
 --- !u!114 &1926595006
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -3346,6 +3351,8 @@ MonoBehaviour:
   cameraManager: {fileID: 1926595009}
   stockConfThreshold: 0.35
   customConfThreshold: 0.7
+  asyncInference: 1
+  customEveryCycles: 2
   useCapturedProjection: 0
   projectionTracker: {fileID: 0}
 --- !u!1 &2109497868
@@ -3374,7 +3381,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2109497868}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: e1760703bbd54c04488a8d10600262ab, type: 3}
   m_Name: 
@@ -3382,7 +3389,7 @@ MonoBehaviour:
   <trackablesChanged>k__BackingField:
     m_PersistentCalls:
       m_Calls: []
-  m_PlanePrefab: {fileID: 9203998757203180975, guid: 8447f0e3defad482eafc3d072ed3736c, type: 3}
+  m_PlanePrefab: {fileID: 0}
   m_DetectionMode: 1
 --- !u!114 &2109497870
 MonoBehaviour:
