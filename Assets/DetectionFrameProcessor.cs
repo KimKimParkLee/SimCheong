@@ -25,6 +25,11 @@ public class DetectionFrameProcessor
 
     // 상자가 폭·높이 모두 화면의 이 비율 넘게 덮으면 발밑이 화면 밖이라 위치를 알 수 없어 버린다(#162).
     private const float FullFrameCoverage = 0.95f;
+
+    // #202: 횡단보도 상자 아래 끝이 이보다 아래(화면 바닥)면 횡단보도 앞쪽 끝이 화면 밖이다. 거리는 화면 아래 끝까지라 실제보다 멀 수도,
+    // 이미 횡단보도 위일 수도 있다. 바닥 지점이 사용자를 따라와 새 트랙이 생기면 건너는 중에 또 안내한다. 그래서 이 관측은 버린다.
+    // 5m 안내는 앞쪽 끝이 보이는 먼 관측으로 이미 정해진다. 11/17 걷기 사진에서 바로 앞 횡단보도 상자는 아래 끝이 0.95~1.0이었다.
+    public const float CrosswalkBottomEdge = 0.97f;
     private const float MinDistanceMeters = 1.5f; // 안전 마진보다 가까우면 계산 오류일 가능성이 더 높다고 보고 버린다
     private const float MaxSpreadRatio = 1.5f;
     private const float ExtendedSampleRatio = 0.08f; // 물체 발밑을 더 안정적으로 잡으려고 상자 아래로 조금 더 본다
@@ -36,6 +41,7 @@ public class DetectionFrameProcessor
     {
         public int Relevant; // 경고할 라벨
         public int BoxSize; // 상자가 너무 작거나 화면을 꽉 채워서 버림
+        public int EdgeHidden; // 횡단보도 상자 아래 끝이 화면 바닥에 닿아 버림(#202)
         public int NoGround; // 발밑 샘플이 하나도 지면에 안 맞음
         public int Spread; // 샘플 거리가 크게 엇갈려 버림
         public int TooFar;
@@ -63,6 +69,8 @@ public class DetectionFrameProcessor
     {
         if (modelKey == ModelKeys.Stock) return relevantStockLabels.Contains(label);
         if (modelKey == ModelKeys.Custom) return relevantCustomLabels.Contains(label);
+        // #202: 횡단보도 모델(A-20, #200)은 한 종류만 잡는다. 위험물이 아니라 안내라서 판정은 따로 한다(HazardEvaluator).
+        if (modelKey == ModelKeys.Crosswalk) return label == DetectionLabels.Crosswalk;
         return false;
     }
 
@@ -113,6 +121,11 @@ public class DetectionFrameProcessor
             if (diagonal < GetMinBoxDiagonalPixels(result.Label) || fillsFrame)
             {
                 counts.BoxSize++;
+                continue;
+            }
+            if (result.Label == DetectionLabels.Crosswalk && result.Bounds.yMax >= CrosswalkBottomEdge)
+            {
+                counts.EdgeHidden++;
                 continue;
             }
 

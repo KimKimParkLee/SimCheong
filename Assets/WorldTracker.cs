@@ -123,6 +123,9 @@ public class WorldTracker
     // 관측 위치가 미세하게 흔들려도 같은 물체로 계속 인식되어야 해서 더 넓게 잡는다.
     private const float staticGating = 1.5f;
     private const float dynamicGating = 1.2f;
+    // #202: 횡단보도는 길 폭만큼 넓어서, 상자 아래 끝의 바닥 지점(샘플 거리 중앙값)이 탐지마다 옆으로 몇 m씩 옮겨 간다.
+    // 1.5m로 묶으면 같은 횡단보도가 여러 트랙으로 갈라지고, C는 트랙마다 한 번씩 말해서 같은 횡단보도를 또 안내한다.
+    private const float crosswalkGating = 4f;
 
     private const int confirmHitCount = 2; // 몇 번 연속 관측돼야 Confirmed로 승격할지 (탈것류는 예외, 아래 참고)
     private const float stillThreshold = 0.3f; // 이 거리 이하로 움직이면 "가만히 있었다"로 판정
@@ -143,6 +146,14 @@ public class WorldTracker
     private float intervalScale = 1f;
     private float detectionInterval = referenceDetectionInterval;
     private float customDetectionInterval = referenceDetectionInterval; // custom 모델이 실제로 돈 결과 사이 간격(#139)
+
+    // #202: 횡단보도 모델이 실제로 돈 결과 사이 간격. 4주기에 한 번 돌아서 Flip5 약 1.2초, Buddy3 약 2초다(#200).
+    // 재기 전에는 느린 폰 값을 쓴다. 탐지 간격 상한(3초)의 4배까지 받는다.
+    private const float defaultCrosswalkInterval = 2f;
+    private const float maxCrosswalkInterval = referenceDetectionInterval * maxIntervalScale * 4f;
+    private float crosswalkDetectionInterval = defaultCrosswalkInterval;
+    // 두 번째 관측이 다음 횡단보도 주기 안에 와야 "연속"이다. 한 주기를 건너뛰면(간격 2배) 처음부터 다시 센다.
+    private const float crosswalkConsecutiveFactor = 1.5f;
 
     private const float movingLostTimeout = 0.3f; // 움직이는 물체는 한 번만 놓쳐도 Lost로 바꿔 위치 예측을 시작한다
     private const float movingDeleteTimeout = 1.5f; // Lost 뒤 예측하며 버티는 시간 (기존 0.6 → 1.5)
@@ -215,6 +226,20 @@ public class WorldTracker
     public float CustomStillLostTimeoutSeconds => Mathf.Max(StillLostTimeoutSeconds, stillMissedDetections * customDetectionInterval);
 
     /// <summary>
+    /// 횡단보도 모델이 실제로 돈 결과 사이 간격(초)을 알려 준다(#202). OnDeviceDetector가 횡단보도 모델이 성공한 결과마다 부른다.
+    /// </summary>
+    public void SetCrosswalkDetectionInterval(float seconds)
+    {
+        crosswalkDetectionInterval = Mathf.Clamp(seconds, referenceDetectionInterval, maxCrosswalkInterval);
+    }
+
+    /// <summary>횡단보도 트랙을 확정하려면 두 번째 관측이 첫 관측 뒤 이 시간(초) 안에 와야 한다(#202, 두 번 연속).</summary>
+    public float CrosswalkConsecutiveWindowSeconds => crosswalkConsecutiveFactor * crosswalkDetectionInterval;
+
+    /// <summary>횡단보도를 Observed로 보는 최대 시간(초). 횡단보도 결과를 3번 놓칠 때까지 기다린다(custom과 같은 방식, #202).</summary>
+    public float CrosswalkStillLostTimeoutSeconds => Mathf.Max(StillLostTimeoutSeconds, stillMissedDetections * crosswalkDetectionInterval);
+
+    /// <summary>
     /// 이번 프레임 관측 하나를 반영한다. 기존 트랙과 매칭되면 그 트랙을 갱신하고,
     /// 매칭 안 되면 새 트랙을 만든다.
     /// </summary>
@@ -224,7 +249,8 @@ public class WorldTracker
     public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f, Rect box = default, float range = 0f)
     {
         float now = clock();
-        float gate = isStatic ? staticGating : dynamicGating;
+        bool isCrosswalk = label == DetectionLabels.Crosswalk;
+        float gate = isCrosswalk ? crosswalkGating : isStatic ? staticGating : dynamicGating;
         bool isFastVehicle = IsFastVehicle(label);
 
         // 같은 라벨의 트랙들 중, 게이팅 거리 안에서 가장 가까운 걸 찾는다
@@ -247,6 +273,14 @@ public class WorldTracker
 
         if (best != null)
         {
+            // #202: 횡단보도는 횡단보도 주기로 두 번 연속 봐야 확정한다(#200 성운 제안). 과속방지턱 흰 삼각형처럼
+            // 한 번 잘못 잡힌 것이 몇 초 뒤 또 한 번 잡혀 확정되지 않게, 늦게 온 두 번째 관측은 첫 관측으로 다시 센다.
+            if (isCrosswalk && best.state == WorldTrackState.Tentative && now - best.lastUpdateTime > CrosswalkConsecutiveWindowSeconds)
+            {
+                best.hitCount = 0;
+                best.recentPositions.Clear();
+            }
+
             CheckLeftBehind(label, measuredPos, best, now);
             if (isFastVehicle && best.hitCount == 1) best.startedNearOtherVehicle = HasNeighborVehicle(best, measuredPos);
             RecordMeasurement(best, measuredPos, now, box, range);

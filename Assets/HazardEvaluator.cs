@@ -23,6 +23,10 @@ public static class HazardEvaluator
         bool inHallway = IsInHallway(track.position, player, hallwayLength, hallwayHalfWidth);
         bool closeInHallway = inHallway && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
 
+        // #202: 횡단보도는 부딪힐 물체가 아니라 "앞에 횡단보도가 있다"는 안내다. 정면(복도 안) 5m 안이면 주의로만 알린다.
+        // C는 횡단보도 주의를 트랙마다 음성 한 번 + 가벼운 진동으로 내고 비프는 내지 않는다(C-30). 신호 색은 모른다.
+        if (track.label == DetectionLabels.Crosswalk) return closeInHallway ? HazardDecision.LowTone : HazardDecision.None;
+
         // 정적 물체: "복도 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
         // (안 움직이니까) - 대신 사용자가 그 자리로 다가가고 있는 셈이므로 거리로만 판단.
         if (track.isStatic) return closeInHallway ? HazardDecision.Imminent : HazardDecision.None;

@@ -47,6 +47,16 @@ public class FakeDetector : IObjectDetector
     public int CustomEveryCycles { get; set; } = 1;
     private int modelCycleCount;
 
+    /// <summary>
+    /// #202: 횡단보도 모델을 몇 번의 응답에 한 번 돌린 것처럼 보낸다. 0(기본)이면 모델 파일이 없을 때처럼 NotConfigured다.
+    /// 차례는 실제 탐지기처럼 두 번째 응답부터 센다(4면 1·5·9…번째, custom의 0·2·4…와 안 겹친다).
+    /// 쉰 차례는 Skipped이고, 넘겨받은 결과 중 횡단보도 모델 결과는 뺀다. 모델이 없을 때도 뺀다.
+    /// </summary>
+    public int CrosswalkEveryCycles { get; set; }
+    private const int CrosswalkCycleOffset = 1; // CameraObjectDetector.CrosswalkCycleOffset과 같다
+
+    private bool customSkipped, crosswalkSkipped; // 이번 응답에서 돌지 않은 모델. 그 모델의 결과는 없다
+
     /// <summary>받아들인 요청 수. 요청 시점을 검증할 때 쓴다.</summary>
     public int RequestCount { get; private set; }
 
@@ -68,12 +78,14 @@ public class FakeDetector : IObjectDetector
         if (!pendingFrameId.HasValue) throw new InvalidOperationException("응답할 탐지 요청이 없다.");
 
         results.Clear();
-        bool customSkipped = FillModelStatuses(status);
+        FillModelStatuses(status);
         if (status != DetectionStatus.Failed)
         {
             foreach (DetectionResult result in frameResults)
             {
-                if (customSkipped && result.ModelKey == ModelKeys.Custom) continue; // 돌지 않은 모델의 결과는 없다
+                // 돌지 않은 모델의 결과는 없다
+                if (customSkipped && result.ModelKey == ModelKeys.Custom) continue;
+                if (crosswalkSkipped && result.ModelKey == ModelKeys.Crosswalk) continue;
                 results.Add(result);
             }
         }
@@ -98,36 +110,49 @@ public class FakeDetector : IObjectDetector
         }
     }
 
-    // custom을 쉰 Success 응답이면 true를 돌려준다.
-    private bool FillModelStatuses(DetectionStatus status)
+    // 모델마다 상태를 채우고, 이번 응답에서 돌지 않은 모델(customSkipped, crosswalkSkipped)을 정한다.
+    private void FillModelStatuses(DetectionStatus status)
     {
         modelStatuses.Clear();
+        customSkipped = false;
+        crosswalkSkipped = false;
         if (status == DetectionStatus.Failed)
         {
             modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
             modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
             modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Failed;
-            return false;
+            return;
         }
-        // A-20: 가짜 탐지기에는 횡단보도 모델이 없다. 실제 탐지기에서 모델 파일이 없을 때와 같다.
-        modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured;
 
+        int cycle = modelCycleCount++;
         modelStatuses[ModelKeys.Stock] = ModelRunStatus.Succeeded;
-        bool customTurn = CameraObjectDetector.ShouldRunCustom(modelCycleCount++, CustomEveryCycles);
 
+        if (CrosswalkEveryCycles <= 0)
+        {
+            // A-20: 기본은 횡단보도 모델이 없다. 실제 탐지기에서 모델 파일이 없을 때(iOS 등)와 같다.
+            modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured;
+            crosswalkSkipped = true;
+        }
+        else
+        {
+            crosswalkSkipped = !CameraObjectDetector.ShouldRunEvery(cycle, CrosswalkEveryCycles, CrosswalkCycleOffset);
+            modelStatuses[ModelKeys.Crosswalk] = crosswalkSkipped ? ModelRunStatus.Skipped : ModelRunStatus.Succeeded;
+        }
+
+        bool customTurn = CameraObjectDetector.ShouldRunCustom(cycle, CustomEveryCycles);
         if (status == DetectionStatus.PartialFailure)
         {
             modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
-            return false;
+            return;
         }
         if (!customTurn)
         {
             // 실제 탐지기처럼 custom 모델이 없어도 쉰 차례는 Skipped다.
             modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
-            return true;
+            customSkipped = true;
+            return;
         }
         modelStatuses[ModelKeys.Custom] = CustomModelConfigured ? ModelRunStatus.Succeeded : ModelRunStatus.NotConfigured;
-        return false;
     }
 }
 #endif

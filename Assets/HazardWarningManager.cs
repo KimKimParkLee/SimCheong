@@ -48,32 +48,60 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     void Start()
     {
         worldTracker = onDeviceDetector.GetWorldTracker();
-        publisher.HazardChanged += LogImminentStart;
+        publisher.HazardChanged += LogHazardStart;
     }
 
     void OnDestroy()
     {
-        publisher.HazardChanged -= LogImminentStart;
+        publisher.HazardChanged -= LogHazardStart;
     }
 
     // #145: 위험이 시작되는 순간마다 근거를 한 줄 남긴다. 5초마다 남기는 진단 줄은 배치된 트랙 3개만 보여서
     // 헛경고 순간을 놓쳤다(11/11 실외 "바로 앞" 13번 중 10번). 주차된 차를 움직이는 차로 보는 기준을 이 줄로 정한다.
-    private void LogImminentStart(HazardEvent e)
+    // #202: 횡단보도 주의가 시작되는 순간도 남긴다. 몇 m에서 알렸는지, 같은 횡단보도를 또 알렸는지 걷기 로그로 본다.
+    private void LogHazardStart(HazardEvent e)
     {
-        if (!logDiagnostics || worldTracker == null || !IsImminentStart(e)) return;
+        if (!logDiagnostics || worldTracker == null) return;
+        bool crosswalk = IsCrosswalkStart(e);
+        if (!crosswalk && !IsImminentStart(e)) return;
 
         WorldTrack track = null;
         foreach (WorldTrack t in worldTracker.GetAllTracks())
         {
             if (t.id == e.TrackId) { track = t; break; }
         }
-        Debug.Log(FormatImminentStart(e, track, Time.realtimeSinceStartup));
+        float now = Time.realtimeSinceStartup;
+        Debug.Log(crosswalk ? FormatCrosswalkStart(e, track, now) : FormatImminentStart(e, track, now));
     }
 
     /// <summary>위험(Imminent)이 새로 시작된 이벤트인지. 위험이 이어지는 동안의 값 갱신은 아니다.</summary>
     public static bool IsImminentStart(in HazardEvent e)
     {
         return e.Level == HazardLevel.Imminent && (e.Change == HazardChange.Raised || e.PreviousLevel != HazardLevel.Imminent);
+    }
+
+    /// <summary>횡단보도 주의가 새로 시작된 이벤트인지(#202). 같은 트랙이 복도를 나갔다가 다시 들어와도 시작으로 센다.</summary>
+    public static bool IsCrosswalkStart(in HazardEvent e)
+    {
+        return e.Label == DetectionLabels.Crosswalk && e.Change == HazardChange.Raised;
+    }
+
+    // 예: [B 횡단보도] crosswalk#41 주의 시작 거리 4.8m 방향 3° 근거 Observed | 관측 4번 위치 확정 아님 마지막 관측 0.6초 전
+    /// <summary>횡단보도 주의 시작 한 줄(#202). track이 없으면 이벤트 값만 남긴다. now는 트래커와 같은 실제 시간(초)이다.</summary>
+    public static string FormatCrosswalkStart(in HazardEvent e, WorldTrack track, float now)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"[B 횡단보도] {e.Label}#{e.TrackId} 주의 시작");
+        sb.Append(e.DistanceMeters.HasValue ? $" 거리 {e.DistanceMeters.Value:F1}m" : " 거리 ?");
+        sb.Append(e.BearingDegrees.HasValue ? $" 방향 {e.BearingDegrees.Value:F0}°" : " 방향 ?");
+        sb.Append($" 근거 {e.Evidence}");
+        if (track == null)
+        {
+            sb.Append(" | 트랙 없음");
+            return sb.ToString();
+        }
+        sb.Append($" | 관측 {track.hitCount}번 위치 {(track.positionConfirmed ? "확정" : "확정 아님")} 마지막 관측 {now - track.lastUpdateTime:F1}초 전");
+        return sb.ToString();
     }
 
     // 예: [B 위험 시작] car#57 근거 Observed 거리 2.1m 방향 -12° 다가옴 0.8m/s | 트랙 Confirmed 속도 1.8m/s 멈춤 0회(정지 아님) 관측 4번 이력 5개 이동 2.3m 위치-측정 0.4m 마지막 관측 0.3초 전
@@ -159,6 +187,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
 
         publisher.ObservedMaxAgeSeconds = worldTracker.StillLostTimeoutSeconds;
         publisher.CustomObservedMaxAgeSeconds = worldTracker.CustomStillLostTimeoutSeconds;
+        publisher.CrosswalkObservedMaxAgeSeconds = worldTracker.CrosswalkStillLostTimeoutSeconds;
         publisher.Tick(
             worldTracker.GetAllTracks(),
             geoAnchorController.PlayerTransform,
@@ -232,7 +261,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         return sb.ToString();
     }
 
-    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1·평면 0)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
+    // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 아래 잘림 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1·평면 0)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
     // 배치된 트랙은 앞·옆 거리를 같이 남긴다. 복도는 앞 0~hallwayLength, 옆 ±hallwayHalfWidth다.
     private void LogDiagnostics()
     {
@@ -265,7 +294,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         sb.Append($"프레임 {d.Frames}(실패 {d.FailedFrames}, 트래킹 끊김 {d.TrackingLostFrames}) 탐지 {d.Results} → 대상 {s.Relevant}");
         // #155: 허공 중 "가파름"은 아래를 충분히 봤는데도 안 맞은 샘플이다. 많으면 지도 지형이 실제 땅과 어긋났다.
         // #155 2단계: 허공 중 "평면"은 지형 대신 바닥 높이 평면으로 위치를 찾은 샘플이다.
-        sb.Append($" → 크기 {s.BoxSize}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
+        sb.Append($" → 크기 {s.BoxSize}, 아래 잘림 {s.EdgeHidden}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
         sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, 가까움 {s.TooNear} → 추적 {s.Accepted}");
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");

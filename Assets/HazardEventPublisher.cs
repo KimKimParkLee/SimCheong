@@ -27,6 +27,10 @@ public class HazardEventPublisher : IHazardEventSource
     // ObservedMaxAgeSeconds보다 짧게 쓰지는 않는다. HazardWarningManager가 WorldTracker.CustomStillLostTimeoutSeconds로 채운다.
     public float CustomObservedMaxAgeSeconds { get; set; } = 3f;
 
+    // #202: 횡단보도는 횡단보도 모델이 돈 프레임에만 관측된다(4주기에 한 번). custom과 같은 이유로 그 간격에 맞춘다.
+    // HazardWarningManager가 WorldTracker.CrosswalkStillLostTimeoutSeconds로 채운다.
+    public float CrosswalkObservedMaxAgeSeconds { get; set; } = 3f;
+
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly HashSet<int> trackIdsThisTick = new HashSet<int>();
     private readonly List<int> idsToClear = new List<int>();
@@ -176,7 +180,9 @@ public class HazardEventPublisher : IHazardEventSource
         if (track.state == WorldTrackState.Lost) return track.BehavesStatic || WorldTracker.IsNearParkedSpot(track) ? HazardEvidence.Lost : HazardEvidence.Predicted;
         float maxAge = DetectionFrameProcessor.IsCustomModelLabel(track.label)
             ? Mathf.Max(ObservedMaxAgeSeconds, CustomObservedMaxAgeSeconds)
-            : ObservedMaxAgeSeconds;
+            : track.label == DetectionLabels.Crosswalk
+                ? Mathf.Max(ObservedMaxAgeSeconds, CrosswalkObservedMaxAgeSeconds)
+                : ObservedMaxAgeSeconds;
         return now - track.lastUpdateTime > maxAge ? HazardEvidence.Lost : HazardEvidence.Observed;
     }
 
