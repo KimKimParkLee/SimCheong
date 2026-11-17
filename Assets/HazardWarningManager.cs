@@ -27,6 +27,12 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     private double nextDiagnosticsTime;
     private readonly StringBuilder diagnosticsText = new StringBuilder();
 
+    // #132: 서 있는 사람의 거리와 멈춤·이동 판정이 흔들리는지 1초마다 본다. [B 진단]은 5초마다 배치된 트랙 3개만 보여서
+    // 11/17 줄자로 2·4·6m에 사람을 세운 실측에서 위치마다 1~2줄밖에 안 남았다. 사용자에게 가장 가까운 사람 트랙 하나만 남긴다.
+    [SerializeField] private float personLogIntervalSeconds = 1f;
+    [SerializeField] private float personLogMaxDistance = 8f;
+    private double nextPersonLogTime;
+
     // HazardPresenter가 이 컴포넌트의 Awake보다 먼저 구독할 수 있어서 처음부터 만들어 둔다.
     private readonly HazardEventPublisher publisher = new HazardEventPublisher();
     private WorldTracker worldTracker;
@@ -164,6 +170,66 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             realtimeNow,
             onDeviceDetector.IsInputStale(realtimeNow),
             ArTrackingMonitor.IsTrackingLost);
+
+        if (logDiagnostics && realtimeNow >= nextPersonLogTime)
+        {
+            nextPersonLogTime = realtimeNow + personLogIntervalSeconds;
+            LogNearestPerson((float)realtimeNow);
+        }
+    }
+
+    // #132: 가장 가까운 사람 트랙 하나를 [B 사람] 한 줄로 남긴다. 판정이 끝난 뒤라 경고 단계도 같이 적는다.
+    private void LogNearestPerson(float now)
+    {
+        Transform player = geoAnchorController.PlayerTransform;
+        if (player == null || worldTracker == null) return;
+
+        WorldTrack nearest = FindNearestPerson(worldTracker.GetAllTracks(), player.position, personLogMaxDistance);
+        if (nearest == null) return;
+
+        HazardLevel level = HazardLevel.None;
+        foreach (HazardEvent e in publisher.ActiveHazards)
+        {
+            if (e.TrackId == nearest.id) { level = e.Level; break; }
+        }
+        Debug.Log(FormatNearestPerson(nearest, player.position, player.forward, level, now));
+    }
+
+    /// <summary>사용자에게서 maxDistance 안에 있는 사람 트랙 중 가장 가까운 것. 없으면 null이다(#132).</summary>
+    public static WorldTrack FindNearestPerson(IEnumerable<WorldTrack> tracks, Vector3 playerPosition, float maxDistance)
+    {
+        WorldTrack nearest = null;
+        float best = maxDistance;
+        foreach (WorldTrack t in tracks)
+        {
+            if (t.label != DetectionLabels.Person) continue;
+            float distance = HorizontalDistance(t.position, playerPosition);
+            if (distance > best) continue;
+            best = distance;
+            nearest = t;
+        }
+        return nearest;
+    }
+
+    // 예: [B 사람] person#110 거리 4.3m(측정 4.5m) 앞 4.3 옆 -0.1m 측정 위치 (4.9, -12.2) 상태 Confirmed 멈춤 3회(정지) 속도 0.2m/s 마지막 관측 0.3초 전 경고 Caution
+    // 거리는 스무딩된 트랙 위치, 측정은 스무딩 전 마지막 관측까지다. 측정 위치가 제자리에서 얼마나 흔들리는지, 멈춤·이동이 오가는지 본다.
+    public static string FormatNearestPerson(WorldTrack t, Vector3 playerPosition, Vector3 playerForward, HazardLevel level, float now)
+    {
+        Vector3 forward = playerForward;
+        forward.y = 0f;
+        forward = forward.sqrMagnitude > 1e-6f ? forward.normalized : Vector3.forward;
+        Vector3 right = new Vector3(forward.z, 0f, -forward.x);
+        Vector3 offset = t.position - playerPosition;
+        offset.y = 0f;
+        Vector3 velocity = t.velocity;
+        velocity.y = 0f;
+
+        var sb = new StringBuilder();
+        sb.Append($"[B 사람] {t.label}#{t.id} 거리 {offset.magnitude:F1}m(측정 {HorizontalDistance(t.lastMeasuredPosition, playerPosition):F1}m)");
+        sb.Append($" 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m 측정 위치 ({t.lastMeasuredPosition.x:F1}, {t.lastMeasuredPosition.z:F1})");
+        sb.Append($" 상태 {t.state} 멈춤 {t.stillFrameCount}회({(t.BehavesStatic ? "정지" : "정지 아님")}) 속도 {velocity.magnitude:F1}m/s");
+        sb.Append($" 마지막 관측 {now - t.lastUpdateTime:F1}초 전 경고 {level}");
+        return sb.ToString();
     }
 
     // 예: [B 진단] 프레임 3(실패 0, 트래킹 끊김 0) 탐지 5 → 대상 2 → 크기 0, 지면 없음 2(샘플 벽 6·허공 2(가파름 1·평면 0)·광선 0), 엇갈림 0, 멂 0, 가까움 0 → 추적 0 | 트랙 임시 0·확정 0·Lost 0·배치 0 | 위험 0·주의 0·Stale 0
