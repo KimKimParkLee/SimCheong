@@ -40,9 +40,13 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         "Kickboard", "Person", "Pillar", "Stairs"
     };
 
+    // A-20: 횡단보도 모델은 한 종류만 학습했다.
+    private static readonly string[] crosswalkLabels = { "Crosswalk" };
+
     [SerializeField] private ARCameraManager cameraManager;
     [SerializeField] private float stockConfThreshold = 0.7f;
     [SerializeField] private float customConfThreshold = 0.5f;
+    [SerializeField] private float crosswalkConfThreshold = 0.5f;
 
     [Header("B-11 비동기 추론")]
     [SerializeField] private bool asyncInference = true; // 끄면 예전처럼 TryRequest 안에서 추론까지 끝낸다 (탐지마다 앱이 멈춘다)
@@ -52,6 +56,12 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     // 킥보드 말고는 움직이지 않는다. 계단·구멍은 놓치면 위험해서 2보다 늘리지 않기로 했다(찬빈 11/9 공지). 사람·차는 stock이 매 주기 잡는다.
     // 건너뛴 주기의 custom 상태는 Skipped다. B는 custom 물체를 custom이 돈 주기 기준으로 기다린다.
     [SerializeField, Min(1)] private int customEveryCycles = 2;
+
+    // A-20: 횡단보도 모델은 더 드물게 돌린다. 횡단보도는 움직이지 않고, 걸어서 다가가는 몇 초 동안 한 번만 잡으면 된다.
+    // custom이 쉬는 주기(offset 1)에 돌려서 한 주기에 모델이 셋 다 돌지 않게 한다. 셋이 같이 돌면 그 주기의 차 경고가 가장 늦어진다.
+    [SerializeField, Min(1)] private int crosswalkEveryCycles = 4;
+    private const int CrosswalkCycleOffset = 1;
+    private int crosswalkRuns; // 로그를 처음 몇 번과 가끔만 남기려고 센다
 
     [Header("A-8 캡처 시점 투영 (폰 확인 전까지 꺼 둠)")]
     [SerializeField] private bool useCapturedProjection = false;
@@ -73,7 +83,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     // 이번 주기의 단계별 시각. 추론까지 간 주기만 보고한다 (OnDeviceDetector도 캡처 실패 때는 보고하지 않았다).
     private bool warmUpDone;
     private bool ranModels;
-    private float cycleStart, preprocessEnd, stockEnd, customEnd;
+    private float cycleStart, preprocessEnd, stockEnd, customEnd, crosswalkEnd;
     private int modelCycleCount; // 모델까지 돈 주기 수. custom을 돌릴 차례를 정한다
 
     // 워밍업 중에 같은 Worker로 추론하면 안 되므로 끝날 때까지 준비되지 않은 것으로 본다.
@@ -161,7 +171,8 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         float preprocess = (preprocessEnd - cycleStart) * 1000f;
         float stock = (stockEnd - preprocessEnd) * 1000f;
         float custom = (customEnd - stockEnd) * 1000f;
-        float postprocess = (end - customEnd) * 1000f;
+        // A-20: 횡단보도 추론 시간은 후처리에 넣지 않는다(최적화 전후 비교표가 이 칸을 읽는다). 따로 [A 횡단보도] 로그로 남긴다.
+        float postprocess = (end - crosswalkEnd) * 1000f;
         float total = (end - cycleStart) * 1000f;
         PerformanceHUD.Instance?.ReportTiming(preprocess, stock, custom, postprocess, total);
         MetricsLogger.ReportDetection(preprocess, stock, custom, postprocess, total);
@@ -186,12 +197,19 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         {
             ranModels = true;
             preprocessEnd = Time.realtimeSinceStartup;
-            bool runCustom = ShouldRunCustom(modelCycleCount++, customEveryCycles);
-            RunModel(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, false);
+            int cycleIndex = modelCycleCount++;
+            bool runCustom = ShouldRunCustom(cycleIndex, customEveryCycles);
+            bool runCrosswalk = ShouldRunEvery(cycleIndex, crosswalkEveryCycles, CrosswalkCycleOffset);
+            RunModel(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, ModelSlot.Stock);
             stockEnd = Time.realtimeSinceStartup;
-            if (runCustom) RunModel(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+            if (runCustom) RunModel(cycle, ModelKeys.Custom, customLabels, customConfThreshold, ModelSlot.Custom);
             else modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
             customEnd = Time.realtimeSinceStartup;
+            if (!CoreMLBridge.IsConfigured(ModelSlot.Crosswalk)) { modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured; runCrosswalk = false; }
+            else if (runCrosswalk) RunModel(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
+            else modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
+            crosswalkEnd = Time.realtimeSinceStartup;
+            if (runCrosswalk) LogCrosswalkRun(customEnd, crosswalkEnd);
         }
         else
         {
@@ -210,12 +228,20 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             {
                 ranModels = true;
                 preprocessEnd = Time.realtimeSinceStartup;
-                bool runCustom = ShouldRunCustom(modelCycleCount++, customEveryCycles);
-                yield return RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, false);
+                int cycleIndex = modelCycleCount++;
+                bool runCustom = ShouldRunCustom(cycleIndex, customEveryCycles);
+                bool runCrosswalk = ShouldRunEvery(cycleIndex, crosswalkEveryCycles, CrosswalkCycleOffset);
+                yield return RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, ModelSlot.Stock);
                 stockEnd = Time.realtimeSinceStartup;
-                if (runCustom) yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, true);
+                if (runCustom) yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, ModelSlot.Custom);
                 else modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
                 customEnd = Time.realtimeSinceStartup;
+                // 모델 파일이 없으면(iOS 포함) 돌리지 않고 바로 NotConfigured다. 없는 모델에 코루틴을 넘기면 그것만으로 한 프레임을 기다렸다(Buddy3 19~37ms).
+                if (!CoreMLBridge.IsConfigured(ModelSlot.Crosswalk)) { modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured; runCrosswalk = false; }
+                else if (runCrosswalk) yield return RunModelAsync(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
+                else modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
+                crosswalkEnd = Time.realtimeSinceStartup;
+                if (runCrosswalk) LogCrosswalkRun(customEnd, crosswalkEnd);
             }
             else
             {
@@ -232,9 +258,28 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     }
 
     /// <summary>모델까지 돈 cycleIndex번째(0부터) 주기에 custom을 돌릴지. 첫 주기는 항상 돌린다.</summary>
-    public static bool ShouldRunCustom(int cycleIndex, int everyCycles)
+    public static bool ShouldRunCustom(int cycleIndex, int everyCycles) => ShouldRunEvery(cycleIndex, everyCycles, 0);
+
+    /// <summary>
+    /// everyCycles 주기마다 한 번, cycleIndex % everyCycles == offset인 주기에 돌릴지(A-20).
+    /// offset을 다르게 주면 여러 모델이 같은 주기에 몰리지 않는다. everyCycles가 1 이하면 매 주기다.
+    /// </summary>
+    public static bool ShouldRunEvery(int cycleIndex, int everyCycles, int offset)
     {
-        return everyCycles <= 1 || cycleIndex % everyCycles == 0;
+        if (everyCycles <= 1) return true;
+        int phase = ((offset % everyCycles) + everyCycles) % everyCycles;
+        return cycleIndex % everyCycles == phase;
+    }
+
+    // A-20: 횡단보도 모델이 돈 주기에 시간과 상자 수를 남긴다. 탐지 주기가 얼마나 늘었는지 폰에서 보려고 처음 몇 번과 가끔만 남긴다.
+    private void LogCrosswalkRun(float startedAt, float endedAt)
+    {
+        crosswalkRuns++;
+        if (crosswalkRuns > 5 && crosswalkRuns % 20 != 0) return;
+        modelStatuses.TryGetValue(ModelKeys.Crosswalk, out ModelRunStatus status);
+        int boxes = 0;
+        foreach (DetectionResult r in results) if (r.ModelKey == ModelKeys.Crosswalk) boxes++;
+        Debug.Log($"[A 횡단보도] {status} 추론 {(endedAt - startedAt) * 1000f:F0} ms, 상자 {boxes}개 ({crosswalkRuns}번째)");
     }
 
     private CycleInput BeginCycle()
@@ -272,6 +317,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     {
         modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
         modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
+        modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Failed;
     }
 
     private DetectionFrame EndCycle(long frameId, in CycleInput cycle)
@@ -280,13 +326,13 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         return new DetectionFrame(frameId, cycle.CapturedAt, Time.realtimeSinceStartupAsDouble, cycle.ImageSize, status, results, modelStatuses, cycle.Projection);
     }
 
-    private void RunModel(in CycleInput cycle, string modelKey, string[] labels, float threshold, bool isCustom)
+    private void RunModel(in CycleInput cycle, string modelKey, string[] labels, float threshold, ModelSlot slot)
     {
         ModelRunStatus status;
         float[] output = null;
         try
         {
-            status = CoreMLBridge.Run(cycle.Input, ModelInputSize, ModelInputSize, isCustom, out output);
+            status = CoreMLBridge.Run(cycle.Input, ModelInputSize, ModelInputSize, slot, out output);
         }
         catch (Exception e)
         {
@@ -297,13 +343,13 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     }
 
     // 추론 중 예외가 나도 이 모델만 Failed로 하고 주기는 끝까지 간다. yield는 try/catch 안에 둘 수 없어서 한 단계씩 직접 돌린다.
-    private IEnumerator RunModelAsync(CycleInput cycle, string modelKey, string[] labels, float threshold, bool isCustom)
+    private IEnumerator RunModelAsync(CycleInput cycle, string modelKey, string[] labels, float threshold, ModelSlot slot)
     {
         var run = new SentisDetector.AsyncResult();
         IEnumerator steps = null;
         try
         {
-            steps = CoreMLBridge.RunAsync(cycle.Input, ModelInputSize, ModelInputSize, isCustom, run);
+            steps = CoreMLBridge.RunAsync(cycle.Input, ModelInputSize, ModelInputSize, slot, run);
         }
         catch (Exception e)
         {

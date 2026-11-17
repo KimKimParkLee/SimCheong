@@ -247,6 +247,34 @@ public class DetectionMappingTests
         }
     }
 
+    // A-20: 횡단보도는 4주기에 한 번, custom이 쉬는 주기(offset 1)에 돈다. 한 주기에 세 모델이 같이 돌지 않는다.
+    [Test]
+    public void ShouldRunEvery_CrosswalkNeverSharesCycleWithCustom()
+    {
+        var crosswalkCycles = new System.Collections.Generic.List<int>();
+        for (int i = 0; i < 16; i++)
+        {
+            bool custom = CameraObjectDetector.ShouldRunCustom(i, 2);
+            bool crosswalk = CameraObjectDetector.ShouldRunEvery(i, 4, 1);
+            Assert.That(custom && crosswalk, Is.False, $"{i}번째 주기에 세 모델이 같이 돔");
+            if (crosswalk) crosswalkCycles.Add(i);
+        }
+        Assert.That(crosswalkCycles, Is.EqualTo(new[] { 1, 5, 9, 13 }));
+        Assert.That(CameraObjectDetector.ShouldRunEvery(3, 1, 1), Is.True, "1 이하면 매 주기 돈다");
+        Assert.That(CameraObjectDetector.ShouldRunEvery(3, 4, -1), Is.True, "음수 offset은 everyCycles 안으로 돌린다");
+    }
+
+    // A-20: iOS 네이티브 브리지는 stock·custom만 돌린다. 횡단보도는 iOS에서 NotConfigured다.
+    [Test]
+    public void IosNativeBridge_DoesNotRunCrosswalk()
+    {
+        Assert.That(CoreMLBridge.IsOnIosNativeBridge(ModelSlot.Stock), Is.True);
+        Assert.That(CoreMLBridge.IsOnIosNativeBridge(ModelSlot.Custom), Is.True);
+        Assert.That(CoreMLBridge.IsOnIosNativeBridge(ModelSlot.Crosswalk), Is.False);
+        Assert.That(CoreMLBridge.IsConfigured(ModelSlot.Stock), Is.True);
+        Assert.That(CoreMLBridge.IsConfigured(ModelSlot.Crosswalk), Is.EqualTo(SentisDetector.IsCrosswalkLoaded), "에디터는 모델 파일이 있을 때만 횡단보도를 돌린다");
+    }
+
     [Test]
     public void DecideStatus_NoModelRanIsFailed()
     {
@@ -269,6 +297,7 @@ public class DetectionMappingTests
                 Assert.That(frame.Results, Is.Empty);
                 Assert.That(frame.ModelStatuses[ModelKeys.Stock], Is.EqualTo(ModelRunStatus.Failed));
                 Assert.That(frame.ModelStatuses[ModelKeys.Custom], Is.EqualTo(ModelRunStatus.Failed));
+                Assert.That(frame.ModelStatuses[ModelKeys.Crosswalk], Is.EqualTo(ModelRunStatus.Failed));
                 Assert.That(frame.CapturedAtSeconds, Is.GreaterThan(0d));
                 Assert.That(detector.TryRequest(8), Is.False, "처리 중에는 다음 요청을 받지 않는다");
             };

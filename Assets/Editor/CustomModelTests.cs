@@ -77,6 +77,35 @@ public class CustomModelTests
         Assert.That(people, Is.GreaterThanOrEqualTo(1), "워밍업 뒤 진짜 입력에서 사람을 못 찾음");
     }
 
+    // A-20: 횡단보도 모델 파일이 없으면 NotConfigured이고 다른 두 모델은 그대로 돈다.
+    // 파일이 있으면 stock과 같은 입력 크기에 1x300x6, 클래스는 0(crosswalk)만 나온다.
+    [Test]
+    public void CrosswalkModel_IsNotConfiguredWhenMissing_OrOneClassWhenPresent()
+    {
+        byte[] input = LoadInput();
+        ModelRunStatus status = CoreMLBridge.Run(input, InputSize, InputSize, ModelSlot.Crosswalk, out float[] output);
+        var asyncResult = new SentisDetector.AsyncResult();
+        System.Collections.IEnumerator run = SentisDetector.RunAsync(input, ModelSlot.Crosswalk, asyncResult);
+        while (run.MoveNext()) { }
+
+        if (!SentisDetector.IsCrosswalkLoaded)
+        {
+            Assert.That(status, Is.EqualTo(ModelRunStatus.NotConfigured));
+            Assert.That(output, Is.Null);
+            Assert.That(asyncResult.Status, Is.EqualTo(ModelRunStatus.NotConfigured));
+        }
+        else
+        {
+            Assert.That(status, Is.EqualTo(ModelRunStatus.Succeeded));
+            Assert.That(output.Length, Is.EqualTo(300 * 6));
+            for (int i = 0; i < output.Length; i += 6) Assert.That(Mathf.RoundToInt(output[i + 5]), Is.EqualTo(0));
+            Assert.That(asyncResult.Status, Is.EqualTo(ModelRunStatus.Succeeded));
+        }
+
+        Assert.That(CoreMLBridge.Run(input, InputSize, InputSize, ModelSlot.Stock, out _), Is.EqualTo(ModelRunStatus.Succeeded), "횡단보도와 상관없이 stock은 돈다");
+        Assert.That(CoreMLBridge.Run(input, InputSize, InputSize, ModelSlot.Custom, out _), Is.EqualTo(ModelRunStatus.Succeeded), "횡단보도와 상관없이 custom은 돈다");
+    }
+
     // B-11: 비동기 추론도 동기 추론과 같은 결과를 내야 한다. 폰에서 멈춤이 사라지는지는 폰에서만 알 수 있다.
     [TestCase(false)]
     [TestCase(true)]
