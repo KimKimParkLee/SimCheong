@@ -267,9 +267,17 @@ public class GeoAnchorPhaseTests
         step.Invoke(controller, new object[] { 30f });
         Assert.AreEqual(1.3f, controller.CurrentEyeHeight, 0.01f);
 
+        phone = 2.1f; // #185: 11/17 걷기에서 오르막 아래쪽 옛 평면이 뽑혔을 때 값. 손에 든 폰으로는 너무 높다
+        step.Invoke(controller, new object[] { 30f });
+        Assert.AreEqual(1.3f, controller.CurrentEyeHeight, 0.01f, "높게 틀린 값은 거리를 길게 만들어 쓰지 않는다.");
+
         phone = null; // 평면이 잠깐 안 보임
         step.Invoke(controller, new object[] { 30f });
         Assert.AreEqual(1.3f, controller.CurrentEyeHeight, 0.01f, "한 번 잰 폰 높이는 유지한다.");
+
+        phone = 1.65f; // 키 큰 사람이 눈높이로 든 폰
+        step.Invoke(controller, new object[] { 30f });
+        Assert.AreEqual(1.65f, controller.CurrentEyeHeight, 0.01f);
     }
 
     [Test]
