@@ -61,6 +61,21 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(expected, tracker.GetAllTracks().Count == 1);
     }
 
+    // #145: 차량 트랙의 관측 기록에 탐지 상자와 받아들인 바닥 광선 거리(중앙값)가 들어간다.
+    [Test]
+    public void VehicleObservationRecordsBoxAndRange()
+    {
+        var bounds = new Rect(0.31f, 0.40f, 0.43f, 0.22f);
+        EnqueueDistances(7f, 7.2f, 7.1f, 7.4f);
+
+        Process(Stock(DetectionLabels.Car, bounds));
+
+        WorldTrack track = tracker.GetAllTracks()[0];
+        Assert.AreEqual(1, track.measuredHistoryBoxes.Count);
+        Assert.AreEqual(bounds, track.measuredHistoryBoxes[0]);
+        Assert.AreEqual(7.2f, track.measuredHistoryRanges[0], Tolerance, "샘플 4개 중 가운데 둘의 먼 쪽");
+    }
+
     [Test]
     public void HugeBoxIsIgnored()
     {

@@ -67,6 +67,25 @@ public class WorldTrackerTests
         Assert.That(history[history.Count - 1].magnitude, Is.LessThan(history[0].magnitude - 0.2f));
     }
 
+    // #145: 차량 관측 기록에 상자와 거리를 위치와 같은 순서로 남기고, 오래된 것은 같이 버린다.
+    [Test]
+    public void VehicleMeasurementKeepsBoxAndRangeInStep()
+    {
+        for (int i = 0; i < 7; i++)
+        {
+            tracker.Update("car", new Vector3(0f, 0f, 10f - i * 0.1f), false, Vector3.zero, 0f, new Rect(0.1f * i, 0.4f, 0.2f, 0.2f), 10f - i * 0.1f);
+            now += InferInterval;
+        }
+
+        WorldTrack track = SingleTrack();
+        Assert.AreEqual(track.measuredHistory.Count, track.measuredHistoryBoxes.Count);
+        Assert.AreEqual(track.measuredHistory.Count, track.measuredHistoryRanges.Count);
+        Assert.AreEqual(5, track.measuredHistory.Count);
+        Assert.AreEqual(0.6f, track.measuredHistoryBoxes[4].x, 1e-5f, "마지막 관측의 상자");
+        Assert.AreEqual(9.4f, track.measuredHistoryRanges[4], 1e-5f);
+        Assert.AreEqual(0.2f, track.measuredHistoryBoxes[0].x, 1e-5f, "오래된 두 개는 같이 버린다");
+    }
+
     [Test]
     public void VehicleVelocityMatchesActualSpeed()
     {
