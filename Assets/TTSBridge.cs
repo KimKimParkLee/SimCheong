@@ -146,6 +146,11 @@ public static class TTSBridge
     {
         EnsurePump();
         bool interrupt = priority == Priority.Urgent;
+#if !UNITY_EDITOR && (UNITY_IOS || UNITY_ANDROID)
+        // 걷기 로그로 안내 음성 개수를 세려고 폰에서도 말할 때마다 한 줄 남긴다(찬빈 11/17 (3), 규민 부탁).
+        // 형식: [TTS] (Urgent) 문구. 에디터는 아래 "에디터 시뮬레이션" 줄이 같은 역할을 한다.
+        Debug.Log($"[TTS] ({priority}) {text}");
+#endif
 #if UNITY_IOS && !UNITY_EDITOR
         if (!callbackRegistered)
         {

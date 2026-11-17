@@ -105,7 +105,7 @@ public class GroundPlaneHeight : MonoBehaviour
         }
         loggedOff = false;
 
-        CollectSamples();
+        CollectSamples(arCameraManager.transform.position);
         float cameraY = arCameraManager.transform.position.y;
         arCameraY = cameraY;
         groundY = GroundHeightEstimator.TryPick(samples, cameraY, out float y, out lastUsableCount) ? y : (float?)null;
@@ -129,10 +129,11 @@ public class GroundPlaneHeight : MonoBehaviour
         return $"[A 바닥] 평면 {planeCount}개(쓸 만한 수평 {usableCount}) {body}";
     }
 
-    private void CollectSamples()
+    private void CollectSamples(Vector3 cameraPosition)
     {
         samples.Clear();
         lastPlaneCount = 0;
+        var cameraXZ = new Vector2(cameraPosition.x, cameraPosition.z);
         foreach (ARPlane plane in planeManager.trackables)
         {
             lastPlaneCount++;
@@ -141,8 +142,28 @@ public class GroundPlaneHeight : MonoBehaviour
                 plane.transform.position.y,
                 plane.size.x * plane.size.y,
                 plane.alignment == PlaneAlignment.HorizontalUp,
-                plane.trackingState == TrackingState.Tracking));
+                plane.trackingState == TrackingState.Tracking,
+                HorizontalDistanceTo(plane, cameraXZ)));
         }
+    }
+
+    // 카메라에서 평면 가장자리까지 수평 거리(m). 카메라가 평면 위(경계 안)에 있으면 0이다(#185).
+    private readonly List<Vector2> boundaryXZ = new List<Vector2>();
+    private float HorizontalDistanceTo(ARPlane plane, Vector2 cameraXZ)
+    {
+        boundaryXZ.Clear();
+        var boundary = plane.boundary; // 평면 좌표(x, z)
+        for (int i = 0; i < boundary.Length; i++)
+        {
+            Vector3 world = plane.transform.TransformPoint(new Vector3(boundary[i].x, 0f, boundary[i].y));
+            boundaryXZ.Add(new Vector2(world.x, world.z));
+        }
+        if (boundaryXZ.Count < 3)
+        {
+            Vector3 c = plane.transform.position;
+            return Vector2.Distance(cameraXZ, new Vector2(c.x, c.z));
+        }
+        return GroundHeightEstimator.HorizontalDistance(cameraXZ, boundaryXZ);
     }
 
     private void LogOffOnce()
@@ -164,6 +185,16 @@ public static class GroundHeightEstimator
     public const float MinCameraHeight = 0.5f;
     /// <summary>폰을 든 손은 바닥에서 이보다 높지 않다(m). 이보다 먼 평면은 낮은 층·잘못 잡힌 평면이다.</summary>
     public const float MaxCameraHeight = 2.5f;
+    /// <summary>
+    /// 카메라와 수평으로 이보다 먼 평면은 쓰지 않는다(m, #185). AR은 지나온 평면도 세션 내내 들고 있어서,
+    /// 오르막을 걸으면 아래쪽 옛 평면이 뽑혀 폰 높이가 2m 넘게 나왔다(11/17 걷기).
+    /// </summary>
+    public const float MaxHorizontalDistance = 3f;
+    /// <summary>
+    /// 수평 거리가 가장 가까운 평면과 이만큼 안쪽이면 같이 "발밑"으로 보고, 그중 가장 낮은 것을 고른다(m).
+    /// 탁자·벤치가 카메라 바로 아래 있고 바닥도 둘러싸고 있을 때 바닥을 고르기 위해서다.
+    /// </summary>
+    public const float UnderfootTolerance = 0.5f;
 
     public readonly struct PlaneSample
     {
@@ -171,19 +202,32 @@ public static class GroundHeightEstimator
         public readonly float Area;
         public readonly bool IsHorizontalUp;
         public readonly bool IsTracking;
+        /// <summary>카메라에서 평면 가장자리까지 수평 거리(m). 카메라가 평면 위에 있으면 0이다.</summary>
+        public readonly float HorizontalDistance;
 
-        public PlaneSample(float worldY, float area, bool isHorizontalUp, bool isTracking)
+        public PlaneSample(float worldY, float area, bool isHorizontalUp, bool isTracking, float horizontalDistance = 0f)
         {
             WorldY = worldY;
             Area = area;
             IsHorizontalUp = isHorizontalUp;
             IsTracking = isTracking;
+            HorizontalDistance = horizontalDistance;
         }
     }
 
+    private static bool IsUsable(PlaneSample p, float cameraY)
+    {
+        if (!p.IsHorizontalUp || !p.IsTracking || p.Area < MinArea) return false;
+        float below = cameraY - p.WorldY;
+        if (below < MinCameraHeight || below > MaxCameraHeight) return false;
+        return p.HorizontalDistance <= MaxHorizontalDistance;
+    }
+
     /// <summary>
-    /// 위를 보는 수평 평면 중, 충분히 크고 카메라 아래 0.5~2.5m에 있는 평면들에서 가장 낮은 높이를 고른다.
-    /// 탁자·벤치·화단 턱처럼 바닥보다 높은 평면이 같이 잡혀도 바닥이 제일 낮기 때문이다.
+    /// 발밑 바닥 높이를 고른다. 위를 보는 수평 평면 중 충분히 크고, 카메라 아래 0.5~2.5m이고, 수평으로 3m 안인 평면만 쓴다.
+    /// 그중 카메라에서 수평으로 가장 가까운 평면(카메라가 위에 있으면 0)을 발밑으로 보고,
+    /// 그와 0.5m 안쪽 평면들 중 가장 낮은 높이를 고른다. 탁자·벤치가 같이 잡혀도 바닥이 더 낮기 때문이다.
+    /// 예전(#168)에는 거리 제한 없이 가장 낮은 평면을 골라, 오르막에서 지나온 낮은 평면이 뽑혔다(#185).
     /// </summary>
     public static bool TryPick(IReadOnlyList<PlaneSample> planes, float cameraY, out float groundY, out int usableCount)
     {
@@ -191,16 +235,20 @@ public static class GroundHeightEstimator
         usableCount = 0;
         if (planes == null) return false;
 
+        float nearest = float.PositiveInfinity;
+        for (int i = 0; i < planes.Count; i++)
+        {
+            if (!IsUsable(planes[i], cameraY)) continue;
+            usableCount++;
+            nearest = Mathf.Min(nearest, planes[i].HorizontalDistance);
+        }
+        if (usableCount == 0) return false;
+
         bool found = false;
         for (int i = 0; i < planes.Count; i++)
         {
             PlaneSample p = planes[i];
-            if (!p.IsHorizontalUp || !p.IsTracking || p.Area < MinArea) continue;
-
-            float below = cameraY - p.WorldY;
-            if (below < MinCameraHeight || below > MaxCameraHeight) continue;
-
-            usableCount++;
+            if (!IsUsable(p, cameraY) || p.HorizontalDistance > nearest + UnderfootTolerance) continue;
             if (!found || p.WorldY < groundY)
             {
                 groundY = p.WorldY;
@@ -208,5 +256,34 @@ public static class GroundHeightEstimator
             }
         }
         return found;
+    }
+
+    /// <summary>
+    /// 점에서 다각형(평면 경계, 수평 x·z)까지의 거리. 점이 다각형 안에 있으면 0이다. 꼭짓점이 3개 미만이면 무한대다.
+    /// </summary>
+    public static float HorizontalDistance(Vector2 point, IReadOnlyList<Vector2> polygon)
+    {
+        if (polygon == null || polygon.Count < 3) return float.PositiveInfinity;
+
+        bool inside = false;
+        float best = float.PositiveInfinity;
+        for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)
+        {
+            Vector2 a = polygon[i], b = polygon[j];
+            // 짝홀 규칙: 점에서 +x로 쏜 반직선이 변을 몇 번 지나는지
+            if ((a.y > point.y) != (b.y > point.y)
+                && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x)
+                inside = !inside;
+            best = Mathf.Min(best, DistanceToSegment(point, a, b));
+        }
+        return inside ? 0f : best;
+    }
+
+    private static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float lengthSq = ab.sqrMagnitude;
+        float t = lengthSq > 0f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / lengthSq) : 0f;
+        return Vector2.Distance(p, a + t * ab);
     }
 }

@@ -120,4 +120,66 @@ public class GroundPlaneHeightTests
         Assert.IsTrue(GroundHeightEstimator.TryPick(planes, 0.2f, out float y, out _));
         Assert.AreEqual(-1.1f, y, 1e-5f);
     }
+
+    // #185: 수평 거리(카메라에서 평면 가장자리까지, 카메라가 평면 위면 0)를 넣은 평면
+    private static Sample At(float y, float horizontalDistance) =>
+        new Sample(y, 4f, isHorizontalUp: true, isTracking: true, horizontalDistance: horizontalDistance);
+
+    [Test]
+    public void Uphill_IgnoresOldLowerPlaneBehind()
+    {
+        // 11/17 걷기: 오르막을 올라오는 동안 아래쪽 옛 평면(카메라 아래 2.3m, 수평 8m 뒤)이 남아 뽑혀 폰 높이가 2.3m였다.
+        // 지금 발밑 평면(카메라 아래 1.35m)을 골라야 한다.
+        var planes = new List<Sample> { At(CameraY - 2.3f, 8f), At(CameraY - 1.35f, 0f) };
+        Assert.IsTrue(Pick(planes, out float y, out int usable));
+        Assert.AreEqual(CameraY - 1.35f, y, 1e-5f);
+        Assert.AreEqual(1, usable, "3m 넘게 떨어진 평면은 쓸 만한 수에도 안 든다");
+    }
+
+    [Test]
+    public void OnlyFarPlane_HasNoGround()
+    {
+        // 수평으로 3m 넘게 떨어진 평면뿐이면 바닥을 모른다고 한다. B는 마지막 값이나 기본값을 쓴다.
+        Assert.IsFalse(Pick(new List<Sample> { At(0f, GroundHeightEstimator.MaxHorizontalDistance + 0.5f) }, out _, out int usable));
+        Assert.AreEqual(0, usable);
+        Assert.IsTrue(Pick(new List<Sample> { At(0f, GroundHeightEstimator.MaxHorizontalDistance) }, out _, out _), "3m는 쓴다");
+    }
+
+    [Test]
+    public void Sidewalk_IsPickedOverLowerRoadBeside()
+    {
+        // #181 리뷰: 보도(0.15m 높음) 위에 서 있고 1.2m 옆에 차도(0m)가 보이면 예전에는 차도를 골라 폰 높이가 15cm 크게 나왔다.
+        var planes = new List<Sample> { At(0.15f, 0f), At(0f, 1.2f) };
+        Assert.IsTrue(Pick(planes, out float y, out int usable));
+        Assert.AreEqual(0.15f, y, 1e-5f);
+        Assert.AreEqual(2, usable);
+    }
+
+    [Test]
+    public void TableUnderCamera_FloorAround_PicksFloor()
+    {
+        // 탁자 바로 위에 폰이 있고(0m), 바닥 평면 가장자리가 0.3m 옆이면 둘 다 발밑으로 보고 더 낮은 바닥을 고른다.
+        var planes = new List<Sample> { At(0.75f, 0f), At(0f, 0.3f) };
+        Assert.IsTrue(Pick(planes, out float y, out _));
+        Assert.AreEqual(0f, y, 1e-5f);
+    }
+
+    [Test]
+    public void NoPlaneUnderfoot_UsesNearest()
+    {
+        // 발밑 평면이 아직 안 잡혔으면 3m 안에서 가장 가까운 평면을 쓴다(그보다 0.5m 넘게 먼 낮은 평면은 안 쓴다).
+        var planes = new List<Sample> { At(-0.3f, 2.5f), At(0f, 1f) };
+        Assert.IsTrue(Pick(planes, out float y, out _));
+        Assert.AreEqual(0f, y, 1e-5f);
+    }
+
+    [Test]
+    public void HorizontalDistance_InsideIsZero_OutsideIsEdgeDistance()
+    {
+        var square = new List<Vector2> { new Vector2(0, 0), new Vector2(2, 0), new Vector2(2, 2), new Vector2(0, 2) };
+        Assert.AreEqual(0f, GroundHeightEstimator.HorizontalDistance(new Vector2(1f, 1f), square), 1e-5f);
+        Assert.AreEqual(1f, GroundHeightEstimator.HorizontalDistance(new Vector2(3f, 1f), square), 1e-5f);
+        Assert.AreEqual(Mathf.Sqrt(2f), GroundHeightEstimator.HorizontalDistance(new Vector2(3f, 3f), square), 1e-5f, "모서리 밖은 꼭짓점까지");
+        Assert.AreEqual(float.PositiveInfinity, GroundHeightEstimator.HorizontalDistance(Vector2.zero, new List<Vector2> { Vector2.zero, Vector2.one }));
+    }
 }
