@@ -21,6 +21,8 @@ public class OnDeviceDetector : MonoBehaviour
     [SerializeField] private UnityEngine.UI.RawImage previewImage; // YOLO가 실제로 보는 화면을 그대로 보여주는 디버그용 미리보기
     [SerializeField] private LayerMask terrainLayerMask = ~0; // Raycast가 "지면"으로 인식할 레이어 (ArcGIS 지형)
     [SerializeField] private float removalDistance = 30f; // 이보다 멀어진 트랙은 WorldTracker가 완전히 삭제
+    // #202: 횡단보도 관측마다 [B 횡단보도] 한 줄. 몇 m에서 처음 잡고 언제 확정되는지 걷기 로그로 본다. 횡단보도가 보일 때만 남는다.
+    [SerializeField] private bool logCrosswalkObservations = true;
 
     private const float maxRaycastDistance = 17f; // 광선이 지형을 찾는 최대 거리
 
@@ -65,6 +67,9 @@ public class OnDeviceDetector : MonoBehaviour
     // custom 모델이 성공한 결과 사이 간격(#139). custom을 번갈아 돌리거나 custom만 실패하면 위 간격보다 길다.
     private double? lastCustomArrivalSeconds;
     private double? typicalCustomIntervalSeconds;
+    // #202: 횡단보도 모델이 성공한 결과 사이 간격. 4주기에 한 번 돌아서 탐지 간격의 약 4배다.
+    private double? lastCrosswalkArrivalSeconds;
+    private double? typicalCrosswalkIntervalSeconds;
     private double? lastFrameRealtime; // 지난 프레임의 실제 시각. Lost 트랙 위치 예측에 쓴다
     private System.Func<bool> isTrackingLost = () => ArTrackingMonitor.IsTrackingLost; // 테스트에서 바꿀 수 있게 분리
 
@@ -235,6 +240,7 @@ public class OnDeviceDetector : MonoBehaviour
         // 트래킹이 끊겨도 탐지기는 동작 중이니 간격은 잰다.
         RecordArrival(frame.CompletedAtSeconds);
         RecordCustomArrival(frame);
+        RecordCrosswalkArrival(frame);
         diagnostics.Frames++;
         if (frame.Status == DetectionStatus.Failed) diagnostics.FailedFrames++;
         if (isTrackingLost())
@@ -266,21 +272,38 @@ public class OnDeviceDetector : MonoBehaviour
     // custom이 성공한 결과 사이 간격을 따로 재서 이 라벨을 놓쳤다고 보는 시간을 늘린다(#139).
     private void RecordCustomArrival(in DetectionFrame frame)
     {
+        if (TryRecordModelArrival(frame, ModelKeys.Custom, ref lastCustomArrivalSeconds, ref typicalCustomIntervalSeconds))
+            worldTracker.SetCustomDetectionInterval((float)typicalCustomIntervalSeconds.Value);
+    }
+
+    // #202: 횡단보도도 같은 방식이다. 횡단보도 모델이 쉰 결과에는 횡단보도가 없을 수밖에 없어서, 성공한 결과 사이 간격으로
+    // "두 번 연속"과 Observed 기준을 정한다.
+    private void RecordCrosswalkArrival(in DetectionFrame frame)
+    {
+        if (TryRecordModelArrival(frame, ModelKeys.Crosswalk, ref lastCrosswalkArrivalSeconds, ref typicalCrosswalkIntervalSeconds))
+            worldTracker.SetCrosswalkDetectionInterval((float)typicalCrosswalkIntervalSeconds.Value);
+    }
+
+    // 이 모델이 성공한 결과면 도착 시각을 남긴다. 지난 성공과의 간격으로 이동 평균을 고쳤으면 true다.
+    private static bool TryRecordModelArrival(in DetectionFrame frame, string modelKey, ref double? lastArrival, ref double? typicalInterval)
+    {
         if (frame.ModelStatuses == null
-            || !frame.ModelStatuses.TryGetValue(ModelKeys.Custom, out ModelRunStatus status)
-            || status != ModelRunStatus.Succeeded) return;
+            || !frame.ModelStatuses.TryGetValue(modelKey, out ModelRunStatus status)
+            || status != ModelRunStatus.Succeeded) return false;
 
         double arrivedAt = frame.CompletedAtSeconds;
-        if (lastCustomArrivalSeconds.HasValue)
+        bool updated = false;
+        if (lastArrival.HasValue)
         {
-            double interval = arrivedAt - lastCustomArrivalSeconds.Value;
+            double interval = arrivedAt - lastArrival.Value;
             if (interval > 0.0)
             {
-                typicalCustomIntervalSeconds = Smooth(typicalCustomIntervalSeconds, interval);
-                worldTracker.SetCustomDetectionInterval((float)typicalCustomIntervalSeconds.Value);
+                typicalInterval = Smooth(typicalInterval, interval);
+                updated = true;
             }
         }
-        lastCustomArrivalSeconds = arrivedAt;
+        lastArrival = arrivedAt;
+        return updated;
     }
 
     private static double Smooth(double? average, double sample) =>
@@ -384,6 +407,27 @@ public class OnDeviceDetector : MonoBehaviour
     private void ApplyVisuals(WorldTrack track)
     {
         ObstaclePlacer.ApplyTrackVisuals(track, track.label, cylinderPrefab, geoAnchorController.PlayerTransform);
+        if (logCrosswalkObservations && track.label == DetectionLabels.Crosswalk)
+        {
+            Transform player = geoAnchorController.PlayerTransform;
+            Debug.Log(FormatCrosswalkObservation(track, player.position, player.forward));
+        }
+    }
+
+    // 예: [B 횡단보도] crosswalk#41 관측 2번 Confirmed 거리 7.6m(측정 7.9m) 앞 7.5 옆 0.8m
+    // 거리는 트랙 위치(최근 관측 3개 중앙값), 측정은 이번 관측까지 수평 거리다. 앞·옆은 사용자 정면 기준이다(#202).
+    public static string FormatCrosswalkObservation(WorldTrack t, Vector3 playerPosition, Vector3 playerForward)
+    {
+        Vector3 forward = playerForward;
+        forward.y = 0f;
+        forward = forward.sqrMagnitude > 1e-6f ? forward.normalized : Vector3.forward;
+        Vector3 right = new Vector3(forward.z, 0f, -forward.x);
+        Vector3 offset = t.position - playerPosition;
+        offset.y = 0f;
+        Vector3 measured = t.lastMeasuredPosition - playerPosition;
+        measured.y = 0f;
+        return $"[B 횡단보도] {t.label}#{t.id} 관측 {t.hitCount}번 {t.state} 거리 {offset.magnitude:F1}m(측정 {measured.magnitude:F1}m)"
+            + $" 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m";
     }
 
     // 탐지기는 첫 캡처 때 영상을 만들고 크기가 바뀌면 새로 만들 수 있어서, 주기마다 확인한다.

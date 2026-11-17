@@ -25,6 +25,7 @@ public static class ObstaclePlacer
             case "pillar": return 0.5f;
             case "stairs": return 1.2f;
             case "curb": return 0.3f;
+            case DetectionLabels.Crosswalk: return 2.0f; // #202: 바닥에 넓게 깔린 것이라 개발 모드에서 납작한 원판으로 보인다
             default: return 0.6f;
         }
     }
@@ -41,6 +42,7 @@ public static class ObstaclePlacer
             case "pillar": return 1.8f;
             case "stairs": return 0.5f;
             case "curb": return 0.15f;
+            case DetectionLabels.Crosswalk: return 0.05f;
             case "kickboard": return 1.0f;
             case "bicycle": case "motorcycle": return 1.1f;
             case "fire hydrant": return 0.7f;
@@ -69,6 +71,7 @@ public static class ObstaclePlacer
             case "stop sign": return Color.red;
             case "parking meter": return Color.gray;
             case "bench": return Color.gray;
+            case DetectionLabels.Crosswalk: return Color.white;
             default: return Color.gray;
         }
     }
@@ -95,6 +98,7 @@ public static class ObstaclePlacer
             case "bollard": case "curb": case "pillar": case "stairs": case "hole":
             case "traffic light": case "fire hydrant": case "stop sign":
             case "parking meter": case "bench": case "potted plant":
+            case DetectionLabels.Crosswalk: // #202: 바닥에 칠한 줄무늬라 안 움직인다
                 return true;
             default:
                 return false;
@@ -113,9 +117,16 @@ public static class ObstaclePlacer
     // 예전에는 관측이 3.5m 안에서만 들어와서 확정 위치도 늘 3.5m 안 관측이었다. 그 기준을 그대로 둔다.
     public const float StaticPositionLockDistance = 3.5f;
 
+    // #202: 횡단보도는 두 번 연속(횡단보도 주기) 본 뒤 5m 전에 알려야 한다. 횡단보도 모델은 4주기에 한 번 돌아서
+    // 한 번 더 보는 동안 1.2초(Flip5)~2초(Buddy3), 걸어서 약 1.5~2.8m 다가간다. 처음 보는 주기도 늦을 수 있어 10m부터 받는다.
+    // 바닥에 납작한 것이라 먼 거리 위치는 흔들리지만, 위험이 아니라 "앞에 횡단보도가 있다"는 안내라서 괜찮다고 본다.
+    // 위치는 가까운 관측이 들어올수록 최근 3개의 중앙값으로 고쳐진다(WorldTracker).
+    public const float CrosswalkMaxDistance = 10f;
+
     public static float GetMaxDistanceForLabel(string label, bool isStatic)
     {
         if (!isStatic) return 15f;
+        if (label == DetectionLabels.Crosswalk) return CrosswalkMaxDistance;
         return label == "curb" || label == "hole" ? FlatStaticMaxDistance : StaticMaxDistance;
     }
 

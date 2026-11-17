@@ -518,6 +518,34 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(6f, tracker.CustomStillLostTimeoutSeconds, 0.0001f, "custom 간격 2초의 3배까지 기다린다.");
     }
 
+    // #202: 횡단보도 모델이 4주기에 한 번(1·5번째 응답) 돌면, 두 번 연속 본 횡단보도가 고정물 트랙으로 확정된다.
+    // "연속"의 기준은 횡단보도 모델이 성공한 결과 사이 간격으로 잰다(0.3초 × 4 = 1.2초, 창은 그 1.5배).
+    [Test]
+    public void CrosswalkSeenInTwoCrosswalkCyclesBecomesConfirmedStaticTrack()
+    {
+        fake.RespondImmediately = true;
+        fake.CrosswalkEveryCycles = 4;
+        fake.ImmediateResults = new[]
+        {
+            new DetectionResult(ModelKeys.Crosswalk, 0, DetectionLabels.Crosswalk, 0.8f, new Rect(0.1f, 0.55f, 0.8f, 0.2f)),
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            captureClock += 0.3;
+            Invoke("Update");
+        }
+
+        WorldTracker tracker = component.GetWorldTracker();
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+        WorldTrack track = tracker.GetAllTracks()[0];
+        Assert.AreEqual(DetectionLabels.Crosswalk, track.label);
+        Assert.IsTrue(track.isStatic);
+        Assert.AreEqual(2, track.hitCount, "횡단보도 모델이 쉰 응답에는 횡단보도가 없다.");
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+        Assert.That(track.position.z, Is.InRange(3f, 8f), "앞쪽 끝의 바닥 지점에 놓인다.");
+        Assert.AreEqual(1.8f, tracker.CrosswalkConsecutiveWindowSeconds, 0.0001f);
+    }
+
     // #155: 발밑 지형 높이. 정상이면 눈높이, 지형이 위에 깔리면 음수, 없으면 null.
     [Test]
     public void HeightAboveTerrainMeasuresFromTheGround()
