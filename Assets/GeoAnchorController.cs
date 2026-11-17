@@ -34,8 +34,10 @@ public class GeoAnchorController : MonoBehaviour
     // #180: 바닥 광선은 GeoPlayer(Camera.main)에서 나가고 지형은 평평한 판이라, GeoPlayer 높이가 곧 "폰이 땅에서 얼마나 위에 있나"다.
     // eyeHeight(1.5m 고정)로 두면 폰을 1.3m에 들었을 때 거리가 약 15% 길게 나온다. AR 평면으로 잰 실제 폰 높이(#168
     // GroundPlaneHeight.TryGetPhoneHeight)가 그럴듯한 범위면 몇 초에 걸쳐 그 높이로 옮긴다. 한 번 잰 값은 평면이 잠깐 안 보여도 유지한다.
+    // #185: 상한은 1.7m다. 높이를 높게 보면 거리가 길게 나와 경고가 늦어지므로, 높게 틀리는 쪽이 더 위험하다.
+    // 11/17 걷기에서 오르막 아래쪽 옛 평면이 뽑혀 폰 높이가 2.0~2.5m로 나왔다(실제 약 1.3~1.4m). 2.2m 상한이면 GeoPlayer가 약 12분간 2m를 넘었다.
     public const float MinPhoneHeight = 0.8f;
-    public const float MaxPhoneHeight = 2.2f;
+    public const float MaxPhoneHeight = 1.7f;
     private const float eyeHeightTimeConstant = 3f; // 초. 걸을 때 폰이 위아래로 흔들리는 것까지 따라가지 않게 천천히 옮긴다
     private const float eyeHeightLogStep = 0.05f;
     private System.Func<float?> phoneHeightSource = () => GroundPlaneHeight.TryGetPhoneHeight(out float meters) ? meters : (float?)null;
