@@ -54,7 +54,7 @@ public class DetectionFrameProcessorTests
     public void SmallBoxesAreIgnoredByLabel(string label, string modelKey, float sidePixels, bool expected)
     {
         var bounds = new Rect(0.4f, 0.4f, sidePixels / PortraitImage.x, sidePixels / PortraitImage.y);
-        EnqueueDistances(3f, 3f, 3f, 3f); // 고정물 거리 제한(3.5m) 안에서 크기 조건만 본다
+        EnqueueDistances(3f, 3f, 3f, 3f); // 고정물 거리 제한(6m) 안에서 크기 조건만 본다
 
         Process(new DetectionResult(modelKey, 0, label, 0.9f, bounds));
 
@@ -152,8 +152,11 @@ public class DetectionFrameProcessorTests
     [TestCase(DetectionLabels.Car, ModelKeys.Stock, 1.4f, false)] // 너무 가까우면 계산 오류로 본다
     [TestCase(DetectionLabels.Car, ModelKeys.Stock, 14.9f, true)]
     [TestCase(DetectionLabels.Car, ModelKeys.Stock, 15.1f, false)]
-    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 3.4f, true)] // 고정물은 가까이서만 믿는다
-    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 3.6f, false)]
+    // #146: 고정물은 3.5m였는데, 11/17 걷기에서 볼라드를 6~7m에서 잡고도 버려서 2m 안팎에서야 경고했다. 이제 6m까지 받는다.
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 3.6f, true)]
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 5.9f, true)]
+    [TestCase(DetectionLabels.Bollard, ModelKeys.Custom, 6.1f, false)]
+    [TestCase(DetectionLabels.Stairs, ModelKeys.Custom, 5.9f, true)]
     public void DistanceLimitsFollowLabel(string label, string modelKey, float distance, bool expected)
     {
         EnqueueDistances(distance, distance, distance, distance);
