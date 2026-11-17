@@ -42,11 +42,14 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
 
     // A-20: 횡단보도 모델은 한 종류만 학습했다.
     private static readonly string[] crosswalkLabels = { "Crosswalk" };
+    // A-20: tools/ml/crosswalk/evaluate.py로 ONNX(앱과 같은 416 정사각형 레터박스)를 평가해서 정했다. 근거는 docs/A-20_횡단보도.md.
+    // 씬(SceneSimCheong)에는 이 값이 저장돼 있지 않아서 이 기본값을 그대로 쓴다.
+    public const float DefaultCrosswalkConfThreshold = 0.4f;
 
     [SerializeField] private ARCameraManager cameraManager;
     [SerializeField] private float stockConfThreshold = 0.7f;
     [SerializeField] private float customConfThreshold = 0.5f;
-    [SerializeField] private float crosswalkConfThreshold = 0.5f;
+    [SerializeField] private float crosswalkConfThreshold = DefaultCrosswalkConfThreshold;
 
     [Header("B-11 비동기 추론")]
     [SerializeField] private bool asyncInference = true; // 끄면 예전처럼 TryRequest 안에서 추론까지 끝낸다 (탐지마다 앱이 멈춘다)
