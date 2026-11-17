@@ -262,8 +262,8 @@ public class HazardFloorView : MonoBehaviour
             case "truck": case "bus": return 2.5f;
             case "person": return 0.8f;
             case "bicycle": case "bike": case "motorcycle": case "kickboard": return 1.2f;
-            case "bollard": case "pillar": case "potted plant": case "fire hydrant": return 0.6f;
-            case "stairs": case "curb": case "hole": case "bench": return 1.5f;
+            case "bollard": case "pillar": return 0.6f;
+            case "stairs": case "curb": case "hole": return 1.5f;
             default: return 1.0f;
         }
     }
