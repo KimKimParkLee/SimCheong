@@ -358,10 +358,6 @@ public class HazardPresenter : MonoBehaviour
             case "pillar": return "기둥";
             case "hole": return "구멍";
             case "curb": return "턱";
-            // COCO 기본 모델에 있는 고정물 (C-28, B가 학습 없이 경고에 추가)
-            case "bench": return "벤치";
-            case "potted plant": return "화분";
-            case "fire hydrant": return "소화전";
             default: return "장애물";
         }
     }
