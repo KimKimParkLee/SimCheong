@@ -41,6 +41,13 @@ public static class SentisDetector
     static int layersPerFrame = 8;
     static int asyncRuns;
 
+    // #182: 프레임 시간만 보고 반으로 줄이면, 탐지와 상관없이 프레임이 느릴 때(화면 15fps 제한, 발열로 느려진 폰)
+    // 프레임마다 반으로 줄어 1개까지 내려간다. 그러면 레이어 297개를 297프레임에 나눠, 15fps에서 탐지 한 번이 약 20초 걸렸다
+    // (찬빈 11/17 bench_fps15). 그래서 탐지 한 번을 이 프레임 수 안에 끝낼 만큼은 늘 넘긴다. 297개면 프레임당 13개 이상이다.
+    // Buddy3는 평소 프레임당 13~22개(약 14~23프레임)라 이 바닥에 거의 닿지 않는다. 대신 아주 느린 프레임에서는 화면이 조금 더 끊길 수 있다.
+    public const int MaxFramesPerInference = 24;
+    static int knownLayerCount; // 워밍업·직전 추론에서 센 모델 레이어 수. 세기 전에는 0이라 바닥이 1개다
+
     // 비동기 추론의 결과 읽기가 이 시간 안에 끝나지 않으면 막고 받는다.
     // 읽기가 실패하면 IsReadbackRequestDone이 계속 false라서, 무한히 기다리지 않게 한다.
     const float ReadbackTimeoutSeconds = 2f;
@@ -169,6 +176,7 @@ public static class SentisDetector
                 float scheduleStart = Time.realtimeSinceStartup;
                 float frameStart = scheduleStart;
                 float longestLayer = 0f;
+                int warmUpLayers = 0;
                 IEnumerator layers = worker.ScheduleIterable(input);
                 while (true)
                 {
@@ -176,6 +184,8 @@ public static class SentisDetector
                     bool more = layers.MoveNext();
                     longestLayer = Mathf.Max(longestLayer, Time.realtimeSinceStartup - layerStart);
                     if (!more) break;
+                    warmUpLayers++;
+                    knownLayerCount = Mathf.Max(knownLayerCount, warmUpLayers);
                     if (Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
                     yield return null;
                     frameStart = Time.realtimeSinceStartup;
@@ -243,22 +253,26 @@ public static class SentisDetector
         {
             float frameStart = Time.realtimeSinceStartup;
             int layerCount = 0, frames = 0, inFrame = 0;
+            int floor = MinLayersFor(knownLayerCount);
+            layersPerFrame = Mathf.Max(layersPerFrame, floor);
             IEnumerator layers = worker.ScheduleIterable(input);
             while (layers.MoveNext())
             {
                 layerCount++;
                 inFrame++;
-                if (inFrame < layersPerFrame && Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds) continue;
+                // 바닥(floor)까지는 CPU 시간 예산과 상관없이 넘긴다. 레이어 하나 넘기는 데는 CPU가 거의 안 든다.
+                if (inFrame < layersPerFrame && (inFrame < floor || Time.realtimeSinceStartup - frameStart < FrameBudgetSeconds)) continue;
                 yield return null;
                 frames++;
-                AdaptLayersPerFrame(Time.unscaledDeltaTime);
+                AdaptLayersPerFrame(Time.unscaledDeltaTime, floor);
                 inFrame = 0;
                 frameStart = Time.realtimeSinceStartup;
             }
+            knownLayerCount = Mathf.Max(knownLayerCount, layerCount);
 
             // 폰에서 프레임당 레이어 수가 어디로 가는지 보려고 처음 몇 번과 그 뒤 가끔 남긴다.
             if (asyncRuns++ < 6 || asyncRuns % 30 == 0)
-                Debug.Log($"[SentisDetector] 비동기 추론({(isCustom ? "custom" : "stock")}): 레이어 {layerCount}개를 {frames}프레임에 나눔, 지금 프레임당 {layersPerFrame}개");
+                Debug.Log($"[SentisDetector] 비동기 추론({(isCustom ? "custom" : "stock")}): 레이어 {layerCount}개를 {frames}프레임에 나눔, 지금 프레임당 {layersPerFrame}개(바닥 {floor}개)");
 
             var output = worker.PeekOutput() as Tensor<float>;
             if (output == null) yield break;
@@ -278,14 +292,23 @@ public static class SentisDetector
         }
     }
 
-    static void AdaptLayersPerFrame(float lastFrameSeconds) => layersPerFrame = NextLayersPerFrame(layersPerFrame, lastFrameSeconds);
+    static void AdaptLayersPerFrame(float lastFrameSeconds, int floor) => layersPerFrame = NextLayersPerFrame(layersPerFrame, lastFrameSeconds, floor);
 
-    /// <summary>직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 약 12% 늘린다.</summary>
-    public static int NextLayersPerFrame(int current, float lastFrameSeconds)
+    /// <summary>탐지 한 번을 MaxFramesPerInference 프레임 안에 끝내려면 프레임마다 넘겨야 하는 레이어 수(#182). 레이어 수를 모르면 1이다.</summary>
+    public static int MinLayersFor(int layerCount) =>
+        layerCount > 0 ? Mathf.Max(MinLayersPerFrame, Mathf.CeilToInt(layerCount / (float)MaxFramesPerInference)) : MinLayersPerFrame;
+
+    /// <summary>
+    /// 직전 프레임 시간으로 다음 프레임에 넘길 레이어 수를 정한다. 길면 반으로, 여유 있으면 약 12% 늘린다.
+    /// floor 아래로는 줄이지 않는다(#182). 프레임이 다른 이유로 느려도 탐지가 멈추지 않게 한다.
+    /// </summary>
+    public static int NextLayersPerFrame(int current, float lastFrameSeconds, int floor = MinLayersPerFrame)
     {
-        if (lastFrameSeconds > TargetFrameSeconds) return Mathf.Max(MinLayersPerFrame, current / 2);
-        if (lastFrameSeconds < TargetFrameSeconds * 0.75f) return Mathf.Min(MaxLayersPerFrame, current + Mathf.Max(1, current / 8));
-        return current;
+        floor = Mathf.Clamp(floor, MinLayersPerFrame, MaxLayersPerFrame);
+        int next = current;
+        if (lastFrameSeconds > TargetFrameSeconds) next = current / 2;
+        else if (lastFrameSeconds < TargetFrameSeconds * 0.75f) next = current + Mathf.Max(1, current / 8);
+        return Mathf.Clamp(next, floor, MaxLayersPerFrame);
     }
 
     /// <summary>

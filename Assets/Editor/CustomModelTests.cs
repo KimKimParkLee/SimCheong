@@ -108,6 +108,36 @@ public class CustomModelTests
         Assert.That(SentisDetector.NextLayersPerFrame(20, 0.06f), Is.EqualTo(20), "목표 근처(1/15초의 75~100%)면 그대로 둔다");
     }
 
+    // #182: 화면이 15fps로 제한되면 프레임이 늘 1/15초보다 조금 길어서, 예전에는 프레임마다 반으로 줄어 1개까지 내려갔다.
+    // 그러면 297개를 297프레임(약 20초)에 나눴다. 바닥 아래로 안 내려가서 탐지 한 번이 24프레임 안에 끝나야 한다.
+    [Test]
+    public void LayersPerFrame_NeverDropsBelowFloor_WhenFramesAreSlowForOtherReasons()
+    {
+        const int modelLayers = 297;
+        int floor = SentisDetector.MinLayersFor(modelLayers);
+        Assert.That(floor, Is.EqualTo(13), "297개를 24프레임에 나누려면 프레임당 13개");
+
+        int layers = 8;
+        int framesForOneInference = 0;
+        int scheduled = 0;
+        while (scheduled < modelLayers)
+        {
+            layers = SentisDetector.NextLayersPerFrame(Mathf.Max(layers, floor), 1f / 14.5f, floor); // 15fps 제한에서 조금 긴 프레임
+            scheduled += layers;
+            framesForOneInference++;
+        }
+        Assert.That(layers, Is.EqualTo(floor), "느린 프레임이 이어져도 바닥에서 멈춘다");
+        Assert.That(framesForOneInference, Is.LessThanOrEqualTo(SentisDetector.MaxFramesPerInference));
+    }
+
+    [Test]
+    public void MinLayersFor_UnknownCountIsOne()
+    {
+        Assert.That(SentisDetector.MinLayersFor(0), Is.EqualTo(1));
+        Assert.That(SentisDetector.MinLayersFor(10), Is.EqualTo(1));
+        Assert.That(SentisDetector.MinLayersFor(24 * 5 + 1), Is.EqualTo(6));
+    }
+
     // B-11: 입력 크기는 모델 파일에서 읽는다. 크기를 바꿔 내보내도 출력 형식(1x300x6)은 같아야 ProcessOutput이 그대로 읽는다.
     [Test]
     public void InputSize_IsReadFromModel_AndOutputStays300x6()
