@@ -20,6 +20,8 @@ public static class ModelKeys
 {
     public const string Stock = "stock";
     public const string Custom = "custom";
+    // A-20: 횡단보도만 잡는 세 번째 모델(찬빈 11/17 (5) 제안, 팀 합의). 몇 주기에 한 번만 돌고, iOS와 모델 파일이 없을 때는 NotConfigured다.
+    public const string Crosswalk = "crosswalk";
 }
 
 /// <summary>
@@ -39,6 +41,7 @@ public static class DetectionLabels
     public const string Pillar = "pillar";
     public const string Hole = "hole";
     public const string Curb = "curb";
+    public const string Crosswalk = "crosswalk"; // A-20: 줄무늬 횡단보도. 신호 색은 모른다
 }
 
 public enum DetectionStatus

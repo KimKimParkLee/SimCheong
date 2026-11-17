@@ -15,15 +15,25 @@ using UnityEngine;
 /// 모델 파일은 Assets/Resources/Models/에 둔다. StreamingAssets는 안드로이드에서 APK 안에
 /// 압축되어 있어 바로 읽을 수 없어서, Resources로 ModelAsset을 불러온다.
 /// </summary>
+/// <summary>어느 모델로 추론할지. Stock(COCO)만 꼭 있어야 하고, 나머지는 파일이 없으면 NotConfigured다.</summary>
+public enum ModelSlot
+{
+    Stock,
+    Custom,
+    Crosswalk // A-20: 횡단보도 한 종류
+}
+
 public static class SentisDetector
 {
     const string StockModelPath = "Models/yolo26n";
     const string CustomModelPath = "Models/yolo26n_custom"; // 커스텀 모델은 아직 미확보 - 없으면 건너뜀
+    const string CrosswalkModelPath = "Models/yolo26n_crosswalk"; // A-20: 없으면 건너뜀
     const int DefaultInputSize = 640; // 모델을 못 읽었을 때 쓰는 값. 처음 내보낸 모델의 크기다
     static int inputSize = DefaultInputSize;
 
     static Worker stockWorker;
     static Worker customWorker;
+    static Worker crosswalkWorker;
     static bool loadAttempted;
     static float[] inputBuffer;
 
@@ -62,8 +72,23 @@ public static class SentisDetector
 
     public static bool IsStockLoaded => stockWorker != null;
     public static bool IsCustomLoaded => customWorker != null;
+    public static bool IsCrosswalkLoaded => crosswalkWorker != null;
 
-    /// <summary>모델 입력의 한 변(픽셀). 기본 모델에서 읽는다. 두 모델은 같은 크기여야 한다(레터박스를 한 번만 한다).</summary>
+    public static bool IsLoaded(ModelSlot slot) => WorkerFor(slot) != null;
+
+    static Worker WorkerFor(ModelSlot slot)
+    {
+        switch (slot)
+        {
+            case ModelSlot.Custom: return customWorker;
+            case ModelSlot.Crosswalk: return crosswalkWorker;
+            default: return stockWorker;
+        }
+    }
+
+    static string NameOf(ModelSlot slot) => slot == ModelSlot.Custom ? "custom" : slot == ModelSlot.Crosswalk ? "crosswalk" : "stock";
+
+    /// <summary>모델 입력의 한 변(픽셀). 기본 모델에서 읽는다. 모든 모델은 같은 크기여야 한다(레터박스를 한 번만 한다).</summary>
     public static int InputSize
     {
         get
@@ -82,22 +107,25 @@ public static class SentisDetector
         Debug.Log($"[SentisDetector] 모델 불러오기 시작 (앱 시작 후 {Time.realtimeSinceStartup:F1}초)");
         stockWorker = CreateWorker(StockModelPath, out int stockSize);
         customWorker = CreateWorker(CustomModelPath, out int customSize);
+        crosswalkWorker = CreateWorker(CrosswalkModelPath, out int crosswalkSize);
         if (stockWorker == null) Debug.LogError($"[SentisDetector] 기본 모델을 찾지 못함: Resources/{StockModelPath}");
         else inputSize = stockSize;
 
-        if (customWorker == null)
-        {
-            Debug.Log("[SentisDetector] 커스텀 모델 없음 - 기본 모델만 사용");
-        }
-        else if (stockWorker != null && customSize != stockSize)
-        {
-            // 크기가 다른 입력을 넣으면 결과가 틀린다. 커스텀 모델을 빼고 기본 모델만 쓴다.
-            Debug.LogError($"[SentisDetector] 커스텀 모델 입력({customSize})이 기본 모델({stockSize})과 달라서 커스텀 모델을 쓰지 않음. 같은 크기로 내보내야 함");
-            customWorker.Dispose();
-            customWorker = null;
-        }
+        if (customWorker == null) Debug.Log("[SentisDetector] 커스텀 모델 없음 - 기본 모델만 사용");
+        else customWorker = KeepIfSameSize(customWorker, "커스텀", customSize, stockSize);
+        if (crosswalkWorker == null) Debug.Log("[SentisDetector] 횡단보도 모델 없음 - 횡단보도는 찾지 않음");
+        else crosswalkWorker = KeepIfSameSize(crosswalkWorker, "횡단보도", crosswalkSize, stockSize);
         Debug.Log($"[SentisDetector] 모델 입력 크기 {inputSize}x{inputSize}");
         return stockWorker != null;
+    }
+
+    // 크기가 다른 입력을 넣으면 결과가 틀린다. 레터박스를 한 번만 하려고 기본 모델과 같은 크기만 쓰고, 다르면 그 모델을 뺀다.
+    static Worker KeepIfSameSize(Worker worker, string name, int size, int stockSize)
+    {
+        if (stockWorker == null || size == stockSize) return worker;
+        Debug.LogError($"[SentisDetector] {name} 모델 입력({size})이 기본 모델({stockSize})과 달라서 {name} 모델을 쓰지 않음. 같은 크기로 내보내야 함");
+        worker.Dispose();
+        return null;
     }
 
     static Worker CreateWorker(string resourcePath, out int size)
@@ -166,10 +194,11 @@ public static class SentisDetector
         if (!LoadModels()) yield break;
 
         float startedAt = Time.realtimeSinceStartup;
-        foreach (Worker worker in new[] { stockWorker, customWorker })
+        foreach (ModelSlot slot in new[] { ModelSlot.Stock, ModelSlot.Custom, ModelSlot.Crosswalk })
         {
+            Worker worker = WorkerFor(slot);
             if (worker == null) continue;
-            string name = worker == stockWorker ? "stock" : "custom";
+            string name = NameOf(slot);
 
             using (var input = new Tensor<float>(new TensorShape(1, 3, inputSize, inputSize)))
             {
@@ -220,10 +249,12 @@ public static class SentisDetector
     /// <summary>
     /// rgba: InputSize*InputSize*4 바이트. 반환값: 6개씩 묶인 탐지 결과(최대 300개), 모델이 없으면 null.
     /// </summary>
-    public static float[] RunInference(byte[] rgba, bool isCustom)
+    public static float[] RunInference(byte[] rgba, bool isCustom) => RunInference(rgba, isCustom ? ModelSlot.Custom : ModelSlot.Stock);
+
+    public static float[] RunInference(byte[] rgba, ModelSlot slot)
     {
         if (!LoadModels()) return null;
-        Worker worker = isCustom ? customWorker : stockWorker;
+        Worker worker = WorkerFor(slot);
         if (worker == null) return null;
         return Run(worker, rgba, inputSize);
     }
@@ -233,17 +264,20 @@ public static class SentisDetector
     /// 레이어를 프레임마다 조금씩 실행하고, GPU 결과는 비동기로 읽는다. 동기 RunInference는 폰에서 탐지마다 1초 넘게 앱을 멈췄다(A-5).
     /// 끝까지 MoveNext를 불러도 된다(테스트). 그때는 결과 읽기를 ReadbackTimeoutSeconds만큼 기다린 뒤 막고 받는다.
     /// </summary>
-    public static IEnumerator RunAsync(byte[] rgba, bool isCustom, AsyncResult result)
+    public static IEnumerator RunAsync(byte[] rgba, bool isCustom, AsyncResult result) =>
+        RunAsync(rgba, isCustom ? ModelSlot.Custom : ModelSlot.Stock, result);
+
+    public static IEnumerator RunAsync(byte[] rgba, ModelSlot slot, AsyncResult result)
     {
         result.Status = ModelRunStatus.Failed;
         result.Output = null;
         if (!LoadModels()) yield break;
 
-        Worker worker = isCustom ? customWorker : stockWorker;
+        Worker worker = WorkerFor(slot);
         if (worker == null)
         {
-            // 커스텀 모델은 없어도 된다(CoreMLBridge.Run과 같은 규칙). 기본 모델이 없으면 실패다.
-            if (isCustom) result.Status = ModelRunStatus.NotConfigured;
+            // 커스텀·횡단보도 모델은 없어도 된다(CoreMLBridge.Run과 같은 규칙). 기본 모델이 없으면 실패다.
+            if (slot != ModelSlot.Stock) result.Status = ModelRunStatus.NotConfigured;
             yield break;
         }
 
@@ -272,7 +306,7 @@ public static class SentisDetector
 
             // 폰에서 프레임당 레이어 수가 어디로 가는지 보려고 처음 몇 번과 그 뒤 가끔 남긴다.
             if (asyncRuns++ < 6 || asyncRuns % 30 == 0)
-                Debug.Log($"[SentisDetector] 비동기 추론({(isCustom ? "custom" : "stock")}): 레이어 {layerCount}개를 {frames}프레임에 나눔, 지금 프레임당 {layersPerFrame}개(바닥 {floor}개)");
+                Debug.Log($"[SentisDetector] 비동기 추론({NameOf(slot)}): 레이어 {layerCount}개를 {frames}프레임에 나눔, 지금 프레임당 {layersPerFrame}개(바닥 {floor}개)");
 
             var output = worker.PeekOutput() as Tensor<float>;
             if (output == null) yield break;
@@ -347,7 +381,8 @@ public static class SentisDetector
     {
         stockWorker?.Dispose();
         customWorker?.Dispose();
-        stockWorker = customWorker = null;
+        crosswalkWorker?.Dispose();
+        stockWorker = customWorker = crosswalkWorker = null;
         loadAttempted = false;
     }
 }

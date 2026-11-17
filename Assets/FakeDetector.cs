@@ -106,8 +106,11 @@ public class FakeDetector : IObjectDetector
         {
             modelStatuses[ModelKeys.Stock] = ModelRunStatus.Failed;
             modelStatuses[ModelKeys.Custom] = ModelRunStatus.Failed;
+            modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Failed;
             return false;
         }
+        // A-20: 가짜 탐지기에는 횡단보도 모델이 없다. 실제 탐지기에서 모델 파일이 없을 때와 같다.
+        modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured;
 
         modelStatuses[ModelKeys.Stock] = ModelRunStatus.Succeeded;
         bool customTurn = CameraObjectDetector.ShouldRunCustom(modelCycleCount++, CustomEveryCycles);

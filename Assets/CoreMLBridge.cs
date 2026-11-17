@@ -112,19 +112,39 @@ public static class CoreMLBridge
     /// RunInference와 같은 추론인데, RunInference는 실패와 "모델 없음"을 모두 null로 돌려줘서 구분할 수 없다.
     /// 탐지 계약(IObjectDetector)은 셋을 구분해야 해서 이쪽을 쓴다. 성공이면 output은 null이 아니다.
     /// </summary>
-    public static ModelRunStatus Run(byte[] pixelData, int width, int height, bool isCustom, out float[] output)
+    public static ModelRunStatus Run(byte[] pixelData, int width, int height, bool isCustom, out float[] output) =>
+        Run(pixelData, width, height, isCustom ? ModelSlot.Custom : ModelSlot.Stock, out output);
+
+    public static ModelRunStatus Run(byte[] pixelData, int width, int height, ModelSlot slot, out float[] output)
     {
         output = null;
         if (!EnsureModelsLoaded()) return ModelRunStatus.Failed;
 
 #if UNITY_IOS && !UNITY_EDITOR
+        if (!IsOnIosNativeBridge(slot)) return ModelRunStatus.NotConfigured;
         // 네이티브 쪽은 실패해도 0을 돌려준다. 모델 출력 개수를 모르니 0개를 빈 성공으로 치지 않고 실패로 본다.
-        output = RunInference(pixelData, width, height, isCustom);
+        output = RunInference(pixelData, width, height, slot == ModelSlot.Custom);
         return output != null ? ModelRunStatus.Succeeded : ModelRunStatus.Failed;
 #else
-        if (isCustom && !SentisDetector.IsCustomLoaded) return ModelRunStatus.NotConfigured;
-        output = SentisDetector.RunInference(pixelData, isCustom);
+        if (slot != ModelSlot.Stock && !SentisDetector.IsLoaded(slot)) return ModelRunStatus.NotConfigured;
+        output = SentisDetector.RunInference(pixelData, slot);
         return output != null ? ModelRunStatus.Succeeded : ModelRunStatus.Failed;
+#endif
+    }
+
+    /// <summary>
+    /// iOS 네이티브 브리지(YoloCoreMLBridge.mm)가 돌릴 수 있는 모델인지. 브리지는 stock·custom 두 모델만 받는다.
+    /// 횡단보도(A-20)는 CoreML 모델을 아직 만들지 않아서 iOS에서는 NotConfigured로 둔다.
+    /// </summary>
+    public static bool IsOnIosNativeBridge(ModelSlot slot) => slot == ModelSlot.Stock || slot == ModelSlot.Custom;
+
+    /// <summary>이 모델을 돌릴 수 있는지. 없으면 Run이 NotConfigured를 돌려준다. 탐지기는 없는 모델을 돌리느라 한 프레임을 기다리지 않게 먼저 본다.</summary>
+    public static bool IsConfigured(ModelSlot slot)
+    {
+#if UNITY_IOS && !UNITY_EDITOR
+        return IsOnIosNativeBridge(slot);
+#else
+        return slot == ModelSlot.Stock || SentisDetector.IsLoaded(slot);
 #endif
     }
 
@@ -132,10 +152,13 @@ public static class CoreMLBridge
     /// Run과 같은 추론을 메인 스레드를 막지 않고 한다(B-11). 코루틴으로 돌리고, 끝나면 result에 상태와 결과가 있다.
     /// iOS는 네이티브 CoreML이 동기라서 바로 돌리고 끝낸다. iOS는 아직 재 보지 않아 동작을 바꾸지 않는다.
     /// </summary>
-    public static IEnumerator RunAsync(byte[] pixelData, int width, int height, bool isCustom, SentisDetector.AsyncResult result)
+    public static IEnumerator RunAsync(byte[] pixelData, int width, int height, bool isCustom, SentisDetector.AsyncResult result) =>
+        RunAsync(pixelData, width, height, isCustom ? ModelSlot.Custom : ModelSlot.Stock, result);
+
+    public static IEnumerator RunAsync(byte[] pixelData, int width, int height, ModelSlot slot, SentisDetector.AsyncResult result)
     {
 #if UNITY_IOS && !UNITY_EDITOR
-        result.Status = Run(pixelData, width, height, isCustom, out result.Output);
+        result.Status = Run(pixelData, width, height, slot, out result.Output);
         yield break;
 #else
         if (!EnsureModelsLoaded())
@@ -144,7 +167,7 @@ public static class CoreMLBridge
             result.Output = null;
             return Empty();
         }
-        return SentisDetector.RunAsync(pixelData, isCustom, result);
+        return SentisDetector.RunAsync(pixelData, slot, result);
 #endif
     }
 
