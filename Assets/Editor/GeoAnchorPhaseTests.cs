@@ -246,6 +246,41 @@ public class GeoAnchorPhaseTests
         Assert.AreEqual(expected, GeoAnchorController.ShouldRecenterExtent(east, north, 500.0));
     }
 
+    // #180: AR 평면으로 잰 폰 높이가 들어오면 GeoPlayer 높이를 그쪽으로 옮기고, 범위 밖이거나 없으면 마지막 값을 유지한다.
+    [Test]
+    public void EyeHeightFollowsMeasuredPhoneHeight()
+    {
+        SetField("eyeHeight", 1.5f);
+        float? phone = null;
+        SetField("phoneHeightSource", (System.Func<float?>)(() => phone));
+        AnchorWithFallback();
+        MethodInfo step = typeof(GeoAnchorController).GetMethod("StepEyeHeight", Private);
+
+        step.Invoke(controller, new object[] { 1f });
+        Assert.AreEqual(1.5f, controller.CurrentEyeHeight, 1e-4f, "폰 높이를 모르면 기본값이다.");
+
+        phone = 1.3f;
+        step.Invoke(controller, new object[] { 30f });
+        Assert.AreEqual(1.3f, controller.CurrentEyeHeight, 0.01f);
+
+        phone = 3.0f; // 범위 밖(잘못 잡힌 평면)
+        step.Invoke(controller, new object[] { 30f });
+        Assert.AreEqual(1.3f, controller.CurrentEyeHeight, 0.01f);
+
+        phone = null; // 평면이 잠깐 안 보임
+        step.Invoke(controller, new object[] { 30f });
+        Assert.AreEqual(1.3f, controller.CurrentEyeHeight, 0.01f, "한 번 잰 폰 높이는 유지한다.");
+    }
+
+    [Test]
+    public void EyeHeightMovesSlowly()
+    {
+        float oneSecond = GeoAnchorController.SmoothEyeHeight(1.5f, 1.3f, 1f);
+        Assert.That(oneSecond, Is.InRange(1.4f, 1.47f), "1초에 다 옮기지 않는다(시간 상수 3초).");
+        Assert.AreEqual(1.3f, GeoAnchorController.SmoothEyeHeight(1.5f, 1.3f, 30f), 0.001f);
+        Assert.AreEqual(1.5f, GeoAnchorController.SmoothEyeHeight(1.5f, 1.3f, 0f), 1e-6f);
+    }
+
     private void AnchorWithFallback()
     {
         location.Position = new ArcGISPoint(127.0, 36.0, 0, ArcGISSpatialReference.WGS84());
