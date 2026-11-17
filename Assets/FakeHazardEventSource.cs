@@ -120,6 +120,17 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         }
     }
 
+    private void ScenarioCrosswalk()
+    {
+        // 정면 5m 횡단보도 (C-30). B처럼 "주의"로 한 번 보내고 4초 뒤 해제한다.
+        // 음성 "정면 5미터 횡단보도"가 한 번만 나오고, 비프·배너·바닥 원은 없어야 한다.
+        Add(new FakeHazard
+        {
+            label = DetectionLabels.Crosswalk, isStatic = true, bearing = 0f, distance = 5f,
+            levelRule = h => HazardLevel.Caution, lifetime = 4f
+        });
+    }
+
     private void ClearAll()
     {
         for (int i = hazards.Count - 1; i >= 0; i--) Remove(hazards[i], HazardClearReason.Resolved);
@@ -219,8 +230,8 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         obj.name = $"Fake_{h.label}_{h.id}";
         Destroy(obj.GetComponent<Collider>()); // 지형 레이캐스트에 걸리지 않게
 
-        float height = h.label == DetectionLabels.Car ? 1.5f : h.label == DetectionLabels.Person ? 1.7f : 1.2f;
-        float diameter = h.label == DetectionLabels.Car ? 1.8f : 0.6f;
+        float height = h.label == DetectionLabels.Car ? 1.5f : h.label == DetectionLabels.Person ? 1.7f : h.label == DetectionLabels.Crosswalk ? 0.02f : 1.2f;
+        float diameter = h.label == DetectionLabels.Car ? 1.8f : h.label == DetectionLabels.Crosswalk ? 3f : 0.6f; // 횡단보도는 바닥에 얇고 넓게
         obj.transform.localScale = new Vector3(diameter, height / 2f, diameter); // 기본 원기둥은 높이 2
 
         obj.GetComponent<Renderer>().material.color = new Color(0.2f, 0.4f, 1f); // 라벨 색 역할 (파랑)
@@ -262,7 +273,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
 
         // 왼쪽 위 구석(개발자 모드 전환 영역)을 피해서 조금 아래에서 시작한다
         float x = 20f, y = Screen.height * 0.22f, w = 420f, h = 52f, gap = 8f;
-        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 7 * (h + gap) + 250f), "");
+        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 8 * (h + gap) + 250f), "");
 
         if (GUI.Button(new Rect(x, y, w, h), "① 정면 자동차가 다가옴", buttonStyle)) ScenarioCarApproaching(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "② 왼쪽 앞 사람이 멈춰 있음", buttonStyle)) ScenarioPersonStopped(); y += h + gap;
@@ -271,6 +282,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         if (GUI.Button(new Rect(x, y, w, h), "⑤ 차가 안 보이게 됨 → 추적 끝", buttonStyle)) ScenarioCarLost(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "⑥ 탐지 입력 끊김", buttonStyle)) ScenarioInputStale(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "⑦ 모두 해제", buttonStyle)) ClearAll(); y += h + gap;
+        if (GUI.Button(new Rect(x, y, w, h), "⑧ 정면 횡단보도 (안내)", buttonStyle)) ScenarioCrosswalk(); y += h + gap;
 
         if (presenter == null) presenter = FindAnyObjectByType<HazardPresenter>();
         HazardEvent? top = presenter != null ? presenter.CurrentTop : null;
