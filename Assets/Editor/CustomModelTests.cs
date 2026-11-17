@@ -9,16 +9,18 @@ using UnityEngine;
 public class CustomModelTests
 {
     private const string ImagePath = "Assets/Editor/TestData/bus.jpg";
+    // A-20: 한국 거리 횡단보도(사람 눈높이). crosswalk_3 v1(ece479, CC BY 4.0)에서 평가용으로 뺀 사진이라 학습에는 안 썼다.
+    private const string CrosswalkImagePath = "Assets/Editor/TestData/crosswalk.jpg";
     private static int InputSize => SentisDetector.InputSize; // 모델에서 읽는다(B-11)
     private const int CustomClassCount = 9;
     private const int PersonClass = 6; // Bike, Bollard, Car, Curb, Hole, Kickboard, Person, Pillar, Stairs
 
-    private static byte[] LoadInput()
+    private static byte[] LoadInput(string path = ImagePath)
     {
         var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
         try
         {
-            tex.LoadImage(File.ReadAllBytes(ImagePath));
+            tex.LoadImage(File.ReadAllBytes(path));
             byte[] bytes = LetterboxUtil.ToLetterboxedBytes(tex, InputSize, out _, out _, out _);
             return FlipRows(bytes);
         }
@@ -104,6 +106,27 @@ public class CustomModelTests
 
         Assert.That(CoreMLBridge.Run(input, InputSize, InputSize, ModelSlot.Stock, out _), Is.EqualTo(ModelRunStatus.Succeeded), "횡단보도와 상관없이 stock은 돈다");
         Assert.That(CoreMLBridge.Run(input, InputSize, InputSize, ModelSlot.Custom, out _), Is.EqualTo(ModelRunStatus.Succeeded), "횡단보도와 상관없이 custom은 돈다");
+    }
+
+    // A-20: 횡단보도 모델이 횡단보도 사진에서는 앱 기준값 이상으로 잡고, 횡단보도가 없는 bus.jpg에서는 아무것도 안 잡아야 한다.
+    // 정확도는 tools/ml/crosswalk/evaluate.py로 평가 세트에서 따로 잰다. 여기서는 Sentis에서 같은 결과가 나오는지만 본다.
+    [Test]
+    public void CrosswalkModel_FindsCrosswalk_AndNothingInBusImage()
+    {
+        Assert.That(SentisDetector.LoadModels(), Is.True);
+        Assert.That(SentisDetector.IsCrosswalkLoaded, Is.True, "Resources/Models/yolo26n_crosswalk.onnx를 못 읽음");
+        const float threshold = CameraObjectDetector.DefaultCrosswalkConfThreshold;
+
+        Assert.That(MaxScore(SentisDetector.RunInference(LoadInput(CrosswalkImagePath), ModelSlot.Crosswalk)), Is.GreaterThanOrEqualTo(threshold), "횡단보도 사진에서 횡단보도를 못 찾음");
+        Assert.That(MaxScore(SentisDetector.RunInference(LoadInput(), ModelSlot.Crosswalk)), Is.LessThan(threshold), "횡단보도가 없는 사진에서 횡단보도를 찾음");
+    }
+
+    private static float MaxScore(float[] output)
+    {
+        Assert.That(output, Is.Not.Null);
+        float max = 0f;
+        for (int i = 0; i < output.Length; i += 6) max = Mathf.Max(max, output[i + 4]);
+        return max;
     }
 
     // B-11: 비동기 추론도 동기 추론과 같은 결과를 내야 한다. 폰에서 멈춤이 사라지는지는 폰에서만 알 수 있다.
