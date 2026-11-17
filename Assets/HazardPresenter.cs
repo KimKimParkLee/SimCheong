@@ -214,7 +214,7 @@ public class HazardPresenter : MonoBehaviour
             string label = top.Label ?? "";
             if (lastSpokenTimeByLabel.TryGetValue(label, out float t) && Time.time - t < speechCooldownSeconds) return;
 
-            Speak(top, distance);
+            Speak(top, distance, "처음");
             if (!near) HapticsBridge.Vibrate(HapticsBridge.Danger); // 바로 앞이면 Near 반복이 이미 울리고 있다
             return;
         }
@@ -227,13 +227,18 @@ public class HazardPresenter : MonoBehaviour
         bool observed = top.Evidence == HazardEvidence.Observed;
         bool timeToRepeat = !top.IsStatic && Time.time - last.time >= repeatSeconds;
         bool halved = distance.HasValue && distance.Value <= last.distance * 0.5f;
-        if (becameNear || (observed && (timeToRepeat || halved))) Speak(top, distance);
+        if (becameNear) Speak(top, distance, "바로 앞");
+        else if (observed && halved) Speak(top, distance, "거리 절반");
+        else if (observed && timeToRepeat) Speak(top, distance, "8초");
     }
 
-    private void Speak(HazardEvent e, float? distance)
+    // reason은 걷기 로그에서 음성이 왜 나왔는지 세는 데 쓴다 (C-26).
+    private void Speak(HazardEvent e, float? distance, string reason)
     {
         string text = BuildDangerPhrase(e, distance);
         TTSBridge.Speak(text, TTSBridge.Priority.Urgent); // 위험 경고는 다른 안내를 끊고 바로 말한다
+        // [TTS] 로그는 에디터에서만 찍혀서, 폰 걷기 테스트에서도 음성 개수와 이유를 셀 수 있게 따로 남긴다
+        Debug.Log($"[C 음성] {text} | track {e.TrackId} | 멈춤={e.IsStatic} | 이유={reason}");
 
         lastSpeechTime = Time.time;
         lastSpokenTimeByLabel[e.Label ?? ""] = Time.time;
