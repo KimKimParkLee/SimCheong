@@ -16,6 +16,8 @@ using UnityEngine;
 ///     멀어도 일정 크기 아래로는 줄이지 않는다. useStereoPan을 끄면 예전 3D 방식으로 돌아간다 (C-13 비교용).
 ///   - Lost/Predicted는 안 보일 뿐 안전하다는 뜻이 아니라서 경고를 유지하고, Stale(입력 자체가 오래됨)은 비프에서 뺀다.
 ///   - Cleared는 이유와 상관없이 비프·깜빡임만 멈춘다. "지나갔어요" 같은 안내는 하지 않는다.
+///   - 횡단보도(crosswalk)는 위험이 아니라 안내다 (C-30). 위험 목록과 따로 받아서 비프·깜빡임·배너·바닥 원·복도 색에 넣지 않고,
+///     track마다 한 번 "정면 5미터 횡단보도"라고 말하고(다른 경고를 끊지 않는 Info) 가벼운 진동(Notice)을 한 번 준다.
 ///
 /// 이벤트 소스는 두 칸이다 (C-14).
 ///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
@@ -40,6 +42,8 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float panFullAngle = 25f; // 이 각도 이상이면 한쪽 끝까지
     [SerializeField] private float maxPan = 0.9f; // 한쪽 이어폰만 쓰는 사용자도 있어서, 반대쪽 소리를 완전히 없애지 않는다
     [SerializeField] private float farVolume = 0.5f; // 멀리 있어도 이 비율 아래로는 줄이지 않는다 (위험 비프는 잘 들려야 함)
+    [SerializeField] private float guideCooldownSeconds = 30f; // 횡단보도 안내를 말한 뒤 이 시간 안에는 다시 말하지 않는다 (track이 끊겼다 다시 생겨도)
+    [SerializeField] private float guideMaxWaitSeconds = 3f; // 다른 음성 때문에 이보다 오래 못 말하면 버린다 (늦은 안내는 위치가 틀린다)
 
     // 트랙별 마지막 안내. 다시 안내할지(시간·거리) 판단하는 데 쓴다.
     private struct Announcement
@@ -55,6 +59,12 @@ public class HazardPresenter : MonoBehaviour
     private readonly Dictionary<int, Announcement> announced = new Dictionary<int, Announcement>();
     private float lastSpeechTime = -999f;
     private bool nearVibrating = false;
+
+    // 횡단보도 안내 (C-30)
+    private readonly HashSet<int> guideAnnounced = new HashSet<int>();
+    private HazardEvent? pendingGuide;
+    private float pendingGuideSince;
+    private float lastGuideSpokenTime = -999f;
 
     private HazardBeeper beeper;
     private AudioSource beeperAudio;
@@ -108,6 +118,8 @@ public class HazardPresenter : MonoBehaviour
         foreach (var id in active.Keys) HazardView.Show(id, HazardLevel.None);
         active.Clear();
         announced.Clear();
+        guideAnnounced.Clear();
+        pendingGuide = null;
         StopBeeper();
         StopNearVibration();
         CurrentTop = null;
@@ -115,6 +127,12 @@ public class HazardPresenter : MonoBehaviour
 
     private void Apply(HazardEvent e)
     {
+        if (IsGuide(e.Label))
+        {
+            ApplyGuide(e);
+            return;
+        }
+
         if (e.Change == HazardChange.Cleared || e.Level == HazardLevel.None)
         {
             active.Remove(e.TrackId);
@@ -146,6 +164,7 @@ public class HazardPresenter : MonoBehaviour
         {
             StopBeeper();
             StopNearVibration();
+            TryAnnounceGuide();
             return;
         }
 
@@ -186,6 +205,7 @@ public class HazardPresenter : MonoBehaviour
         beeper.UpdateBeeping(beepDistance, inHallway: imminent);
 
         UpdateVoiceAndHaptics(top, knownDistance);
+        TryAnnounceGuide();
     }
 
     // 1등 대상 기준으로 음성·진동을 정한다. 주의 단계는 비프만 낸다.
@@ -248,6 +268,70 @@ public class HazardPresenter : MonoBehaviour
             distance = distance ?? float.MaxValue,
             near = distance.HasValue && distance.Value < nearDistance
         };
+        LastSpoken = text;
+    }
+
+    // 위험이 아니라 안내로 다루는 라벨. 지금은 횡단보도 하나 (C-30).
+    public static bool IsGuide(string label)
+    {
+        return string.Equals(label, DetectionLabels.Crosswalk, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    // 횡단보도는 track마다 한 번만 말한다. 이미 하나를 기다리는 중이면 새 track은 버린다 (같은 횡단보도일 가능성이 높다).
+    private void ApplyGuide(HazardEvent e)
+    {
+        if (e.Change == HazardChange.Cleared || e.Level == HazardLevel.None)
+        {
+            // 기다리던 안내는 남겨 둔다 - B가 한 번만 보내고 바로 지울 수도 있어서. 오래 기다리면 TryAnnounceGuide가 버린다.
+            guideAnnounced.Remove(e.TrackId);
+            return;
+        }
+        if (guideAnnounced.Contains(e.TrackId)) return;
+        if (pendingGuide.HasValue)
+        {
+            if (pendingGuide.Value.TrackId == e.TrackId) pendingGuide = e; // 같은 track이면 최신 거리·방향으로
+            return;
+        }
+        pendingGuide = e;
+        pendingGuideSince = Time.time;
+    }
+
+    // 위험 음성이 먼저다. 말하는 중이거나, 아직 안내하지 않은 위험이 1등이면 기다린다.
+    private void TryAnnounceGuide()
+    {
+        if (!pendingGuide.HasValue) return;
+
+        HazardEvent e = pendingGuide.Value;
+        if (Time.time - pendingGuideSince > guideMaxWaitSeconds)
+        {
+            pendingGuide = null;
+            guideAnnounced.Add(e.TrackId);
+            Debug.Log($"[C 음성] (안 함) 횡단보도 | track {e.TrackId} | 이유=다른 음성 때문에 {guideMaxWaitSeconds:F0}초 넘게 기다림");
+            return;
+        }
+        if (Time.time - lastSpeechTime < minSpeechGapSeconds || TTSBridge.IsSpeaking) return;
+        if (CurrentTop.HasValue && CurrentTop.Value.Level == HazardLevel.Imminent && !announced.ContainsKey(CurrentTop.Value.TrackId)) return;
+
+        pendingGuide = null;
+        guideAnnounced.Add(e.TrackId);
+        if (Time.time - lastGuideSpokenTime < guideCooldownSeconds)
+        {
+            Debug.Log($"[C 음성] (안 함) 횡단보도 | track {e.TrackId} | 이유={guideCooldownSeconds:F0}초 안에 이미 말함");
+            return;
+        }
+
+        float? distance = e.DistanceMeters;
+        Transform origin = ResolveListener();
+        if (!distance.HasValue && e.GroundPositionWorld.HasValue && origin != null)
+            distance = Vector3.Distance(e.GroundPositionWorld.Value, origin.position);
+
+        string text = BuildDangerPhrase(e, distance); // "정면 5미터 횡단보도" - 문장 모양은 위험 경고와 같다
+        TTSBridge.Speak(text, TTSBridge.Priority.Info); // 안내라서 다른 음성을 끊지 않는다
+        if (!nearVibrating) HapticsBridge.Vibrate(HapticsBridge.Notice); // 바로 앞 진동(Near 반복)을 끊지 않게
+        Debug.Log($"[C 음성] {text} | track {e.TrackId} | 멈춤={e.IsStatic} | 이유=횡단보도 안내");
+
+        lastSpeechTime = Time.time;
+        lastGuideSpokenTime = Time.time;
         LastSpoken = text;
     }
 
@@ -358,6 +442,7 @@ public class HazardPresenter : MonoBehaviour
             case "pillar": return "기둥";
             case "hole": return "구멍";
             case "curb": return "턱";
+            case "crosswalk": return "횡단보도";
             default: return "장애물";
         }
     }
