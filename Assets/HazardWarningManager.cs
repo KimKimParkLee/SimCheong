@@ -102,6 +102,11 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     // #145: 차가 왜 "다가옴"이 됐는지 보려고 판정에 쓰인 값을 남긴다(11/15 걷기에서 주차장 오탐 7번이 남았는데 관측별 기록이 없었다).
     // 예: | 차 속도 직전 5.1·그전 4.8m/s 방향차 12° 의심 없음 주차자리 없음 시작 혼자 관측 (-255.1,362.5,1.2초전) (-255.3,360.1,0.9초전) …
     // 관측은 스무딩 전 월드 위치(x,z)다. [B 진단]의 사용자 위치와 맞춰 보면 옆 주차 차로 옮겨 붙었는지 보인다.
+    // 관측마다 탐지 상자(화면 비율, 위가 0)와 바닥 광선 거리도 남긴다(#145, 11/17 걷기).
+    // 예: (-109.8,-8.7,0.7초전 상자 x0.31~0.74 y0.40~0.62 거리 12.5m)
+    // - 거리가 줄어든 만큼 상자 너비가 안 커졌으면: 상자 아래가 가려졌다가 보인 것
+    // - 상자 위치가 한 번에 크게 옮겨졌으면: 겹친 옆 차로 넘어간 것
+    // - 상자 높이는 그대로인데 위아래로만 움직였으면: 걸을 때 폰 기울기
     private static void AppendVehicleEvidence(StringBuilder sb, WorldTrack track, float now)
     {
         Vector3 last = track.lastRawVelocity;
@@ -118,7 +123,13 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         for (int k = 0; k < track.measuredHistory.Count; k++)
         {
             Vector3 p = track.measuredHistory[k];
-            sb.Append($" ({p.x:F1},{p.z:F1},{now - track.measuredHistoryTimes[k]:F1}초전)");
+            sb.Append($" ({p.x:F1},{p.z:F1},{now - track.measuredHistoryTimes[k]:F1}초전");
+            Rect box = k < track.measuredHistoryBoxes.Count ? track.measuredHistoryBoxes[k] : default;
+            if (box.width > 0f && box.height > 0f)
+                sb.Append($" 상자 x{box.xMin:F2}~{box.xMax:F2} y{box.yMin:F2}~{box.yMax:F2}");
+            float range = k < track.measuredHistoryRanges.Count ? track.measuredHistoryRanges[k] : 0f;
+            if (range > 0f) sb.Append($" 거리 {range:F1}m");
+            sb.Append(')');
         }
     }
 

@@ -69,6 +69,11 @@ public class WorldTrack
     // 그 자리에 차가 그대로 있다는 뜻이라 움직임을 믿지 않는다(motionContradicted).
     public readonly List<Vector3> measuredHistory = new List<Vector3>();
     public readonly List<float> measuredHistoryTimes = new List<float>();
+    // #145: 위 관측마다의 탐지 상자(화면 비율, 위가 0)와 바닥 광선 거리. 모르면 상자 크기 0·거리 0이다.
+    // 11/17 걷기에서 주차된 차가 0.7초에 7.6m 다가온다고 잡혔는데, 상자 아래가 가려졌는지·옆 차로 넘어갔는지·폰 기울기 때문인지
+    // 위치만으로는 가를 수 없었다. [B 위험 시작]에 같이 남긴다(판정에는 아직 안 쓴다).
+    public readonly List<Rect> measuredHistoryBoxes = new List<Rect>();
+    public readonly List<float> measuredHistoryRanges = new List<float>();
     public bool motionContradicted;
     // 처음 본 관측 하나로 의심만 한 상태면, 그 관측의 트랙(contradictedBy)이 다음에 같은 자리(contradictedAt)에 또 보이면 확정하고,
     // 다른 곳에서 보이면(뒤따라오던 차) 푼다(#158 리뷰).
@@ -214,7 +219,9 @@ public class WorldTracker
     /// 매칭 안 되면 새 트랙을 만든다.
     /// </summary>
     /// <param name="observationAge">관측(캡처)부터 지금까지 걸린 시간(초). 움직이는 물체는 그만큼 앞당겨 지금 위치와 섞는다(#143).</param>
-    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f)
+    /// <param name="box">탐지 상자(화면 비율). 차량 관측 기록에만 남긴다(#145).</param>
+    /// <param name="range">바닥 광선 거리(m). 차량 관측 기록에만 남긴다(#145).</param>
+    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f, Rect box = default, float range = 0f)
     {
         float now = clock();
         float gate = isStatic ? staticGating : dynamicGating;
@@ -242,7 +249,7 @@ public class WorldTracker
         {
             CheckLeftBehind(label, measuredPos, best, now);
             if (isFastVehicle && best.hitCount == 1) best.startedNearOtherVehicle = HasNeighborVehicle(best, measuredPos);
-            RecordMeasurement(best, measuredPos, now);
+            RecordMeasurement(best, measuredPos, now, box, range);
 
             // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
@@ -365,7 +372,7 @@ public class WorldTracker
         // 사람은 스무딩된 위치끼리 비교해 위치 흔들림을 다가옴으로 볼 가능성을 줄인다(#113 리뷰).
         if (isFastVehicle || (!isStatic && intervalScale > 1f)) newTrack.positionHistory.Add(measuredPos);
         CheckLeftBehind(label, measuredPos, newTrack, now);
-        RecordMeasurement(newTrack, measuredPos, now);
+        RecordMeasurement(newTrack, measuredPos, now, box, range);
         tracks.Add(newTrack);
         return (newTrack, true);
     }
@@ -457,15 +464,19 @@ public class WorldTracker
         return false;
     }
 
-    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now)
+    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now, Rect box, float range)
     {
         if (!IsFastVehicle(t.label)) return;
         t.measuredHistory.Add(measuredPos);
         t.measuredHistoryTimes.Add(now);
+        t.measuredHistoryBoxes.Add(box);
+        t.measuredHistoryRanges.Add(range);
         if (t.measuredHistory.Count > measuredHistoryLength)
         {
             t.measuredHistory.RemoveAt(0);
             t.measuredHistoryTimes.RemoveAt(0);
+            t.measuredHistoryBoxes.RemoveAt(0);
+            t.measuredHistoryRanges.RemoveAt(0);
         }
     }
 
