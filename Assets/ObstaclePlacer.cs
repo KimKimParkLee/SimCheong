@@ -102,12 +102,33 @@ public static class ObstaclePlacer
     }
 
     // 이 거리보다 멀리서 관측된 건, 스폰 후보로 삼지 않는다. (멀리서 관측된 건 위치가 불안정할 수 있으므로)
-    // 정적 물체는 짧게(3.5m) - 어차피 안 움직이니 가까워질 때까지 기다려도 안전.
     // 동적 물체는 길게(15m) - 차 등은 미리 알아야 반응할 시간이 있음.
+    // #146: 정적 물체는 1학기부터 3.5m였다("어차피 안 움직이니 가까워질 때까지 기다려도 안전").
+    // 11/17 걷기에서 볼라드를 6~7m에서 이미 잡았는데 3.5m 밖 관측을 버려서 1.9·2.3m에서야 경고했다(두 번째는 8초 늦음).
+    // 걸으면서 2m 앞에서 처음 들으면 피할 시간이 짧아서 6m까지 받는다. 위험은 여전히 복도 안 5m부터다(HazardEvaluator).
+    // 연석·구멍은 바닥에 붙은 납작한 것이라 먼 거리 위치가 더 불안정해서 3.5m 그대로 둔다(지금은 둘 다 경고 대상이 아니다).
+    public const float StaticMaxDistance = 6f;
+    public const float FlatStaticMaxDistance = 3.5f;
+    // 정적 물체 위치는 이 거리 안까지 와서 확정한다. 먼 관측으로 잡은 위치가 굳으면 가까이서 거리가 틀린다(#146).
+    // 예전에는 관측이 3.5m 안에서만 들어와서 확정 위치도 늘 3.5m 안 관측이었다. 그 기준을 그대로 둔다.
+    public const float StaticPositionLockDistance = 3.5f;
+
     public static float GetMaxDistanceForLabel(string label, bool isStatic)
     {
-        if (isStatic) return 3.5f;
-        return 15f;
+        if (!isStatic) return 15f;
+        return label == "curb" || label == "hole" ? FlatStaticMaxDistance : StaticMaxDistance;
+    }
+
+    /// <summary>
+    /// 정적 트랙의 위치를 영구히 확정할지. 4번 이상 관측됐고 사용자와 수평으로 StaticPositionLockDistance 안이어야 한다(#146).
+    /// 확정 전까지는 WorldTracker가 최근 관측 3개의 중앙값으로 계속 고친다.
+    /// </summary>
+    public static bool ShouldLockStaticPosition(WorldTrack track, Vector3 playerPosition)
+    {
+        if (!track.isStatic || track.hitCount < 4) return false;
+        Vector3 offset = track.position - playerPosition;
+        offset.y = 0f;
+        return offset.magnitude <= StaticPositionLockDistance;
     }
 
     /// <summary>
@@ -184,8 +205,8 @@ public static class ObstaclePlacer
             track.instance.transform.position = adjustedCenter + Vector3.up * (height / 2f);
         }
 
-        // 정적 물체가 4번 이상 관측되면, 그 위치를 영구히 확정
-        if (track.isStatic && track.hitCount >= 4)
+        // 정적 물체가 4번 이상 관측되고 3.5m 안까지 왔으면, 그 위치를 영구히 확정(#146)
+        if (ShouldLockStaticPosition(track, playerTransform.position))
         {
             track.positionConfirmed = true;
         }
