@@ -30,6 +30,11 @@ public class DetectionFrameProcessor
     // 이미 횡단보도 위일 수도 있다. 바닥 지점이 사용자를 따라와 새 트랙이 생기면 건너는 중에 또 안내한다. 그래서 이 관측은 버린다.
     // 5m 안내는 앞쪽 끝이 보이는 먼 관측으로 이미 정해진다. 11/17 걷기 사진에서 바로 앞 횡단보도 상자는 아래 끝이 0.95~1.0이었다.
     public const float CrosswalkBottomEdge = 0.97f;
+
+    // #204 리뷰(성운): 횡단보도는 길 폭만큼 넓다. 상자 아래 끝 20·50·80% 샘플의 중앙값을 쓰면, 정면 횡단보도도 가운데가 가장 가깝고
+    // 양옆이 멀어서 옆 샘플이 뽑힌다. 화면 폭 80% 상자면 6m 앞에서 옆으로 약 1.4m라 씬의 복도 반폭(1.25m)을 넘어 "복도 밖"이 된다.
+    // 그래서 횡단보도는 상자 아래 끝에서 화면 가운데(정면)에 가장 가까운 곳과 그 양옆(화면 폭 5%)만 본다.
+    private const float CrosswalkSampleSpread = 0.05f;
     private const float MinDistanceMeters = 1.5f; // 안전 마진보다 가까우면 계산 오류일 가능성이 더 높다고 보고 버린다
     private const float MaxSpreadRatio = 1.5f;
     private const float ExtendedSampleRatio = 0.08f; // 물체 발밑을 더 안정적으로 잡으려고 상자 아래로 조금 더 본다
@@ -129,7 +134,7 @@ public class DetectionFrameProcessor
                 continue;
             }
 
-            SampleGround(frame, result.Bounds, heightPixels);
+            SampleGround(frame, result.Bounds, heightPixels, result.Label == DetectionLabels.Crosswalk);
             if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
 
             var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
@@ -139,18 +144,30 @@ public class DetectionFrameProcessor
     }
 
     // 상자 아래쪽 세 곳과 그보다 조금 아래 한 곳을 raycast한다. 한 곳만 쓰면 지형 경계나 물체 가장자리에서 결과가 튄다.
-    private void SampleGround(in DetectionFrame frame, Rect bounds, float heightPixels)
+    // 횡단보도는 아래쪽 세 곳을 상자 전체가 아니라 정면(화면 가운데)에 가장 가까운 곳 주변으로 잡는다(#204 리뷰).
+    private void SampleGround(in DetectionFrame frame, Rect bounds, float heightPixels, bool aroundAhead)
     {
         hits.Clear();
         distances.Clear();
 
-        foreach (float fraction in BottomSampleFractions)
+        float centerX = bounds.center.x;
+        if (aroundAhead)
         {
-            AddSample(frame, new Vector2(bounds.xMin + bounds.width * fraction, bounds.yMax));
+            centerX = Mathf.Clamp(0.5f, bounds.xMin, bounds.xMax);
+            AddSample(frame, new Vector2(Mathf.Clamp(centerX - CrosswalkSampleSpread, bounds.xMin, bounds.xMax), bounds.yMax));
+            AddSample(frame, new Vector2(centerX, bounds.yMax));
+            AddSample(frame, new Vector2(Mathf.Clamp(centerX + CrosswalkSampleSpread, bounds.xMin, bounds.xMax), bounds.yMax));
+        }
+        else
+        {
+            foreach (float fraction in BottomSampleFractions)
+            {
+                AddSample(frame, new Vector2(bounds.xMin + bounds.width * fraction, bounds.yMax));
+            }
         }
 
         float extendedPixels = Mathf.Min(heightPixels * ExtendedSampleRatio, MaxExtendedSamplePixels);
-        AddSample(frame, new Vector2(bounds.center.x, bounds.yMax + extendedPixels / frame.ImageSize.y));
+        AddSample(frame, new Vector2(centerX, bounds.yMax + extendedPixels / frame.ImageSize.y));
     }
 
     private void AddSample(in DetectionFrame frame, Vector2 boundsPoint)

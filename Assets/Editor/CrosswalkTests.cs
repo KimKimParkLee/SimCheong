@@ -79,6 +79,46 @@ public class CrosswalkTests
         if (!accepted) CollectionAssert.IsEmpty(rays, "버릴 관측은 바닥 광선도 쏘지 않는다.");
     }
 
+    // #204 리뷰(성운): 넓은 횡단보도는 상자 아래 끝에서 정면(화면 가운데)에 가장 가까운 곳 주변만 본다.
+    // 상자 전체의 20·50·80%를 보면 거리 중앙값이 옆 샘플이 되어, 정면 횡단보도가 복도(반폭 1.25m) 밖으로 나간다.
+    [TestCase(0.10f, 0.90f, 0.45f, 0.55f)] // 정면에 넓게: 가운데 주변
+    [TestCase(0.60f, 0.95f, 0.60f, 0.65f)] // 오른쪽 길: 가운데에 가장 가까운 왼쪽 끝 주변
+    [TestCase(0.05f, 0.30f, 0.25f, 0.30f)] // 왼쪽 길: 오른쪽 끝 주변
+    public void CrosswalkIsSampledNearestStraightAhead(float xMin, float xMax, float lowestX, float highestX)
+    {
+        var rays = new List<Vector2>();
+        var processor = new DetectionFrameProcessor(tracker, (in DetectionFrame f, Vector2 p, out Vector3 hit, out float d) =>
+        {
+            rays.Add(p);
+            d = 6f;
+            hit = new Vector3(p.x, 0f, d);
+            return true;
+        });
+
+        Process(processor, Crosswalk(Rect.MinMaxRect(xMin, 0.5f, xMax, 0.8f)));
+
+        Assert.AreEqual(4, rays.Count, "아래 끝 세 곳과 그 아래 한 곳");
+        foreach (Vector2 p in rays) Assert.That(p.x, Is.InRange(lowestX - 0.0001f, highestX + 0.0001f));
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+    }
+
+    [Test]
+    public void BollardIsStillSampledAcrossTheBox()
+    {
+        var rays = new List<Vector2>();
+        var processor = new DetectionFrameProcessor(tracker, (in DetectionFrame f, Vector2 p, out Vector3 hit, out float d) =>
+        {
+            rays.Add(p);
+            d = 3f;
+            hit = new Vector3(p.x, 0f, d);
+            return true;
+        });
+
+        Process(processor, new DetectionResult(ModelKeys.Custom, 0, DetectionLabels.Bollard, 0.9f, Rect.MinMaxRect(0.1f, 0.5f, 0.3f, 0.8f)));
+
+        CollectionAssert.AreEqual(new[] { 0.14f, 0.2f, 0.26f, 0.2f }, rays.Select(p => Mathf.Round(p.x * 100f) / 100f).ToArray());
+    }
+
     [Test]
     public void BottomEdgeRuleIsOnlyForCrosswalk()
     {
