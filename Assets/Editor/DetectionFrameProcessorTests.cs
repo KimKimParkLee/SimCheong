@@ -60,6 +60,7 @@ public class DetectionFrameProcessorTests
 
         Assert.AreEqual(expected, tracker.GetAllTracks().Count == 1);
     }
+
     [Test]
     public void HugeBoxIsIgnored()
     {
