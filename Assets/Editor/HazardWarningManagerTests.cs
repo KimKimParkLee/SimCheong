@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -70,5 +71,38 @@ public class HazardWarningManagerTests
 
         StringAssert.Contains("car#57", line);
         StringAssert.EndsWith("| 트랙 없음", line);
+    }
+
+    // #132: 1초마다 남기는 사람 줄은 사용자에게 가장 가까운 사람 트랙 하나다. 다른 라벨과 먼 사람은 고르지 않는다.
+    [Test]
+    public void NearestPersonIgnoresOtherLabelsAndFarPeople()
+    {
+        var tracks = new List<WorldTrack>
+        {
+            new WorldTrack { id = 1, label = "car", position = new Vector3(0f, 0f, 1f) },
+            new WorldTrack { id = 2, label = "person", position = new Vector3(0f, 0f, 4f) },
+            new WorldTrack { id = 3, label = "person", position = new Vector3(1f, 0f, 2f) },
+            new WorldTrack { id = 4, label = "person", position = new Vector3(0f, 0f, 9f) },
+        };
+
+        Assert.AreEqual(3, HazardWarningManager.FindNearestPerson(tracks, Vector3.zero, 8f).id);
+        tracks.RemoveAt(2);
+        Assert.AreEqual(2, HazardWarningManager.FindNearestPerson(tracks, Vector3.zero, 8f).id);
+        Assert.IsNull(HazardWarningManager.FindNearestPerson(tracks, Vector3.zero, 3f), "8m보다 먼 사람만 있으면 남기지 않는다");
+    }
+
+    [Test]
+    public void NearestPersonLineHasDistanceStillnessAndLevel()
+    {
+        var track = new WorldTrack
+        {
+            id = 110, label = "person", state = WorldTrackState.Confirmed, lastUpdateTime = 9.7f,
+            position = new Vector3(0.5f, 0f, 4.3f), lastMeasuredPosition = new Vector3(0.2f, 0f, 4.5f),
+            velocity = new Vector3(0f, 0f, 0.2f), stillFrameCount = 3,
+        };
+
+        string line = HazardWarningManager.FormatNearestPerson(track, Vector3.zero, Vector3.forward, HazardLevel.Caution, 10f);
+
+        Assert.AreEqual("[B 사람] person#110 거리 4.3m(측정 4.5m) 앞 4.3 옆 0.5m 측정 위치 (0.2, 4.5) 상태 Confirmed 멈춤 3회(정지) 속도 0.2m/s 마지막 관측 0.3초 전 경고 Caution", line);
     }
 }
