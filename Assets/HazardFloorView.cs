@@ -20,7 +20,7 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private HazardPresenter presenter; // 비우면 씬에서 찾는다
     [SerializeField] private Material markerMaterial; // 반투명 머티리얼 (HallwayMat)
     [SerializeField] private TMP_FontAsset font; // 한글 폰트 (AppleGothic SDF 1)
-    [SerializeField] private float eyeHeight = 1.5f; // 바닥 위치를 모를 때 사용자 위치에서 이만큼 아래를 바닥으로 (HallwayVisualizer와 같은 값)
+    [SerializeField] private float eyeHeight = 1.5f; // GeoAnchorController가 없을 때만 쓴다. 있으면 실제 폰 높이(CurrentEyeHeight, #181)를 따른다
     [SerializeField] private float labelHeight = 2.0f; // 라벨을 바닥에서 얼마나 위에 띄울지 (m)
     [SerializeField] private float labelFontSize = 4f; // 3D 글자 크기 (대략 0.1m 단위)
     [SerializeField] private float discSizeMultiplier = 1.6f; // 실제 대상 크기보다 원을 이만큼 크게 (작으면 화면에서 잘 안 보임)
@@ -210,9 +210,12 @@ public class HazardFloorView : MonoBehaviour
         forward.Normalize();
 
         Vector3 pos = origin.position + Quaternion.Euler(0f, e.BearingDegrees.Value, 0f) * forward * e.DistanceMeters.Value;
-        pos.y = origin.position.y - eyeHeight;
+        pos.y = origin.position.y - CurrentEyeHeight; // 사용자 위치는 폰 높이라, 그만큼 아래가 바닥이다
         return pos;
     }
+
+    // GeoPlayer와 같은 높이를 써야 바닥 원이 땅 아래로 들어가거나 뜨지 않는다 (C-27).
+    private float CurrentEyeHeight => geoAnchor != null ? geoAnchor.CurrentEyeHeight : eyeHeight;
 
     // 새 위험 정보가 오면 직전 위치와 비교해 수평 속도를 구하고, 다음 정보가 올 때까지는 그 속도로 앞으로 옮긴다.
     // 안 그러면 다가오는 차의 원이 정보가 올 때마다 뚝뚝 끊기며 실제 위치보다 뒤처져 보인다.

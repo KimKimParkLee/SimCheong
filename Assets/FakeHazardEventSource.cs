@@ -15,7 +15,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
     [SerializeField] private Transform player; // 비우면 GeoAnchorController.PlayerTransform, 없으면 메인 카메라
     [SerializeField] private HazardPresenter presenter; // 화면에 1등·마지막 음성을 보여줄 때 쓴다. 비우면 씬에서 찾는다
     [SerializeField] private float updateInterval = 0.2f; // Updated 이벤트를 보내는 주기 (실제 판정 주기 흉내)
-    [SerializeField] private float eyeHeight = 1.6f; // 사용자 위치(눈높이)에서 이만큼 아래를 바닥으로 본다
+    [SerializeField] private float eyeHeight = 1.6f; // GeoAnchorController가 없을 때만 쓴다. 있으면 실제 폰 높이(CurrentEyeHeight, #181)를 따른다
 
     public event Action<HazardEvent> HazardChanged;
     public IReadOnlyCollection<HazardEvent> ActiveHazards => lastEvents.Values;
@@ -209,7 +209,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         forward.Normalize();
         Vector3 dir = Quaternion.Euler(0f, h.bearing, 0f) * forward;
         Vector3 pos = origin.position + dir * h.distance;
-        pos.y = origin.position.y - eyeHeight;
+        pos.y = origin.position.y - (geoAnchor != null ? geoAnchor.CurrentEyeHeight : eyeHeight); // 바닥 원(HazardFloorView)과 같은 높이 (C-27)
         return pos;
     }
 
