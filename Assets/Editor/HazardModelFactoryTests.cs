@@ -29,6 +29,12 @@ public class HazardModelFactoryTests
     [TestCase("bicycle", 2, 4000)]
     [TestCase("kickboard", 2, 2000)]
     [TestCase("bollard", 2, 1000)]
+    [TestCase("bus", 2, 3000)]
+    [TestCase("motorcycle", 2, 4000)]
+    [TestCase("stairs", 2, 1000)]
+    [TestCase("pillar", 2, 1000)]
+    [TestCase("curb", 2, 1000)]
+    [TestCase("hole", 2, 1500)]
     public void Create_IsLight_AndStandsOnGroundAtItsHeight(string label, int maxRenderers, int maxTriangles)
     {
         GameObject model = HazardModelFactory.Create(label, body, dark);

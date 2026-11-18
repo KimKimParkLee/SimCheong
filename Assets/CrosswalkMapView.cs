@@ -11,7 +11,7 @@ using UnityEngine.UI;
 /// - 위치 정렬과 방향 확인(IsFullyReady) 뒤 1초마다 사용자 반경 ShowRadiusMeters 안에서 가까운 MaxMarkers개를 고른다.
 ///   표시 위치 = 사용자 월드 위치 + (동쪽, 북쪽) m. ArcGIS 월드는 +X가 동쪽, +Z가 북쪽이다(CrosswalkMapProbe.HeadingOf와 같은 기준).
 ///   GPS가 6~12m 틀릴 수 있어서 화면의 표시와 실제 횡단보도가 그만큼 어긋날 수 있다. 그걸 눈으로 보려고 만든다.
-/// - 모양: 바닥에 눕힌 3.5m 원 안에 흰 줄무늬. 색으로 종류를 나눈다(초록 = 신호등 있음, 밝은 회색 = 없음, 중간 회색 = 표시만).
+/// - 모양(A-28): 바닥에 눕힌 2.6m 원에 얇은 테두리 링 + 가운데 짧은 줄 5개(횡단보도 아이콘). 색으로 종류를 나눈다(초록 = 신호등 있음, 밝은 회색 = 없음, 중간 회색 = 표시만).
 ///   오픈스트리트맵 점에는 건너는 방향이 없어서 줄무늬는 늘 같은 방향이다.
 /// - 머티리얼은 Resources 에셋(MaterialPath)을 쓴다. 셰이더를 런타임에 찾으면 폰 빌드에서 빠져 분홍색이 된다(HallwayVisualizer 참고).
 /// - 표시 중에는 화면 오른쪽 아래에 출처(© OpenStreetMap contributors)를 띄운다. ODbL 조건이다.
@@ -26,7 +26,7 @@ public class CrosswalkMapView : MonoBehaviour
     //   숫자(m)를 쓰면 반경을 바꾼다. "test"를 쓰면 처음 보는 방향 앞 8·12·16m에 종류별 시험 표시 3개를 더한다(로그에 [A 실험]).
     public const string SwitchFileName = "bench_map_crosswalk";
     public const int MaxMarkers = 30;
-    private const float MarkerSize = 3.5f;
+    private const float MarkerSize = 2.6f; // A-28: 얇은 링 아이콘이라 조금 작게
     private const float RefreshSeconds = 1f;
     private const float LiftMeters = 0.04f; // 지형 위로 살짝 띄워 바닥과 겹쳐 깜빡이지 않게
     private const int RenderQueue = 3050;   // 복도 판(3000)보다 나중, 위험 원(3100)보다 먼저
@@ -277,11 +277,9 @@ public class CrosswalkMapView : MonoBehaviour
         return material;
     }
 
-    // 원 테두리(진한 링) + 안쪽 줄무늬 5개. 줄 사이는 옅게 칠해 바닥 위에서도 원 모양이 보이게 한다.
+    // 얇은 링 + 가운데 짧은 줄 5개 아이콘 (IconAlpha)
     private static Texture2D MakeStripeTexture()
     {
-        const float ringWidth = 0.10f;
-        const int stripes = 5;
         var tex = new Texture2D(TextureSize, TextureSize, TextureFormat.RGBA32, true)
         {
             wrapMode = TextureWrapMode.Clamp,
@@ -290,24 +288,42 @@ public class CrosswalkMapView : MonoBehaviour
         };
         var pixels = new Color32[TextureSize * TextureSize];
         float half = TextureSize * 0.5f;
-        float aa = 1.5f / half;
         for (int y = 0; y < TextureSize; y++)
         {
             for (int x = 0; x < TextureSize; x++)
             {
-                float r = new Vector2(x + 0.5f - half, y + 0.5f - half).magnitude / half;
-                float inside = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1f - aa * 2f, 1f, r));
-                float ring = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1f - ringWidth - aa, 1f - ringWidth + aa, r));
-                float band = (x + 0.5f) / TextureSize * (stripes * 2 + 1); // 세로 줄: 줄·틈·줄… 양 끝은 틈
-                bool stripe = ((int)band % 2) == 1 && r < 0.78f;
-                float fill = stripe ? 0.95f : 0.18f;
-                float a = Mathf.Lerp(fill, 1f, ring) * inside;
+                float a = IconAlpha((x + 0.5f - half) / half, (y + 0.5f - half) / half);
                 pixels[y * TextureSize + x] = new Color32(255, 255, 255, (byte)(a * 255f));
             }
         }
         tex.SetPixels32(pixels);
         tex.Apply(true, true);
         return tex;
+    }
+
+    /// <summary>
+    /// A-28 지도 횡단보도 표시의 투명도. x·y는 -1~1(원 반지름 기준). 얇은 테두리 링 + 아주 옅은 안쪽 + 가운데 짧은 줄 5개(횡단보도 아이콘).
+    /// 예전 모양(원 전체를 덮는 굵은 줄무늬)은 어두운 지도에서 너무 무거워 보였다.
+    /// </summary>
+    public static float IconAlpha(float x, float y)
+    {
+        float r = Mathf.Sqrt(x * x + y * y);
+        const float aa = 0.03f;
+        float inside = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1f - aa, 1f, r));
+        float ring = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.88f - aa, 0.88f, r)) * inside; // 바깥 12%가 링
+        float a = Mathf.Max(0.08f * inside, 0.9f * ring);
+
+        // 가운데 줄 5개: 간격 0.25, 반폭 0.065, 높이 ±0.38
+        if (Mathf.Abs(y) <= 0.38f)
+        {
+            for (int i = -2; i <= 2; i++)
+            {
+                float dx = Mathf.Abs(x - i * 0.25f);
+                float bar = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.065f - aa * 0.5f, 0.065f + aa * 0.5f, dx));
+                a = Mathf.Max(a, 0.9f * bar);
+            }
+        }
+        return a;
     }
 
     // 화면 오른쪽 아래 출처 글자. 터치를 막지 않게 raycastTarget을 끈다.

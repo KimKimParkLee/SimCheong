@@ -79,6 +79,9 @@ public class HazardPresenter : MonoBehaviour
     public float CurrentPan => beeperAudio != null ? beeperAudio.panStereo : 0f; // -1 왼쪽 ~ 1 오른쪽
     public float NearDistance => nearDistance; // 상태 배너(HazardBanner)가 "바로 앞" 기준을 같게 쓰도록
     public IReadOnlyCollection<HazardEvent> ActiveHazards => active.Values; // 바닥 위험 원(HazardFloorView)이 대상마다 그릴 때 쓴다
+    // A-28: 지금 보이는 안내 대상(횡단보도). 위험 목록과 따로 둔다. HazardFloorView가 바닥에 줄무늬·화살표로 그릴 때만 쓴다
+    public IReadOnlyCollection<HazardEvent> ActiveGuides => activeGuides.Values;
+    private readonly Dictionary<int, HazardEvent> activeGuides = new Dictionary<int, HazardEvent>();
 
     void Awake()
     {
@@ -119,6 +122,7 @@ public class HazardPresenter : MonoBehaviour
         active.Clear();
         announced.Clear();
         guideAnnounced.Clear();
+        activeGuides.Clear();
         pendingGuide = null;
         StopBeeper();
         StopNearVibration();
@@ -284,8 +288,10 @@ public class HazardPresenter : MonoBehaviour
         {
             // 기다리던 안내는 남겨 둔다 - B가 한 번만 보내고 바로 지울 수도 있어서. 오래 기다리면 TryAnnounceGuide가 버린다.
             guideAnnounced.Remove(e.TrackId);
+            activeGuides.Remove(e.TrackId);
             return;
         }
+        activeGuides[e.TrackId] = e; // 화면 표시용 최신 위치 (음성은 아래 규칙대로 한 번만)
         if (guideAnnounced.Contains(e.TrackId)) return;
         if (pendingGuide.HasValue)
         {

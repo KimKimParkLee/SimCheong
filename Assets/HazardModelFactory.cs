@@ -9,6 +9,8 @@ using UnityEngine;
 ///   - 트럭: 운전석 + 짐칸(밝은 회색) + 창·바퀴(진회색) = 렌더러 2개. 높이 2.9m.
 ///   - 자전거·킥보드: 가는 관 프레임(밝은 회색) + 바퀴·손잡이·안장(진회색) = 렌더러 2개.
 ///   - 볼라드: 둥근 머리 기둥(밝은 회색) + 반사 띠(진회색) = 렌더러 2개.
+///   - A-28: 버스(긴 둥근 상자 + 창 띠·바퀴), 오토바이(두꺼운 타이어 + 몸통·연료통), 계단(4단 + 단 끝 띠),
+///     기둥(사각 기둥 + 받침), 연석(긴 턱 + 모서리 띠), 구멍(밝은 테두리 + 안쪽 진회색 원판). 모두 렌더러 2개.
 /// 성능: 메시는 종류마다 처음 한 번만 만들어 모든 모델이 같이 쓴다. 부품을 메시 하나로 합쳐 렌더러 수를 줄였다.
 /// 머티리얼은 두 개(밝은 회색, 진회색)만 받아서 같이 쓴다(SRP Batcher가 묶어 그린다). 콜라이더·그림자는 없다.
 /// 모든 모델은 바닥 가운데가 원점, 앞쪽이 +Z다.
@@ -21,6 +23,12 @@ public static class HazardModelFactory
     public const float BicycleHeight = 1.05f;
     public const float KickboardHeight = 1.1f;
     public const float BollardHeight = 0.95f;
+    public const float BusHeight = 3.15f;
+    public const float MotorcycleHeight = 1.1f;
+    public const float StairsHeight = 0.64f;
+    public const float PillarHeight = 2.6f;
+    public const float CurbHeight = 0.17f;
+    public const float HoleHeight = 0.07f;
 
     private const float BoxRadius = 0.012f; // 사람 상자 모서리 (각진 상자, 시안 E)
     private const int PersonBevel = 1;      // 모서리를 한 칸으로만 깎는다(각진 모양이라 충분). 상자 하나에 삼각형 108개
@@ -40,6 +48,10 @@ public static class HazardModelFactory
             case "motorcycle":
             case "kickboard":
             case DetectionLabels.Bollard:
+            case DetectionLabels.Stairs:
+            case DetectionLabels.Pillar:
+            case DetectionLabels.Curb:
+            case DetectionLabels.Hole:
                 return true;
             default:
                 return false;
@@ -53,12 +65,16 @@ public static class HazardModelFactory
         {
             case DetectionLabels.Person: return PersonHeight;
             case DetectionLabels.Car: return CarHeight;
-            case "truck":
-            case "bus": return TruckHeight;
-            case DetectionLabels.Bicycle:
-            case "motorcycle": return BicycleHeight;
+            case "truck": return TruckHeight;
+            case "bus": return BusHeight;
+            case DetectionLabels.Bicycle: return BicycleHeight;
+            case "motorcycle": return MotorcycleHeight;
             case "kickboard": return KickboardHeight;
             case DetectionLabels.Bollard: return BollardHeight;
+            case DetectionLabels.Stairs: return StairsHeight;
+            case DetectionLabels.Pillar: return PillarHeight;
+            case DetectionLabels.Curb: return CurbHeight;
+            case DetectionLabels.Hole: return HoleHeight;
             default: return 1f;
         }
     }
@@ -71,12 +87,16 @@ public static class HazardModelFactory
         {
             case DetectionLabels.Person: return CreatePerson(body);
             case DetectionLabels.Car: return Assemble("HazardModel_car", body, dark, CarBody(), CarDark());
-            case "truck":
-            case "bus": return Assemble("HazardModel_truck", body, dark, TruckBody(), TruckDark());
-            case DetectionLabels.Bicycle:
-            case "motorcycle": return Assemble("HazardModel_bicycle", body, dark, BikeBody(), BikeDark());
+            case "truck": return Assemble("HazardModel_truck", body, dark, TruckBody(), TruckDark());
+            case "bus": return Assemble("HazardModel_bus", body, dark, BusBody(), BusDark());
+            case DetectionLabels.Bicycle: return Assemble("HazardModel_bicycle", body, dark, BikeBody(), BikeDark());
+            case "motorcycle": return Assemble("HazardModel_motorcycle", body, dark, MotoBody(), MotoDark());
             case "kickboard": return Assemble("HazardModel_kickboard", body, dark, KickBody(), KickDark());
             case DetectionLabels.Bollard: return Assemble("HazardModel_bollard", body, dark, BollardBody(), BollardDark());
+            case DetectionLabels.Stairs: return Assemble("HazardModel_stairs", body, dark, StairsBody(), StairsDark());
+            case DetectionLabels.Pillar: return Assemble("HazardModel_pillar", body, dark, PillarBody(), PillarDark());
+            case DetectionLabels.Curb: return Assemble("HazardModel_curb", body, dark, CurbBody(), CurbDark());
+            case DetectionLabels.Hole: return Assemble("HazardModel_hole", body, dark, HoleBody(), HoleDark());
             default: return null;
         }
     }
@@ -291,6 +311,118 @@ public static class HazardModelFactory
         var b = new MeshBuilder();
         b.AddLathe(new[] { new Vector2(0.103f, 0.67f), new Vector2(0.103f, 0.73f) }, 24, Vector3.zero); // 반사 띠
         return b.ToMesh("HazardBollardDark");
+    });
+
+    // ---------- 버스 (A-28) ----------
+
+    private static Mesh BusBody() => Cached("bus_body", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 1.75f, 0f), new Vector3(2.5f, 2.8f, 10.5f), 0.35f, 3); // 둥근 상자 차체
+        return b.ToMesh("HazardBusBody");
+    });
+
+    private static Mesh BusDark() => Cached("bus_dark", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 2.25f, -0.1f), new Vector3(2.54f, 0.9f, 9.6f), 0.12f, 2); // 옆 창 띠
+        b.AddRoundedBox(new Vector3(0f, 2.1f, 5.24f), new Vector3(2.3f, 1.2f, 0.08f), 0.06f, 2);   // 앞유리
+        foreach (var z in new[] { 3.6f, -3.2f })
+            foreach (var x in new[] { -1.05f, 1.05f })
+                b.AddCylinderX(new Vector3(x, 0.5f, z), 0.5f, 0.32f, 20);
+        return b.ToMesh("HazardBusDark");
+    });
+
+    // ---------- 오토바이 (A-28) ----------
+
+    private static Mesh MotoBody() => Cached("moto_body", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 0.62f, -0.05f), new Vector3(0.3f, 0.32f, 0.9f), 0.12f, 2); // 엔진·몸통
+        b.AddRoundedBox(new Vector3(0f, 0.86f, 0.22f), new Vector3(0.34f, 0.24f, 0.42f), 0.1f, 2);  // 연료통
+        b.AddTube(new Vector3(0f, 0.38f, 0.72f), new Vector3(0f, 0.98f, 0.5f), 0.03f, 10);          // 앞 포크
+        return b.ToMesh("HazardMotoBody");
+    });
+
+    private static Mesh MotoDark() => Cached("moto_dark", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddTorusX(new Vector3(0f, 0.38f, -0.72f), 0.31f, 0.07f, 32, 10); // 두꺼운 타이어
+        b.AddTorusX(new Vector3(0f, 0.38f, 0.72f), 0.31f, 0.07f, 32, 10);
+        b.AddRoundedBox(new Vector3(0f, 0.82f, -0.3f), new Vector3(0.26f, 0.1f, 0.62f), 0.05f, 2); // 안장
+        b.AddTube(new Vector3(-0.31f, 1.0f, 0.52f), new Vector3(0.31f, 1.0f, 0.52f), 0.02f, 8);   // 손잡이
+        return b.ToMesh("HazardMotoDark");
+    });
+
+    // ---------- 계단·기둥·연석·구멍 (A-28) ----------
+    // 모두 사용자 쪽(+Z)을 보게 놓인다(HazardFloorView가 멈춘 대상은 사용자 쪽으로 돌린다).
+
+    private static Mesh StairsBody() => Cached("stairs_body", () =>
+    {
+        // 4단: 가까운(+Z) 단이 가장 낮고, 멀어질수록 16cm씩 높아진다. 폭 1.6m, 단 깊이 32cm
+        var b = new MeshBuilder();
+        for (int i = 0; i < 4; i++)
+        {
+            float h = 0.16f * (i + 1);
+            b.AddRoundedBox(new Vector3(0f, h * 0.5f, 0.48f - i * 0.32f), new Vector3(1.6f, h, 0.32f), 0.015f, 1);
+        }
+        return b.ToMesh("HazardStairsBody");
+    });
+
+    private static Mesh StairsDark() => Cached("stairs_dark", () =>
+    {
+        // 단 끝마다 진회색 미끄럼 방지 띠 (단 높이를 눈으로 읽게)
+        var b = new MeshBuilder();
+        for (int i = 0; i < 4; i++)
+        {
+            float h = 0.16f * (i + 1);
+            b.AddRoundedBox(new Vector3(0f, h + 0.004f, 0.6f - i * 0.32f), new Vector3(1.56f, 0.012f, 0.05f), 0.004f, 1);
+        }
+        return b.ToMesh("HazardStairsDark");
+    });
+
+    private static Mesh PillarBody() => Cached("pillar_body", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 1.3f, 0f), new Vector3(0.45f, 2.6f, 0.45f), 0.03f, 2);
+        return b.ToMesh("HazardPillarBody");
+    });
+
+    private static Mesh PillarDark() => Cached("pillar_dark", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 0.03f, 0f), new Vector3(0.5f, 0.06f, 0.5f), 0.02f, 1); // 바닥 받침
+        return b.ToMesh("HazardPillarDark");
+    });
+
+    private static Mesh CurbBody() => Cached("curb_body", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 0.08f, 0f), new Vector3(2.6f, 0.16f, 0.3f), 0.035f, 2); // 길게 놓인 턱
+        return b.ToMesh("HazardCurbBody");
+    });
+
+    private static Mesh CurbDark() => Cached("curb_dark", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 0.165f, 0.1f), new Vector3(2.6f, 0.012f, 0.06f), 0.004f, 1); // 앞 모서리 띠
+        return b.ToMesh("HazardCurbDark");
+    });
+
+    private static Mesh HoleBody() => Cached("hole_body", () =>
+    {
+        var b = new MeshBuilder();
+        b.AddTorusY(new Vector3(0f, 0.035f, 0f), 0.66f, 0.035f, 40, 8); // 밝은 테두리
+        return b.ToMesh("HazardHoleBody");
+    });
+
+    private static Mesh HoleDark() => Cached("hole_dark", () =>
+    {
+        // 어두운 구멍: 테두리 안쪽을 덮는 진회색 원판. 땅 아래로 파면 지형에 가려 안 보여서 바닥 위 1cm에 깐다.
+        // 회전체 단면을 바깥 → 가운데 순서로 주면 법선이 위를 향한다.
+        var b = new MeshBuilder();
+        b.AddLathe(new[] { new Vector2(0.64f, 0.012f), new Vector2(0f, 0.012f) }, 32, Vector3.zero);
+        return b.ToMesh("HazardHoleDark");
     });
 
     private static Mesh Cached(string key, System.Func<Mesh> make)

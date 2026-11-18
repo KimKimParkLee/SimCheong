@@ -70,8 +70,6 @@ public class HazardFloorView : MonoBehaviour
     private const float PulseSeconds = 1f; // 위험 링이 한 번 퍼지는 시간
     private const float PulseMaxScale = 1.7f; // 위험 링이 원 지름의 몇 배까지 퍼지는지
     private const int TextureSize = 128;
-    private const float MovingSpeed = 0.5f; // 이보다 빠르면(m/s) 가는 방향을 보고, 느리면 사용자 쪽을 본다
-    private const float TurnSharpness = 6f; // 모델이 방향을 바꾸는 빠르기
     private const string BuiltInBollardKey = "builtin_bollard";
     private const float BuiltInBollardHeight = 0.95f;
     private const string BuiltInPersonKey = "builtin_person";
@@ -93,6 +91,7 @@ public class HazardFloorView : MonoBehaviour
         public bool modelTried; // 모델을 한 번 붙여 봤는지 (상한에 걸리면 다시 시도하지 않는다)
         public HazardPersonPose pose; // 코드로 만든 사람 모델이면 걷는 자세 (아니면 null)
         public Vector3 labelAnchor; // 라벨 아래 끝이 놓일 자리 (모델 머리 위)
+        public HazardHeading heading; // 모델이 보는 방향 (모델을 붙일 때 만든다)
         public float baseDiameter;
         public TextMeshPro label;
         public string lastText;
@@ -169,6 +168,8 @@ public class HazardFloorView : MonoBehaviour
             if (!seen.Contains(id)) toRemove.Add(id);
         }
         foreach (var id in toRemove) DestroyMarker(id);
+
+        UpdateCrosswalks(origin);
     }
 
     void OnEnable()
@@ -182,6 +183,9 @@ public class HazardFloorView : MonoBehaviour
         toRemove.Clear();
         toRemove.AddRange(markers.Keys);
         foreach (var id in toRemove) DestroyMarker(id);
+        toRemove.Clear();
+        toRemove.AddRange(crosswalkMarks.Keys);
+        foreach (var id in toRemove) DestroyCrosswalk(id);
     }
 
     // A-27: 라벨이 화면에서 늘 비슷한 크기로 보이게, 카메라마다 그리기 직전에 거리에 비례해 키우고 줄인다.
@@ -192,19 +196,197 @@ public class HazardFloorView : MonoBehaviour
 
     private void OnBeginCamera(UnityEngine.Rendering.ScriptableRenderContext context, Camera cam)
     {
-        if (cam == null || markers.Count == 0) return;
+        if (cam == null || (markers.Count == 0 && crosswalkMarks.Count == 0)) return;
         Transform ct = cam.transform;
         Vector3 camPos = ct.position;
         Quaternion camRot = ct.rotation;
-        foreach (var marker in markers.Values)
+        foreach (var marker in markers.Values) FitLabel(marker.label, marker.labelAnchor, camPos, camRot);
+        foreach (var mark in crosswalkMarks.Values) FitLabel(mark.label, mark.labelAnchor, camPos, camRot);
+    }
+
+    private void FitLabel(TextMeshPro label, Vector3 anchor, Vector3 camPos, Quaternion camRot)
+    {
+        if (label == null) return;
+        Transform lt = label.transform;
+        float s = LabelScaleFor(Vector3.Distance(camPos, anchor));
+        lt.localScale = new Vector3(s, s, s);
+        lt.rotation = camRot; // 카메라와 같은 방향을 보면 글자가 화면에 똑바로 보인다
+        lt.position = anchor + Vector3.up * (labelFontSize * 0.05f * s); // 커진 만큼 올려 모델과 겹치지 않게 (글자 높이의 절반)
+    }
+
+    // ---------- 카메라로 찾은 횡단보도 (A-28) ----------
+    // 횡단보도는 위험이 아니라 안내라서(HazardPresenter.IsGuide) 위험 원·모델 대신 바닥에 횡단보도 모양을 그린다.
+    // 걷는 방향과 나란한 흰 줄무늬 6개(폭 3.2m, 깊이 3.2m) + 가까운 쪽 주황 선 + 앞을 가리키는 주황 꺾쇠 2개(내비 화살표처럼).
+    // 줄무늬 가까운 끝이 탐지된 자리에 오게 놓는다. 텍스처 하나를 모든 횡단보도가 같이 쓴다(사각형 1장).
+    // 안내가 GuideTimeoutSeconds 동안 새로 안 오면 지운다(지우는 이벤트가 안 와도 남지 않게).
+    private const float CrosswalkWidth = 3.2f;
+    private const float CrosswalkStripeDepth = 3.2f;
+    private const float CrosswalkArrowDepth = 1.4f; // 줄무늬 앞 꺾쇠 자리
+    private const int CrosswalkStripes = 6;
+    private const float GuideTimeoutSeconds = 2.5f;
+    private static Texture2D crosswalkTexture;
+
+    private class CrosswalkMark
+    {
+        public GameObject quad;
+        public Material material;
+        public TextMeshPro label;
+        public string lastText;
+        public Vector3 labelAnchor;
+        public double lastEmitted = -1;
+        public float lastUpdate;
+        public Vector3 shownGround;
+        public bool hasShown;
+    }
+
+    private readonly Dictionary<int, CrosswalkMark> crosswalkMarks = new Dictionary<int, CrosswalkMark>();
+    private readonly HashSet<int> seenGuides = new HashSet<int>();
+
+    private void UpdateCrosswalks(Transform origin)
+    {
+        seenGuides.Clear();
+        foreach (var e in presenter.ActiveGuides)
         {
-            if (marker.label == null) continue;
-            Transform lt = marker.label.transform;
-            float s = LabelScaleFor(Vector3.Distance(camPos, marker.labelAnchor));
-            lt.localScale = new Vector3(s, s, s);
-            lt.rotation = camRot; // 카메라와 같은 방향을 보면 글자가 화면에 똑바로 보인다
-            lt.position = marker.labelAnchor + Vector3.up * (labelFontSize * 0.05f * s); // 커진 만큼 올려 모델과 겹치지 않게 (글자 높이의 절반)
+            if (!string.Equals(e.Label, DetectionLabels.Crosswalk, System.StringComparison.OrdinalIgnoreCase)) continue;
+            Vector3? ground = GetGroundPosition(e, origin);
+            if (!ground.HasValue || origin == null) continue;
+
+            if (!crosswalkMarks.TryGetValue(e.TrackId, out CrosswalkMark mark))
+            {
+                mark = CreateCrosswalk(e);
+                crosswalkMarks[e.TrackId] = mark;
+            }
+            if (e.EmittedAtSeconds != mark.lastEmitted)
+            {
+                mark.lastEmitted = e.EmittedAtSeconds;
+                mark.lastUpdate = Time.time;
+            }
+            if (Time.time - mark.lastUpdate > GuideTimeoutSeconds) continue; // seen에 안 넣으면 아래에서 지운다
+            seenGuides.Add(e.TrackId);
+
+            Vector3 g = SnapToTerrain(ground.Value);
+            mark.shownGround = mark.hasShown ? Vector3.Lerp(mark.shownGround, g, 1f - Mathf.Exp(-FollowSharpness * Time.deltaTime)) : g;
+            mark.hasShown = true;
+
+            Vector3 dir = mark.shownGround - origin.position;
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.01f) { dir = origin.forward; dir.y = 0f; }
+            if (dir.sqrMagnitude < 0.0001f) dir = Vector3.forward;
+            dir.Normalize();
+
+            float length = CrosswalkArrowDepth + CrosswalkStripeDepth;
+            Transform t = mark.quad.transform;
+            t.position = mark.shownGround + dir * (length * 0.5f - CrosswalkArrowDepth) + Vector3.up * 0.04f;
+            t.rotation = Quaternion.LookRotation(Vector3.down, dir); // 앞면이 위, 텍스처 세로(v)가 앞쪽
+            t.localScale = new Vector3(CrosswalkWidth, length, 1f);
+
+            mark.labelAnchor = mark.shownGround + dir * (CrosswalkStripeDepth * 0.5f) + Vector3.up * 0.6f;
+            mark.label.transform.position = mark.labelAnchor;
+            string text = BuildLabelText(e);
+            if (text != mark.lastText)
+            {
+                mark.label.text = text;
+                mark.lastText = text;
+            }
         }
+
+        toRemove.Clear();
+        foreach (var id in crosswalkMarks.Keys)
+        {
+            if (!seenGuides.Contains(id)) toRemove.Add(id);
+        }
+        foreach (var id in toRemove) DestroyCrosswalk(id);
+    }
+
+    private CrosswalkMark CreateCrosswalk(HazardEvent e)
+    {
+        if (crosswalkTexture == null) crosswalkTexture = MakeCrosswalkTexture();
+        var mark = new CrosswalkMark();
+        mark.quad = CreateFlatQuad($"Crosswalk_{e.TrackId}", crosswalkTexture, DiscRenderQueue, out mark.material);
+        mark.material.color = Color.white; // 색은 텍스처가 정한다 (흰 줄무늬 + 주황 꺾쇠)
+        mark.label = CreateLabel($"CrosswalkLabel_{e.TrackId}");
+        return mark;
+    }
+
+    private void DestroyCrosswalk(int id)
+    {
+        if (!crosswalkMarks.TryGetValue(id, out CrosswalkMark mark)) return;
+        if (mark.quad != null)
+        {
+            Destroy(mark.material);
+            Destroy(mark.quad);
+        }
+        if (mark.label != null) Destroy(mark.label.gameObject);
+        crosswalkMarks.Remove(id);
+    }
+
+    /// <summary>
+    /// 횡단보도 텍스처의 한 점 (x: 가운데 0 기준 좌우 m, y: 가까운 끝 0 기준 앞쪽 m). 색·투명도를 돌려준다.
+    /// 줄무늬는 y가 꺾쇠 자리(1.4m) 뒤부터, 꺾쇠는 그 앞에 두 개.
+    /// </summary>
+    public static Color CrosswalkPixel(float x, float y)
+    {
+        float width = CrosswalkWidth, start = CrosswalkArrowDepth, length = CrosswalkArrowDepth + CrosswalkStripeDepth;
+        Color amber = UiTheme.Caution;
+
+        // 줄무늬: 폭을 (줄 6 + 틈 5) = 11칸으로 나눠 짝수 칸이 줄. 먼 끝 0.5m는 흐리게
+        if (y >= start + 0.04f && y <= length && Mathf.Abs(x) <= width * 0.5f)
+        {
+            float cell = (x + width * 0.5f) / (width / (CrosswalkStripes * 2 - 1));
+            int index = Mathf.Min(Mathf.FloorToInt(cell), CrosswalkStripes * 2 - 2);
+            if (index % 2 == 0)
+            {
+                float fade = Mathf.Clamp01((length - y) / 0.5f);
+                return new Color(1f, 1f, 1f, 0.72f * fade);
+            }
+            return Color.clear;
+        }
+
+        // 줄무늬 앞 주황 선
+        if (Mathf.Abs(y - start) < 0.03f && Mathf.Abs(x) <= width * 0.5f) return new Color(amber.r, amber.g, amber.b, 0.95f);
+
+        // 꺾쇠 2개: 꼭짓점이 앞(+y)을 가리킨다
+        for (int k = 0; k < 2; k++)
+        {
+            float apex = start - 0.3f - k * 0.55f;
+            float d = Mathf.Min(DistanceToSegment(new Vector2(x, y), new Vector2(0f, apex), new Vector2(-0.55f, apex - 0.42f)),
+                                DistanceToSegment(new Vector2(x, y), new Vector2(0f, apex), new Vector2(0.55f, apex - 0.42f)));
+            float a = Mathf.Clamp01((0.07f - d) / 0.02f);
+            if (a > 0f) return new Color(amber.r, amber.g, amber.b, a * (k == 0 ? 0.95f : 0.6f));
+        }
+        return Color.clear;
+    }
+
+    private static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / Mathf.Max(ab.sqrMagnitude, 1e-6f));
+        return Vector2.Distance(p, a + ab * t);
+    }
+
+    private static Texture2D MakeCrosswalkTexture()
+    {
+        const int w = 128, h = 184; // 3.2m × 4.6m, 한 칸 약 2.5cm
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
+        {
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Trilinear,
+            name = "CrosswalkGenerated",
+        };
+        float length = CrosswalkArrowDepth + CrosswalkStripeDepth;
+        var pixels = new Color32[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float mx = ((x + 0.5f) / w - 0.5f) * CrosswalkWidth;
+                float my = (y + 0.5f) / h * length;
+                pixels[y * w + x] = CrosswalkPixel(mx, my);
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(true, true);
+        return tex;
     }
 
     /// <summary>카메라에서 거리(m)에 따른 라벨 크기 배율. 거리에 비례하고 위아래 한계가 있다.</summary>
@@ -225,20 +407,25 @@ public class HazardFloorView : MonoBehaviour
         marker.pulse = CreateFlatQuad($"HazardFloorPulse_{e.TrackId}", ringTexture, DiscRenderQueue + 1, out marker.pulseMaterial);
         marker.pulse.SetActive(false);
 
-        var labelObj = new GameObject($"HazardFloorLabel_{e.TrackId}");
-        marker.label = labelObj.AddComponent<TextMeshPro>();
-        if (font != null) marker.label.font = font;
-        marker.label.fontSize = labelFontSize;
-        marker.label.alignment = TextAlignmentOptions.Center;
-        marker.label.textWrappingMode = TextWrappingModes.NoWrap;
-        marker.label.fontStyle = FontStyles.Bold;
-        marker.label.color = Color.white;
-        marker.label.outlineWidth = 0.25f; // 밝은 하늘·바닥 위에서도 읽히게 검정 테두리
-        marker.label.outlineColor = Color.black;
-        // 방향·크기는 카메라마다 그리기 직전에 맞춘다(OnBeginCamera). 예전 BillboardLabel은 Camera.main만 보고 크기는 고정이라
-        // 1인칭에서 가까이 오면 글자가 화면 밖까지 커졌다 (A-27)
-
+        marker.label = CreateLabel($"HazardFloorLabel_{e.TrackId}");
         return marker;
+    }
+
+    // 떠 있는 3D 글자. 방향·크기는 카메라마다 그리기 직전에 맞춘다(OnBeginCamera). 예전 BillboardLabel은 Camera.main만 보고 크기는 고정이라
+    // 1인칭에서 가까이 오면 글자가 화면 밖까지 커졌다 (A-27)
+    private TextMeshPro CreateLabel(string name)
+    {
+        var labelObj = new GameObject(name);
+        var label = labelObj.AddComponent<TextMeshPro>();
+        if (font != null) label.font = font;
+        label.fontSize = labelFontSize;
+        label.alignment = TextAlignmentOptions.Center;
+        label.textWrappingMode = TextWrappingModes.NoWrap;
+        label.fontStyle = FontStyles.Bold;
+        label.color = Color.white;
+        label.outlineWidth = 0.25f; // 밝은 하늘·바닥 위에서도 읽히게 검정 테두리
+        label.outlineColor = Color.black;
+        return label;
     }
 
     private void UpdateMarker(Marker marker, HazardEvent e, Vector3 eventGround, Transform origin)
@@ -252,7 +439,7 @@ public class HazardFloorView : MonoBehaviour
         float diameter = marker.baseDiameter * discSizeMultiplier; // 매 프레임 적용 - 재생 중에 Inspector에서 바꿔 보며 맞출 수 있게
         marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f); // 눕힌 사각형이라 x·y가 바닥의 가로·세로
         marker.disc.transform.position = marker.shownGround + Vector3.up * 0.05f; // 지면에 묻히거나 깜빡이지 않게 살짝 띄운다
-        UpdateModel(marker, origin, e.Label);
+        UpdateModel(marker, origin, e.Label, e.IsStatic);
         float labelY = marker.model != null ? Mathf.Max(labelHeight, marker.modelHeight + 0.4f) : labelHeight; // 모델 머리 위로
         marker.labelAnchor = marker.shownGround + Vector3.up * labelY; // 글자 아래 끝 자리. 카메라마다 크기에 맞춰 올린다(OnBeginCamera)
         marker.label.transform.position = marker.labelAnchor;
@@ -297,7 +484,7 @@ public class HazardFloorView : MonoBehaviour
     // ---------- 3D 모델 (C-34) ----------
 
     // 모델을 원 위에 세우고 방향을 맞춘다. Use Models를 끄면 바로 치운다.
-    private void UpdateModel(Marker marker, Transform origin, string label)
+    private void UpdateModel(Marker marker, Transform origin, string label, bool reportedStatic)
     {
         if (!useModels)
         {
@@ -315,24 +502,17 @@ public class HazardFloorView : MonoBehaviour
         Transform t = marker.model.transform;
         t.position = marker.shownGround;
 
-        // 움직이면 가는 방향, 아니면 사용자 쪽
-        Vector3 look = marker.velocity;
-        if (look.sqrMagnitude < MovingSpeed * MovingSpeed)
-            look = origin != null ? origin.position - marker.shownGround : Vector3.zero;
-        look.y = 0f;
-        if (look.sqrMagnitude > 0.0001f)
+        // 방향 (A-28): 처음엔 사용자 쪽, 그 뒤로는 HazardHeading이 정한다(고정 물체는 안 돈다, 움직이는 것은 확실히 움직일 때만 천천히)
+        if (marker.heading == null)
         {
-            Quaternion target = Quaternion.LookRotation(look.normalized, Vector3.up);
-            t.rotation = Quaternion.Slerp(t.rotation, target, 1f - Mathf.Exp(-TurnSharpness * Time.deltaTime));
+            float? toUser = origin != null ? HazardHeading.YawOf(origin.position - marker.shownGround) : null;
+            marker.heading = new HazardHeading(toUser ?? t.eulerAngles.y, HazardHeading.IsFixedLabel(label));
         }
+        float yaw = marker.heading.Step(marker.velocity, Time.deltaTime, reportedStatic);
+        t.rotation = Quaternion.Euler(0f, yaw, 0f);
 
-        // 코드로 만든 사람은 움직이는 빠르기에 맞춰 걷는다 (A-27)
-        if (marker.pose != null)
-        {
-            Vector3 v = marker.velocity;
-            v.y = 0f;
-            marker.pose.Step(v.magnitude, Time.deltaTime);
-        }
+        // 코드로 만든 사람은 움직이는 빠르기에 맞춰 걷는다 (A-27). 평균 낸 빠르기라 흔들려도 걸었다 섰다 하지 않는다
+        if (marker.pose != null) marker.pose.Step(marker.heading.DisplaySpeed, Time.deltaTime);
     }
 
     // 라벨에 맞는 모델을 풀에서 꺼내거나 새로 만든다. 맞는 모델이 없으면 원과 라벨만 쓴다.
@@ -403,6 +583,7 @@ public class HazardFloorView : MonoBehaviour
         marker.model = null;
         marker.modelKey = null;
         marker.pose = null;
+        marker.heading = null; // 다시 붙일 때 사용자 쪽부터 새로 시작
         activeModels--;
     }
 
@@ -744,7 +925,8 @@ public class HazardFloorView : MonoBehaviour
         switch ((label ?? "").ToLowerInvariant())
         {
             case "car": return 2.0f;
-            case "truck": case "bus": return 2.5f;
+            case "truck": return 2.5f;
+            case "bus": return 4.5f; // 길이 10.5m 버스 둘레 (A-28)
             case "person": return 0.8f;
             case "bicycle": case "bike": case "motorcycle": case "kickboard": return 1.2f;
             case "bollard": case "pillar": return 0.6f;
