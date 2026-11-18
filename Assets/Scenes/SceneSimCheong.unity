@@ -518,8 +518,8 @@ MonoBehaviour:
       m_Calls: []
   m_text: Loading...
   m_isRightToLeft: 0
-  m_fontAsset: {fileID: 11400000, guid: 16325b5d4282a9342901764dc6b972b0, type: 2}
-  m_sharedMaterial: {fileID: -54298177071029459, guid: 16325b5d4282a9342901764dc6b972b0, type: 2}
+  m_fontAsset: {fileID: 11400000, guid: 970185f840601bf4eb2c7b931604e594, type: 2}
+  m_sharedMaterial: {fileID: -5341203259289364943, guid: 970185f840601bf4eb2c7b931604e594, type: 2}
   m_fontSharedMaterials: []
   m_fontMaterial: {fileID: 0}
   m_fontMaterials: []
@@ -2887,7 +2887,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::HazardBanner
   presenter: {fileID: 0}
   appMode: {fileID: 0}
-  font: {fileID: 11400000, guid: 16325b5d4282a9342901764dc6b972b0, type: 2}
+  font: {fileID: 11400000, guid: 970185f840601bf4eb2c7b931604e594, type: 2}
   height: 240
   dangerHeight: 290
 --- !u!1 &1857733298
@@ -2953,6 +2953,8 @@ MonoBehaviour:
   panFullAngle: 25
   maxPan: 0.9
   farVolume: 0.5
+  guideCooldownSeconds: 30
+  guideMaxWaitSeconds: 3
 --- !u!4 &1857733301
 Transform:
   m_ObjectHideFlags: 0
@@ -2982,7 +2984,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::HazardFloorView
   presenter: {fileID: 0}
   markerMaterial: {fileID: 2100000, guid: 0d8cbed0e5a9643b1953199f46cff74c, type: 2}
-  font: {fileID: 11400000, guid: 16325b5d4282a9342901764dc6b972b0, type: 2}
+  font: {fileID: 11400000, guid: 970185f840601bf4eb2c7b931604e594, type: 2}
   eyeHeight: 1.5
   labelHeight: 2
   labelFontSize: 4
@@ -3024,6 +3026,8 @@ MonoBehaviour:
   imminentReleaseHoldSeconds: 1
   logDiagnostics: 1
   diagnosticsIntervalSeconds: 5
+  personLogIntervalSeconds: 1
+  personLogMaxDistance: 8
 --- !u!4 &1909115036
 Transform:
   m_ObjectHideFlags: 0
@@ -3099,6 +3103,7 @@ MonoBehaviour:
     serializedVersion: 2
     m_Bits: 1
   removalDistance: 20
+  logCrosswalkObservations: 1
 --- !u!114 &1926595006
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -3351,8 +3356,10 @@ MonoBehaviour:
   cameraManager: {fileID: 1926595009}
   stockConfThreshold: 0.35
   customConfThreshold: 0.7
+  crosswalkConfThreshold: 0.4
   asyncInference: 1
   customEveryCycles: 2
+  crosswalkEveryCycles: 4
   useCapturedProjection: 0
   projectionTracker: {fileID: 0}
 --- !u!1 &2109497868
