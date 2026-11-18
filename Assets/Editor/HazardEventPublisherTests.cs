@@ -130,6 +130,11 @@ public class HazardEventPublisherTests
         track.lastRawVelocity = track.velocity;
         track.previousRawVelocity = track.velocity;
         track.rawVelocityCount = 2;
+        // #220: 최근 관측 전체로도 위치 흔들림보다 많이 움직였어야 한다(1초에 3m).
+        track.measuredHistory.Add(position + Vector3.forward * 3f);
+        track.measuredHistoryTimes.Add(now - 1f);
+        track.measuredHistory.Add(position);
+        track.measuredHistoryTimes.Add(now);
         now += FrameTime;
         Tick();
 

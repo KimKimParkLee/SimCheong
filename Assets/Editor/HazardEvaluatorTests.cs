@@ -129,11 +129,15 @@ public class HazardEvaluatorTests
     }
 
     // 0.3초에 0.75m = 2.5m/s. 예전엔 2m/s로 쟀는데, #145에서 차는 2m/s 이상만 다가오는 것으로 봐서 경계값을 피했다.
+    // #220: 관측 전체로 위치 흔들림(13m에서 0.8m)의 2배보다 많이 움직여야 해서, 이 느린 차는 관측 3번(1.5m)이 아니라 4번(2.25m)에 위험이다.
+    // 13m 밖에서 2.5m/s라 0.3초 늦어도 사용자에게 닿기까지 5초쯤 남는다.
     [Test]
     public void DistantApproachingVehicleIsStillImminent()
     {
         WorldTrack track = null;
         for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(0f, 0f, 14.5f - 0.75f * i));
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track), "1.5m는 흔들림 안이다");
+        track = Observe("car", new Vector3(0f, 0f, 14.5f - 0.75f * 3));
 
         Assert.That(track.position.z, Is.GreaterThan(StaticImminentDistance));
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));

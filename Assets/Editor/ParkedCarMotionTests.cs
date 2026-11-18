@@ -1,0 +1,138 @@
+using NUnit.Framework;
+using UnityEngine;
+
+// #220: 11/18 밤 걷기에서 주차된 차가 "다가오는 차" 위험이 된 두 가지 경우를 재현한다.
+//   1. 한 번 본 먼 차 트랙에 다음 관측의 더 가까운 다른 차가 붙어 위치가 뛰었다(car#6·#80).
+//   2. 주차 차 위치가 관측 간격(약 0.25~0.3초)마다 조금씩 밀려 연속 두 관측 사이 속도가 2m/s를 넘었다(car#2·#13).
+// 다가오는 차는 예전처럼 관측 3번에 위험이어야 한다(ParkedRowSimulationTests.OncomingCarIsStillImminent도 같이 본다).
+public class ParkedCarMotionTests
+{
+    private const float HallwayLength = 15f;
+    private const float HallwayHalfWidth = 1.25f;
+    private const float StaticImminentDistance = 5f;
+
+    private float now;
+    private WorldTracker tracker;
+    private GameObject playerObject;
+    private Transform player;
+
+    [SetUp]
+    public void SetUp()
+    {
+        now = 10f;
+        tracker = new WorldTracker(() => now);
+        tracker.SetDetectionInterval(0.3f);
+        playerObject = new GameObject("#220 Player");
+        player = playerObject.transform;
+        player.position = Vector3.zero;
+        player.rotation = Quaternion.identity;
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        Object.DestroyImmediate(playerObject);
+    }
+
+    // car#6: 12.6m 먼 차(상자 높이 0.05)를 한 번 본 뒤 0.6초 뒤 8.1m 앞 다른 차(상자 높이 0.12)가 잡혔다.
+    // 상자 높이 × 거리가 1.54배라 다른 차다. 예전에는 4.5m 떨어져도 한 번 본 차의 넓은 범위 안이라 같은 차로 이었다.
+    [Test]
+    public void FarCarTrackDoesNotTakeNearerOtherCar()
+    {
+        var (far, _) = tracker.Update(DetectionLabels.Car, new Vector3(0.5f, 0f, 12.6f), false, player.position, 0f, Rect.MinMaxRect(0.45f, 0.53f, 0.55f, 0.58f), 12.6f);
+        now += 0.6f;
+        var (near, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(1f, 0f, 8.1f), false, player.position, 0f, Rect.MinMaxRect(0.4f, 0.49f, 0.7f, 0.61f), 8.1f);
+
+        Assert.IsTrue(isNew, "다른 차는 새 트랙");
+        Assert.AreNotSame(far, near);
+        Assert.AreEqual(1, far.hitCount);
+        Assert.That(far.velocity.magnitude, Is.LessThan(0.01f), "먼 차 트랙은 뛰지 않는다");
+    }
+
+    // 같은 차가 다가오면 상자가 거리에 반비례해 커지므로 그대로 한 트랙이다.
+    [Test]
+    public void SameCarComingCloserKeepsOneTrack()
+    {
+        var (first, _) = tracker.Update(DetectionLabels.Car, new Vector3(0.3f, 0f, 12f), false, player.position, 0f, Rect.MinMaxRect(0.4f, 0.5f, 0.6f, 0.55f), 12f);
+        now += 0.3f;
+        var (second, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(0.3f, 0f, 9f), false, player.position, 0f, Rect.MinMaxRect(0.37f, 0.49f, 0.63f, 0.5567f), 9f);
+
+        Assert.IsFalse(isNew);
+        Assert.AreSame(first, second);
+        Assert.AreEqual(2, second.hitCount);
+    }
+
+    // 화면 아래에 걸려 잘린 상자는 높이가 실제보다 작아 비교하지 않는다. 가까이 다가온 차를 놓치지 않는다.
+    [Test]
+    public void CutBoxIsNotComparedBySize()
+    {
+        var (first, _) = tracker.Update(DetectionLabels.Car, new Vector3(0f, 0f, 9f), false, player.position, 0f, Rect.MinMaxRect(0.4f, 0.5f, 0.6f, 0.56f), 9f);
+        now += 0.3f;
+        var (second, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(0f, 0f, 5f), false, player.position, 0f, Rect.MinMaxRect(0.2f, 0.4f, 0.8f, 1f), 5f);
+
+        Assert.IsFalse(isNew);
+        Assert.AreSame(first, second);
+    }
+
+    // 상자나 거리를 모르는 관측(시뮬레이션·옛 호출)은 크기로 막지 않는다.
+    [Test]
+    public void UnknownBoxDoesNotBlockMatching()
+    {
+        var (first, _) = tracker.Update(DetectionLabels.Car, new Vector3(0.5f, 0f, 12f), false, player.position);
+        now += 0.6f;
+        var (second, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(1f, 0f, 8f), false, player.position);
+
+        Assert.IsFalse(isNew);
+        Assert.AreSame(first, second);
+    }
+
+    // car#13: 주차 차 위치가 관측마다 같은 쪽으로 0.5m씩 밀렸다(0.24초 간격, 약 2.1m/s). 연속 두 관측으로는 일관된 움직임이지만
+    // 0.72초 동안 1.5m라 7m 거리 흔들림(0.8m)의 2배를 넘지 않는다. 복도 안이니 주의는 맞지만 다가오는 차 위험은 아니다.
+    [Test]
+    public void DriftWithinNoiseIsNotApproaching()
+    {
+        WorldTrack track = Observe(new Vector3(0.3f, 0f, 8f), new Vector3(0f, 0f, -0.5f), 0.24f, 4);
+
+        Assert.That(track.velocity.magnitude, Is.GreaterThanOrEqualTo(HazardEvaluator.MinVehicleApproachSpeed), "연속 관측 속도는 기준을 넘는다");
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
+    }
+
+    // 다가오는 차(5m/s)는 관측 3번(0.6초에 3m)이면 위험이다. 늦어지지 않는다.
+    [Test]
+    public void OncomingCarIsImminentOnThirdSighting()
+    {
+        WorldTrack track = Observe(new Vector3(0.3f, 0f, 12f), new Vector3(0f, 0f, -1.5f), 0.3f, 3);
+
+        Assert.AreEqual(3, track.hitCount);
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
+    }
+
+    // 탐지가 빠른 폰(0.2초 간격)에서 빠른 차(7.5m/s)도 관측 3번(0.4초에 3m)이면 위험이다.
+    [Test]
+    public void FastCarWithShortIntervalsIsImminentOnThirdSighting()
+    {
+        WorldTrack track = Observe(new Vector3(0.3f, 0f, 12f), new Vector3(0f, 0f, -1.5f), 0.2f, 3);
+
+        Assert.AreEqual(3, track.hitCount);
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
+    }
+
+    private WorldTrack Observe(Vector3 start, Vector3 step, float interval, int count)
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0) now += interval;
+            Vector3 position = start + step * i;
+            float range = position.magnitude;
+            Rect box = Rect.MinMaxRect(0.4f, 0.5f, 0.6f, 0.5f + 0.6f / range); // 같은 차: 상자 높이 × 거리 일정
+            track = tracker.Update(DetectionLabels.Car, position, false, player.position, 0f, box, range).track;
+        }
+        return track;
+    }
+
+    private HazardDecision Evaluate(WorldTrack track)
+    {
+        return HazardEvaluator.Evaluate(track, player, HallwayLength, HallwayHalfWidth, StaticImminentDistance);
+    }
+}
