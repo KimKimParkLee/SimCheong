@@ -124,6 +124,22 @@ public static class CrosswalkMap
         if (results.Count > maxCount) results.RemoveRange(maxCount, results.Count - maxCount);
     }
 
+    /// <summary>반경 radiusMeters 안에 횡단보도가 하나라도 있는지 (A-28 횡단보도 모델을 자주 돌릴지 정할 때 쓴다). 방향은 안 본다.</summary>
+    public static bool AnyWithin(IReadOnlyList<Crossing> crossings, double lat, double lon, float radiusMeters)
+    {
+        if (crossings == null) return false;
+        double latWindow = radiusMeters / MetersPerDegreeLat;
+        double radiusSq = (double)radiusMeters * radiusMeters;
+        for (int i = 0; i < crossings.Count; i++)
+        {
+            Crossing c = crossings[i];
+            if (System.Math.Abs(c.Lat - lat) > latWindow) continue;
+            EastNorth(lat, lon, c.Lat, c.Lon, out double east, out double north);
+            if (east * east + north * north <= radiusSq) return true;
+        }
+        return false;
+    }
+
     /// <summary>로그·안내에 쓸 종류 이름.</summary>
     public static string KindName(char kind)
     {

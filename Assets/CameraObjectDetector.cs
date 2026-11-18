@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using Unity.Collections;
@@ -116,6 +116,35 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     [Header("A-22 두 모델 동시 실행")]
     [SerializeField] private bool parallelModels = true;
 
+    // A-28: 지도(오픈스트리트맵) 50m 안에 횡단보도가 없으면 횡단보도 모델을 SparseCrosswalkEveryCycles주기마다만 돌린다.
+    // 횡단보도 모델은 주기의 절반에서 돌아 탐지 간격을 늘리는데, 횡단보도가 없는 곳에서는 대부분 헛일이다.
+    // 지도에 없는 횡단보도를 놓치지 않게 완전히 끄지는 않는다. 위치를 모르면(정렬 전·지도 없음) 평소대로 돌린다.
+    // 8은 짝수라 offset 1 주기(1, 9, 17…)는 custom(짝수 주기)과 겹치지 않는다.
+    // 비교용: 앱 저장 폴더에 bench_crosswalk_always 파일이 있으면 지도와 상관없이 평소대로 돌린다.
+    public const int SparseCrosswalkEveryCycles = 8;
+    public const string CrosswalkAlwaysSwitchFileName = "bench_crosswalk_always";
+    private bool crosswalkMapGate = true;
+    private bool? loggedCrosswalkNearby;
+
+    private int CurrentCrosswalkEveryCycles()
+    {
+        bool? nearby = crosswalkMapGate ? CrosswalkMapProbe.CrosswalkNearby : null;
+        if (nearby != loggedCrosswalkNearby && nearby.HasValue)
+        {
+            Debug.Log(nearby.Value
+                ? $"[A 횡단보도 모델] 지도 {CrosswalkMapProbe.NearbyMeters:F0}m 안에 횡단보도 있음 → {crosswalkEveryCycles}주기마다"
+                : $"[A 횡단보도 모델] 지도 {CrosswalkMapProbe.NearbyMeters:F0}m 안에 횡단보도 없음 → {SparseCrosswalkEveryCycles}주기마다");
+        }
+        loggedCrosswalkNearby = nearby;
+        return EffectiveCrosswalkEvery(crosswalkEveryCycles, nearby);
+    }
+
+    /// <summary>지도 근처 횡단보도 여부(nearby: null = 모름)에 따른 횡단보도 모델 주기.</summary>
+    public static int EffectiveCrosswalkEvery(int normalEvery, bool? nearby)
+    {
+        return nearby == false ? Mathf.Max(normalEvery, SparseCrosswalkEveryCycles) : normalEvery;
+    }
+
     private void ApplyBenchSwitches()
     {
         // IsOnIosNativeBridge는 "iOS라면 네이티브로 가는 모델인지"만 알려 줘서(안드로이드에서도 true), 플랫폼으로 가른다.
@@ -126,6 +155,11 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             {
                 parallelModels = false;
                 Debug.Log("[A 실험] 모델을 차례로 돌림(bench_serial_models)");
+            }
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, CrosswalkAlwaysSwitchFileName)))
+            {
+                crosswalkMapGate = false;
+                Debug.Log("[A 실험] 지도와 상관없이 횡단보도 모델을 평소대로 돌림(bench_crosswalk_always)");
             }
         }
         catch (Exception e)
@@ -234,7 +268,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             preprocessEnd = Time.realtimeSinceStartup;
             int cycleIndex = modelCycleCount++;
             bool runCustom = ShouldRunCustom(cycleIndex, customEveryCycles);
-            bool runCrosswalk = ShouldRunEvery(cycleIndex, crosswalkEveryCycles, CrosswalkCycleOffset);
+            bool runCrosswalk = ShouldRunEvery(cycleIndex, CurrentCrosswalkEveryCycles(), CrosswalkCycleOffset);
             RunModel(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, ModelSlot.Stock);
             stockEnd = Time.realtimeSinceStartup;
             if (runCustom) RunModel(cycle, ModelKeys.Custom, customLabels, customConfThreshold, ModelSlot.Custom);
@@ -265,7 +299,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
                 preprocessEnd = Time.realtimeSinceStartup;
                 int cycleIndex = modelCycleCount++;
                 bool runCustom = ShouldRunCustom(cycleIndex, customEveryCycles);
-                bool runCrosswalk = ShouldRunEvery(cycleIndex, crosswalkEveryCycles, CrosswalkCycleOffset);
+                bool runCrosswalk = ShouldRunEvery(cycleIndex, CurrentCrosswalkEveryCycles(), CrosswalkCycleOffset);
                 if (parallelModels)
                 {
                     yield return RunModelsTogetherAsync(cycle, runCustom, runCrosswalk);

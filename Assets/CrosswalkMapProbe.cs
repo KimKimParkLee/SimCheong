@@ -41,9 +41,24 @@ public class CrosswalkMapProbe : MonoBehaviour
     /// <summary>읽은 횡단보도 목록. Start 전에는 null.</summary>
     public IReadOnlyList<CrosswalkMap.Crossing> Crossings => crossings;
 
+    /// <summary>
+    /// A-28: 이 반경 안에 지도 횡단보도가 있는지. 없으면 카메라 횡단보도 모델을 드물게만 돌린다(CameraObjectDetector).
+    /// GPS 오차(6~12m) + 횡단보도 모델이 잡는 거리(약 10~15m) + 1초에 걷는 거리보다 넉넉하게 잡았다.
+    /// </summary>
+    public const float NearbyMeters = 50f;
+
+    /// <summary>true = 50m 안에 지도 횡단보도가 있음, false = 없음, null = 모름(위치 정렬 전·지도 없음). 1초마다 바뀐다.</summary>
+    public static bool? CrosswalkNearby { get; private set; }
+
     void OnDestroy()
     {
         if (instance == this) instance = null;
+        CrosswalkNearby = null;
+    }
+
+    void OnDisable()
+    {
+        CrosswalkNearby = null; // 지도가 비어 꺼지면 "모름" → 횡단보도 모델은 평소대로
     }
 
     void Start()
@@ -61,13 +76,14 @@ public class CrosswalkMapProbe : MonoBehaviour
         nextCheck = now + CheckSeconds;
 
         if (anchor == null) anchor = FindFirstObjectByType<GeoAnchorController>(FindObjectsInactive.Include);
-        if (anchor == null || !anchor.IsFullyReady) return;
+        if (anchor == null || !anchor.IsFullyReady) { CrosswalkNearby = null; return; }
         if (playerLocation == null) playerLocation = anchor.PlayerTransform.GetComponent<ArcGISLocationComponent>();
-        if (playerLocation == null || playerLocation.Position == null) return;
+        if (playerLocation == null || playerLocation.Position == null) { CrosswalkNearby = null; return; }
 
         double lon = playerLocation.Position.X;
         double lat = playerLocation.Position.Y;
         float heading = HeadingOf(anchor.PlayerTransform.forward);
+        CrosswalkNearby = CrosswalkMap.AnyWithin(crossings, lat, lon, NearbyMeters);
 
         if (!CrosswalkMap.TryFindAhead(crossings, lat, lon, heading, MinMeters, MaxMeters, HalfAngleDegrees, out CrosswalkMap.Nearby near)) return;
         if (lastLogged.TryGetValue(near.Index, out float last) && now - last < RepeatSeconds) return;
