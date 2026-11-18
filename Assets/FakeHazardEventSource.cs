@@ -131,6 +131,16 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         });
     }
 
+    private void ScenarioBollard()
+    {
+        // 정면 3m 볼라드 (C-34 3D 모델 확인용). 멈춘 고정물이라 위험이다.
+        Add(new FakeHazard
+        {
+            label = DetectionLabels.Bollard, isStatic = true, bearing = 8f, distance = 3f,
+            levelRule = h => HazardLevel.Imminent
+        });
+    }
+
     private void ClearAll()
     {
         for (int i = hazards.Count - 1; i >= 0; i--) Remove(hazards[i], HazardClearReason.Resolved);
@@ -273,7 +283,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
 
         // 왼쪽 위 구석(개발자 모드 전환 영역)을 피해서 조금 아래에서 시작한다
         float x = 20f, y = Screen.height * 0.22f, w = 420f, h = 52f, gap = 8f;
-        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 8 * (h + gap) + 250f), "");
+        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 9 * (h + gap) + 250f), "");
 
         if (GUI.Button(new Rect(x, y, w, h), "① 정면 자동차가 다가옴", buttonStyle)) ScenarioCarApproaching(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "② 왼쪽 앞 사람이 멈춰 있음", buttonStyle)) ScenarioPersonStopped(); y += h + gap;
@@ -283,6 +293,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         if (GUI.Button(new Rect(x, y, w, h), "⑥ 탐지 입력 끊김", buttonStyle)) ScenarioInputStale(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "⑦ 모두 해제", buttonStyle)) ClearAll(); y += h + gap;
         if (GUI.Button(new Rect(x, y, w, h), "⑧ 정면 횡단보도 (안내)", buttonStyle)) ScenarioCrosswalk(); y += h + gap;
+        if (GUI.Button(new Rect(x, y, w, h), "⑨ 정면 볼라드", buttonStyle)) ScenarioBollard(); y += h + gap;
 
         if (presenter == null) presenter = FindAnyObjectByType<HazardPresenter>();
         HazardEvent? top = presenter != null ? presenter.CurrentTop : null;

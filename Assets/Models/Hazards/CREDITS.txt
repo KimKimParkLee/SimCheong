@@ -1,0 +1,17 @@
+SimCheong 위험 대상 3D 모델 출처 (C-34)
+
+Cars/sedan.fbx, Cars/truck.fbx, Cars/Textures/colormap.png
+  - Kenney "Car Kit" (https://kenney.nl/assets/car-kit)
+  - License: Creative Commons Zero (CC0)
+
+사람·볼라드는 모델 파일 없이 코드로 만든 모양(HazardFloorView)이다.
+
+Bicycle/Bike.obj, Bike.mtl, Bike_BaseColor.png
+  - "Bicycle" by Poly by Google (https://poly.pizza/m/19VoUuA2pcN)
+  - License: Creative Commons Attribution 3.0 (CC BY 3.0) https://creativecommons.org/licenses/by/3.0/
+
+Scooter/Scooter_01.obj, Scooter_01.mtl
+  - "Scooter" by jeremy (https://poly.pizza/m/aQ_Us04oiz1)
+  - License: Creative Commons Attribution 3.0 (CC BY 3.0) https://creativecommons.org/licenses/by/3.0/
+
+CC BY 모델은 발표 자료·시연 영상 끝에도 출처를 같이 적는다.

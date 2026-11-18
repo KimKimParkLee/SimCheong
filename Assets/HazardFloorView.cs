@@ -17,6 +17,16 @@ using UnityEngine;
 /// 안쪽은 반투명, 테두리는 진한 링이라 바닥 위에서도 경계가 잘 보인다. 위험(Imminent)이면 링 하나가 1초마다 퍼지며 흐려진다
 /// - 대상마다 사각형 1장 더, 매 프레임 크기·투명도만 바꾼다. 주의·Stale은 퍼지는 링이 없다.
 /// 위험 정보는 띄엄띄엄 오므로, 그 사이에는 마지막 속도로 위치를 예측해서 움직이는 대상을 따라가게 한다.
+///
+/// 3D 모델 (C-34, 시연용): 원 위에 무엇인지 보이는 모델(자동차·사람·자전거 등)을 세운다. 원은 "어디·얼마나 위험", 모델은 "무엇".
+///   - 라벨별 프리팹은 Inspector의 Models 목록에서 정한다. 크기는 실제 높이(m)에 맞춰 자동으로 맞춘다.
+///   - 움직이면 가는 방향을, 멈춰 있으면 사용자 쪽을 본다.
+///   - 볼라드는 프리팹이 없으면 코드로 만든 단순한 모양(기둥 + 둥근 머리 + 노란 띠)을 쓴다.
+///   - 사람은 코드로 만든 마네킹(어른 비율, 얼굴 없음)을 쓴다. 받은 캐릭터 모델은 머리가 큰 비율이라 유치해 보였다.
+///   - 모든 모델을 무광 회색 한 가지로 칠한다(테슬라 화면처럼). 위험 정도는 바닥 원 색·링이 보여 주므로 모델은 "무엇"만 보이면 된다.
+///     머티리얼 하나를 같이 써서 조금 더 가볍다. Uniform Color를 끄면 모델 원래 색으로 (재생 전에 바꾼다).
+///   - 성능: 그림자 끔, 콜라이더 뺌, 지운 모델은 숨겨 두었다가 다시 쓴다(풀), 동시에 최대 maxModels개.
+///   - 폰에서 FPS가 떨어지면 Use Models를 끄면 예전(원 + 라벨)으로 바로 돌아간다.
 /// </summary>
 public class HazardFloorView : MonoBehaviour
 {
@@ -27,6 +37,24 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private float labelHeight = 2.0f; // 라벨을 바닥에서 얼마나 위에 띄울지 (m)
     [SerializeField] private float labelFontSize = 4f; // 3D 글자 크기 (대략 0.1m 단위)
     [SerializeField] private float discSizeMultiplier = 1.6f; // 실제 대상 크기보다 원을 이만큼 크게 (작으면 화면에서 잘 안 보임)
+
+    [System.Serializable]
+    public class LabelModel
+    {
+        public string label = "car"; // 탐지 라벨 (car, person, bicycle ... 소문자)
+        public GameObject prefab; // 3D 모델 프리팹 (저폴리곤)
+        public float height = 1.5f; // 실제 높이(m). 모델 크기를 여기에 맞춘다
+        public float yawOffset = 0f; // 모델 앞쪽이 +Z가 아니면 이만큼 돌려 맞춘다 (도)
+    }
+
+    [Header("3D 모델 (C-34) - 폰에서 FPS가 떨어지면 Use Models를 끈다")]
+    [SerializeField] private bool useModels = true;
+    [SerializeField] private List<LabelModel> models = new List<LabelModel>();
+    [SerializeField, Min(0)] private int maxModels = 6; // 동시에 세우는 모델 수 상한 (넘으면 원과 라벨만)
+    [SerializeField] private bool builtInBollard = true; // 볼라드 프리팹이 없으면 코드로 만든 단순한 모양을 쓴다
+    [SerializeField] private bool mannequinForPerson = true; // 사람은 목록의 모델 대신 코드로 만든 마네킹을 쓴다
+    [SerializeField] private bool uniformColor = true; // 모든 모델을 한 가지 무광 색으로 (재생 전에 바꾼다)
+    [SerializeField] private Color modelColor = new Color(0.80f, 0.82f, 0.85f); // 밝은 회색
 
     // 진하게(불투명도 85~90%) 칠한다. 연하면 바닥·복도 색에 묻혀 저시력 사용자가 알아보기 어렵다.
     private static readonly Color ImminentColor = new Color(0.898f, 0.224f, 0.208f, 0.9f); // #E53935
@@ -39,6 +67,12 @@ public class HazardFloorView : MonoBehaviour
     private const float PulseSeconds = 1f; // 위험 링이 한 번 퍼지는 시간
     private const float PulseMaxScale = 1.7f; // 위험 링이 원 지름의 몇 배까지 퍼지는지
     private const int TextureSize = 128;
+    private const float MovingSpeed = 0.5f; // 이보다 빠르면(m/s) 가는 방향을 보고, 느리면 사용자 쪽을 본다
+    private const float TurnSharpness = 6f; // 모델이 방향을 바꾸는 빠르기
+    private const string BuiltInBollardKey = "builtin_bollard";
+    private const float BuiltInBollardHeight = 0.95f;
+    private const string BuiltInPersonKey = "builtin_person";
+    private const float MannequinHeight = 1.7f;
 
     // 코드로 한 번 만든 원 텍스처 (모든 원이 같이 쓴다)
     private static Texture2D discTexture, ringTexture;
@@ -50,6 +84,10 @@ public class HazardFloorView : MonoBehaviour
         public GameObject pulse; // 위험일 때만 켜지는 퍼지는 링
         public Material pulseMaterial;
         public float pulseStart;
+        public GameObject model; // 3D 모델 (없으면 null)
+        public object modelKey; // 풀에 돌려줄 때 쓰는 키 (프리팹, BuiltInBollardKey, BuiltInPersonKey)
+        public float modelHeight;
+        public bool modelTried; // 모델을 한 번 붙여 봤는지 (상한에 걸리면 다시 시도하지 않는다)
         public float baseDiameter;
         public TextMeshPro label;
         public string lastText;
@@ -67,11 +105,14 @@ public class HazardFloorView : MonoBehaviour
     private readonly Dictionary<int, Marker> markers = new Dictionary<int, Marker>();
     private readonly HashSet<int> seen = new HashSet<int>();
     private readonly List<int> toRemove = new List<int>();
+    private readonly Dictionary<object, Stack<GameObject>> modelPool = new Dictionary<object, Stack<GameObject>>();
+    private int activeModels;
+    private Material uniformMaterial; // 모든 모델이 같이 쓰는 단색 머티리얼 (처음 필요할 때 만든다)
 
     private DevModeToggle devModeToggle;
     private GeoAnchorController geoAnchor;
     private bool searched;
-    private bool? lastDevMode;
+    private bool? lastShowCylinders;
     private int groundMask; // 지형만 맞도록, 원기둥 전용 레이어(SpawnedHazards)는 뺀다
 
     void Update()
@@ -87,12 +128,14 @@ public class HazardFloorView : MonoBehaviour
             searched = true;
         }
 
-        // 원기둥은 개발자 모드에서만 (씬에 DevModeToggle이 없으면 항상 보임)
+        // 원기둥은 개발자 모드에서만 (씬에 DevModeToggle이 없으면 항상 보임).
+        // 3D 모델을 쓰는 동안에는 원기둥이 모델과 겹쳐 보이므로 숨긴다 (C-34). Use Models를 끄면 다시 보인다.
         bool dev = devModeToggle == null || DevModeToggle.IsOn;
-        if (lastDevMode != dev)
+        bool showCylinders = dev && !useModels;
+        if (lastShowCylinders != showCylinders)
         {
-            HazardView.SetVisualsVisible(dev);
-            lastDevMode = dev;
+            HazardView.SetVisualsVisible(showCylinders);
+            lastShowCylinders = showCylinders;
         }
 
         if (presenter == null) return;
@@ -110,7 +153,7 @@ public class HazardFloorView : MonoBehaviour
                 marker = CreateMarker(e);
                 markers[e.TrackId] = marker;
             }
-            UpdateMarker(marker, e, ground.Value);
+            UpdateMarker(marker, e, ground.Value, origin);
         }
 
         // 사라진 대상의 원 지우기
@@ -156,7 +199,7 @@ public class HazardFloorView : MonoBehaviour
         return marker;
     }
 
-    private void UpdateMarker(Marker marker, HazardEvent e, Vector3 eventGround)
+    private void UpdateMarker(Marker marker, HazardEvent e, Vector3 eventGround, Transform origin)
     {
         Vector3 ground = SnapToTerrain(PredictGround(marker, e, eventGround));
         marker.shownGround = marker.hasShown
@@ -167,7 +210,9 @@ public class HazardFloorView : MonoBehaviour
         float diameter = marker.baseDiameter * discSizeMultiplier; // 매 프레임 적용 - 재생 중에 Inspector에서 바꿔 보며 맞출 수 있게
         marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f); // 눕힌 사각형이라 x·y가 바닥의 가로·세로
         marker.disc.transform.position = marker.shownGround + Vector3.up * 0.05f; // 지면에 묻히거나 깜빡이지 않게 살짝 띄운다
-        marker.label.transform.position = marker.shownGround + Vector3.up * labelHeight;
+        UpdateModel(marker, origin, e.Label);
+        float labelY = marker.model != null ? Mathf.Max(labelHeight, marker.modelHeight + 0.4f) : labelHeight; // 모델 머리 위로
+        marker.label.transform.position = marker.shownGround + Vector3.up * labelY;
 
         Color color = e.Evidence == HazardEvidence.Stale ? StaleColor
                     : e.Level == HazardLevel.Imminent ? ImminentColor
@@ -202,7 +247,191 @@ public class HazardFloorView : MonoBehaviour
             Destroy(marker.pulse);
         }
         if (marker.label != null) Destroy(marker.label.gameObject);
+        ReleaseModel(marker);
         markers.Remove(id);
+    }
+
+    // ---------- 3D 모델 (C-34) ----------
+
+    // 모델을 원 위에 세우고 방향을 맞춘다. Use Models를 끄면 바로 치운다.
+    private void UpdateModel(Marker marker, Transform origin, string label)
+    {
+        if (!useModels)
+        {
+            ReleaseModel(marker);
+            marker.modelTried = false; // 다시 켜면 붙인다
+            return;
+        }
+        if (marker.model == null && !marker.modelTried)
+        {
+            marker.modelTried = true;
+            if (activeModels < maxModels) TakeModel(marker, label);
+        }
+        if (marker.model == null) return;
+
+        Transform t = marker.model.transform;
+        t.position = marker.shownGround;
+
+        // 움직이면 가는 방향, 아니면 사용자 쪽
+        Vector3 look = marker.velocity;
+        if (look.sqrMagnitude < MovingSpeed * MovingSpeed)
+            look = origin != null ? origin.position - marker.shownGround : Vector3.zero;
+        look.y = 0f;
+        if (look.sqrMagnitude > 0.0001f)
+        {
+            Quaternion target = Quaternion.LookRotation(look.normalized, Vector3.up);
+            t.rotation = Quaternion.Slerp(t.rotation, target, 1f - Mathf.Exp(-TurnSharpness * Time.deltaTime));
+        }
+    }
+
+    // 라벨에 맞는 모델을 풀에서 꺼내거나 새로 만든다. 맞는 모델이 없으면 원과 라벨만 쓴다.
+    private void TakeModel(Marker marker, string label)
+    {
+        object key = null;
+        LabelModel entry = null;
+        if (mannequinForPerson && string.Equals(label, DetectionLabels.Person, System.StringComparison.OrdinalIgnoreCase))
+        {
+            key = BuiltInPersonKey;
+        }
+        else
+        {
+            foreach (var m in models)
+            {
+                if (m != null && m.prefab != null && string.Equals(m.label, label, System.StringComparison.OrdinalIgnoreCase)) { entry = m; break; }
+            }
+            if (entry != null) key = entry.prefab;
+            else if (builtInBollard && string.Equals(label, DetectionLabels.Bollard, System.StringComparison.OrdinalIgnoreCase)) key = BuiltInBollardKey;
+        }
+        if (key == null) return;
+        bool isPerson = ReferenceEquals(key, BuiltInPersonKey);
+
+        GameObject model = null;
+        if (modelPool.TryGetValue(key, out Stack<GameObject> pool))
+        {
+            while (pool.Count > 0 && model == null) model = pool.Pop(); // 지워진 것은 건너뛴다
+        }
+        if (model == null)
+        {
+            model = entry != null ? CreateModel(entry) : isPerson ? CreateMannequin() : CreateBuiltInBollard();
+            if (uniformColor) ApplyUniformMaterial(model);
+        }
+
+        // 처음 보일 때는 사용자 쪽을 보게 (이전 위치·방향이 남아 있지 않게)
+        model.transform.position = marker.shownGround;
+        model.SetActive(true);
+        marker.model = model;
+        marker.modelKey = key;
+        marker.modelHeight = entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
+        activeModels++;
+    }
+
+    private void ReleaseModel(Marker marker)
+    {
+        if (marker.model == null) return;
+        marker.model.SetActive(false);
+        if (!modelPool.TryGetValue(marker.modelKey, out Stack<GameObject> pool))
+        {
+            pool = new Stack<GameObject>();
+            modelPool[marker.modelKey] = pool;
+        }
+        pool.Push(marker.model);
+        marker.model = null;
+        marker.modelKey = null;
+        activeModels--;
+    }
+
+    // 프리팹을 바닥 기준점(pivot) 아래에 놓는다. 모델 바닥 가운데가 pivot에 오고, 높이가 entry.height가 되게 크기를 맞춘다.
+    private GameObject CreateModel(LabelModel entry)
+    {
+        var pivot = new GameObject($"HazardModel_{entry.label}");
+        GameObject body = Instantiate(entry.prefab, pivot.transform, false);
+        body.transform.localPosition = Vector3.zero;
+        body.transform.localRotation = Quaternion.identity;
+        body.transform.localScale = Vector3.one;
+        PrepareForDisplay(body);
+
+        // 크기·바닥 위치를 렌더러 범위로 잰다 (pivot은 원점, 회전 없음)
+        var renderers = body.GetComponentsInChildren<Renderer>(true);
+        if (renderers.Length > 0)
+        {
+            Bounds b = renderers[0].bounds;
+            for (int i = 1; i < renderers.Length; i++) b.Encapsulate(renderers[i].bounds);
+            float scale = b.size.y > 0.0001f ? entry.height / b.size.y : 1f;
+            Quaternion yaw = Quaternion.Euler(0f, entry.yawOffset, 0f);
+            body.transform.localScale = Vector3.one * scale;
+            body.transform.localRotation = yaw;
+            body.transform.localPosition = -(yaw * (new Vector3(b.center.x, b.min.y, b.center.z) * scale));
+        }
+        return pivot;
+    }
+
+    // 프리팹이 없을 때의 볼라드: 진회색 기둥 + 둥근 머리 + 노란 반사 띠 (기본 도형 3개)
+    private static GameObject CreateBuiltInBollard()
+    {
+        var pivot = new GameObject("HazardModel_bollard");
+        Color body = new Color(0.22f, 0.22f, 0.24f);
+        AddPart(pivot.transform, PrimitiveType.Cylinder, new Vector3(0f, 0.425f, 0f), new Vector3(0.2f, 0.425f, 0.2f), body);
+        AddPart(pivot.transform, PrimitiveType.Sphere, new Vector3(0f, 0.85f, 0f), new Vector3(0.2f, 0.2f, 0.2f), body);
+        AddPart(pivot.transform, PrimitiveType.Cylinder, new Vector3(0f, 0.7f, 0f), new Vector3(0.21f, 0.03f, 0.21f), new Color(1f, 0.8f, 0.1f));
+        return pivot;
+    }
+
+    // 사람 마네킹: 다리 2 + 몸통 + 팔 2 + 머리 (기본 도형 6개, 키 1.7m, 얼굴 없음). 앞쪽은 +Z.
+    private GameObject CreateMannequin()
+    {
+        var pivot = new GameObject("HazardModel_person");
+        Transform t = pivot.transform;
+        Color c = modelColor;
+        AddPart(t, PrimitiveType.Capsule, new Vector3(-0.09f, 0.42f, 0f), new Vector3(0.13f, 0.42f, 0.13f), c); // 다리
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0.09f, 0.42f, 0f), new Vector3(0.13f, 0.42f, 0.13f), c);
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0f, 1.16f, 0f), new Vector3(0.34f, 0.31f, 0.2f), c); // 몸통
+        AddPart(t, PrimitiveType.Capsule, new Vector3(-0.25f, 1.14f, 0f), new Vector3(0.085f, 0.3f, 0.085f), c, -6f); // 팔
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0.25f, 1.14f, 0f), new Vector3(0.085f, 0.3f, 0.085f), c, 6f);
+        AddPart(t, PrimitiveType.Sphere, new Vector3(0f, 1.58f, 0f), new Vector3(0.21f, 0.23f, 0.21f), c); // 머리
+        return pivot;
+    }
+
+    // 모델의 모든 렌더러를 단색 머티리얼 하나로 바꾼다. 머티리얼을 같이 써서 그리는 비용도 조금 준다.
+    private void ApplyUniformMaterial(GameObject model)
+    {
+        if (uniformMaterial == null)
+        {
+            // 기본 도형의 머티리얼(렌더 파이프라인 기본 Lit)을 복제한다 - Shader.Find는 iOS 빌드에서 셰이더가 빠질 수 있어서 쓰지 않는다
+            var temp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            uniformMaterial = new Material(temp.GetComponent<Renderer>().sharedMaterial) { name = "HazardModelUniform" };
+            DestroyImmediate(temp);
+            uniformMaterial.color = modelColor;
+            if (uniformMaterial.HasProperty("_Smoothness")) uniformMaterial.SetFloat("_Smoothness", 0.15f); // 무광
+            if (uniformMaterial.HasProperty("_Metallic")) uniformMaterial.SetFloat("_Metallic", 0f);
+        }
+        foreach (var r in model.GetComponentsInChildren<Renderer>(true))
+        {
+            var mats = r.sharedMaterials;
+            for (int i = 0; i < mats.Length; i++) mats[i] = uniformMaterial;
+            r.sharedMaterials = mats;
+        }
+    }
+
+    private static void AddPart(Transform parent, PrimitiveType type, Vector3 localPos, Vector3 localScale, Color color, float zRotation = 0f)
+    {
+        var part = GameObject.CreatePrimitive(type);
+        part.transform.SetParent(parent, false);
+        part.transform.localPosition = localPos;
+        part.transform.localRotation = Quaternion.Euler(0f, 0f, zRotation);
+        part.transform.localScale = localScale;
+        part.GetComponent<Renderer>().material.color = color;
+        PrepareForDisplay(part);
+    }
+
+    // 보이기만 하면 되는 모델: 콜라이더 빼고(지형 레이캐스트에 안 걸리게) 그림자 끈다 (성능)
+    private static void PrepareForDisplay(GameObject obj)
+    {
+        foreach (var c in obj.GetComponentsInChildren<Collider>(true)) Destroy(c);
+        foreach (var r in obj.GetComponentsInChildren<Renderer>(true))
+        {
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+        }
     }
 
     // 위험(Imminent)이고 입력이 살아 있을 때만 링이 원 크기에서 1.7배까지 퍼지며 흐려진다. 위험이 시작될 때 처음부터 퍼진다.
