@@ -19,11 +19,12 @@ public class LoadingScreenView : MonoBehaviour
 {
     public enum Icon { None, Permission, Locating, Holding, Walking, Ready, Warning }
 
-    private static readonly Color BackgroundTop = new Color32(0x10, 0x23, 0x3D, 0xFF);
-    private static readonly Color BackgroundBottom = new Color32(0x05, 0x0B, 0x16, 0xFF);
-    private static readonly Color AccentColor = new Color32(0x4F, 0xC3, 0xF7, 0xFF); // 진행 중 (하늘색)
-    private static readonly Color WarningColor = new Color32(0xFF, 0xB3, 0x00, 0xFF); // 권한·GPS 문제 (주황, 배너 주의색과 같음)
-    private static readonly Color ReadyColor = new Color32(0x66, 0xBB, 0x6A, 0xFF); // 안내 시작 (초록)
+    // A-26: 검정·회색 내비 스타일 (UiTheme). 바탕은 위가 조금 밝은 검정, 진행 중은 흰색, 상태 색만 색을 쓴다.
+    private static readonly Color BackgroundTop = UiTheme.Hex(0x161616);
+    private static readonly Color BackgroundBottom = UiTheme.Background;
+    private static readonly Color AccentColor = UiTheme.TextPrimary; // 진행 중 (흰색)
+    private static readonly Color WarningColor = UiTheme.Caution; // 권한·GPS 문제 (주황, 배너 주의색과 같음)
+    private static readonly Color ReadyColor = UiTheme.Safe; // 안내 시작 (초록)
 
     private const float SpinDegreesPerSecond = 120f;
     private static readonly string[] StepNames = { "위치", "멈춤", "걸음" };
@@ -74,7 +75,7 @@ public class LoadingScreenView : MonoBehaviour
         var title = NewText("Title", font, 132f, Color.white);
         Place(title.rectTransform, new Vector2(0.5f, 0.86f), new Vector2(900f, 170f));
         title.text = "심청";
-        var subtitle = NewText("Subtitle", font, 44f, new Color(1f, 1f, 1f, 0.55f));
+        var subtitle = NewText("Subtitle", font, 44f, UiTheme.TextSecondary);
         Place(subtitle.rectTransform, new Vector2(0.5f, 0.815f), new Vector2(900f, 70f));
         subtitle.characterSpacing = 12f;
         subtitle.text = "SimCheong";
@@ -132,7 +133,9 @@ public class LoadingScreenView : MonoBehaviour
         iconImage.sprite = GetIconSprite(icon);
         iconImage.enabled = iconImage.sprite != null;
         iconImage.color = accent;
-        iconCircle.color = new Color(accent.r, accent.g, accent.b, 0.16f);
+        iconCircle.color = icon == Icon.Warning || icon == Icon.Ready
+            ? new Color(accent.r, accent.g, accent.b, 0.16f)
+            : UiTheme.Raised; // 진행 중: 진회색 원 위에 흰 아이콘
         iconCircle.enabled = icon != Icon.None;
 
         // 기다리는 중일 때만 돈다. 오류는 사용자가 무언가 해야 하고, 안내 시작은 끝난 것이라 멈춘다.
@@ -150,8 +153,9 @@ public class LoadingScreenView : MonoBehaviour
         for (int i = 0; i < stepBars.Length; i++)
         {
             int n = i + 1;
-            stepBars[i].color = n < current ? new Color(1f, 1f, 1f, 0.85f) : n == current ? accent : new Color(1f, 1f, 1f, 0.18f);
-            stepLabels[i].color = n < current ? new Color(1f, 1f, 1f, 0.85f) : n == current ? accent : new Color(1f, 1f, 1f, 0.35f);
+            // 지난 단계 = 중간 회색, 지금 단계 = 강조색(흰색), 남은 단계 = 진회색. 글자도 같이 바꿔 색만으로 구분하지 않는다
+            stepBars[i].color = n < current ? UiTheme.TextMuted : n == current ? accent : UiTheme.Raised;
+            stepLabels[i].color = n < current ? UiTheme.TextSecondary : n == current ? accent : UiTheme.TextMuted;
         }
     }
 

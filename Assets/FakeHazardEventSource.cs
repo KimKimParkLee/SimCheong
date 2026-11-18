@@ -46,8 +46,6 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
     private int nextId = 1000000; // 실제 트랙 id(WorldTracker)는 1부터 늘어나므로 겹치지 않게 크게 띄운다
     private float nextUpdateTime;
 
-    private GUIStyle buttonStyle;
-    private GUIStyle labelStyle;
     private DevModeToggle devModeToggle;
     private AppModeController appStatus;
     private bool devModeSearched;
@@ -150,6 +148,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
 
     void Update()
     {
+        UpdatePanel();
         float dt = Time.deltaTime;
         bool sendUpdates = Time.time >= nextUpdateTime;
         if (sendUpdates) nextUpdateTime = Time.time + updateInterval;
@@ -271,43 +270,98 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
 
     // ---------- 화면 ----------
 
-    void OnGUI()
-    {
-        if (!ShouldShowPanel()) return;
+    // A-26: OnGUI(회색 기본 버튼) 대신 uGUI 진회색 판. 처음 보일 때 한 번 만들고, 상태 글자는 초당 StatusRefreshHz번만 바꾼다.
+    // 예전 OnGUI는 매 프레임 레이아웃을 두 번 돌고 상태 문자열을 매 프레임 새로 만들었다.
+    private const float PanelLeft = 24f;
+    private const float PanelWidth = 470f;
+    private const float RowHeight = 72f;
+    private const float RowGap = 10f;
+    private const float PanelPadding = 18f;
+    private const float StatusHeight = 250f;
+    private const float StatusRefreshHz = 5f;
 
-        if (buttonStyle == null)
+    private Canvas panelCanvas;
+    private TMPro.TextMeshProUGUI statusText;
+    private float nextStatusTime;
+    private readonly System.Text.StringBuilder statusBuilder = new System.Text.StringBuilder(256);
+
+    private void UpdatePanel()
+    {
+        bool show = ShouldShowPanel();
+        if (show && panelCanvas == null) BuildPanel();
+        if (panelCanvas == null) return;
+        if (panelCanvas.gameObject.activeSelf != show) panelCanvas.gameObject.SetActive(show);
+        if (!show || Time.unscaledTime < nextStatusTime) return;
+        nextStatusTime = Time.unscaledTime + 1f / StatusRefreshHz;
+        statusText.text = BuildStatus();
+    }
+
+    private void BuildPanel()
+    {
+        panelCanvas = DevPanelUi.CreateOverlayCanvas("DevScenarioPanel", transform, 5, interactive: true);
+        var font = DarkUiTheme.FindKoreanFont();
+
+        var rows = new (string number, string label, UnityEngine.Events.UnityAction action, bool outline)[]
         {
-            buttonStyle = new GUIStyle(GUI.skin.button) { fontSize = 22 };
-            labelStyle = new GUIStyle(GUI.skin.label) { fontSize = 18, normal = { textColor = Color.white } };
+            ("1", "정면 자동차가 다가옴", ScenarioCarApproaching, false),
+            ("2", "왼쪽 앞 사람이 멈춰 있음", ScenarioPersonStopped, false),
+            ("3", "오른쪽 자전거가 지나감 (주의)", ScenarioBicyclePassing, false),
+            ("4", "사람 3명이 동시에", ScenarioThreePeople, false),
+            ("5", "차가 안 보이게 됨 → 추적 끝", ScenarioCarLost, false),
+            ("6", "탐지 입력 끊김", ScenarioInputStale, false),
+            ("8", "정면 횡단보도 (안내)", ScenarioCrosswalk, false),
+            ("9", "정면 볼라드", ScenarioBollard, false),
+            ("", "모두 해제", ClearAll, true),
+        };
+
+        const float titleHeight = 56f;
+        float listHeight = rows.Length * (RowHeight + RowGap);
+        float height = PanelPadding + titleHeight + listHeight + StatusHeight + PanelPadding;
+        // 왼쪽 위 구석(개발자 모드 전환 영역)과 위 배너를 피해서, 화면 높이의 22% 아래에서 시작한다(예전과 같은 자리)
+        float top = DevPanelUi.ReferenceResolution.y * 0.22f;
+        var panel = DevPanelUi.CreatePanel("Panel", panelCanvas.transform, new Vector2(0f, 1f), new Vector2(PanelLeft, -top),
+            new Vector2(PanelWidth, height));
+
+        DevPanelUi.CreateTopText(panel.transform, font, "Title", PanelPadding, titleHeight, 26f, UiTheme.TextSecondary, PanelPadding + 6f)
+            .text = "시나리오";
+
+        float y = PanelPadding + titleHeight;
+        foreach (var row in rows)
+        {
+            DevPanelUi.CreateRowButton(panel.transform, font, row.number, row.label, y, RowHeight, PanelPadding, row.outline, row.action);
+            y += RowHeight + RowGap;
         }
 
-        // 왼쪽 위 구석(개발자 모드 전환 영역)을 피해서 조금 아래에서 시작한다
-        float x = 20f, y = Screen.height * 0.22f, w = 420f, h = 52f, gap = 8f;
-        GUI.Box(new Rect(x - 10f, y - 10f, w + 20f, 9 * (h + gap) + 250f), "");
+        statusText = DevPanelUi.CreateTopText(panel.transform, font, "Status", y + 8f, StatusHeight - 8f, 24f, UiTheme.TextSecondary,
+            PanelPadding + 6f);
+        statusText.textWrappingMode = TMPro.TextWrappingModes.Normal;
+        statusText.overflowMode = TMPro.TextOverflowModes.Truncate;
+        statusText.lineSpacing = 4f;
+        nextStatusTime = 0f;
+    }
 
-        if (GUI.Button(new Rect(x, y, w, h), "① 정면 자동차가 다가옴", buttonStyle)) ScenarioCarApproaching(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "② 왼쪽 앞 사람이 멈춰 있음", buttonStyle)) ScenarioPersonStopped(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "③ 오른쪽 자전거가 지나감 (주의)", buttonStyle)) ScenarioBicyclePassing(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "④ 사람 3명이 동시에", buttonStyle)) ScenarioThreePeople(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "⑤ 차가 안 보이게 됨 → 추적 끝", buttonStyle)) ScenarioCarLost(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "⑥ 탐지 입력 끊김", buttonStyle)) ScenarioInputStale(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "⑦ 모두 해제", buttonStyle)) ClearAll(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "⑧ 정면 횡단보도 (안내)", buttonStyle)) ScenarioCrosswalk(); y += h + gap;
-        if (GUI.Button(new Rect(x, y, w, h), "⑨ 정면 볼라드", buttonStyle)) ScenarioBollard(); y += h + gap;
-
+    private string BuildStatus()
+    {
         if (presenter == null) presenter = FindAnyObjectByType<HazardPresenter>();
         HazardEvent? top = presenter != null ? presenter.CurrentTop : null;
 
-        string status = $"활성 위험 {hazards.Count}개\n";
+        var sb = statusBuilder;
+        sb.Clear();
+        sb.Append("활성 위험 ").Append(hazards.Count).Append("개\n");
         foreach (var hz in hazards)
         {
-            string star = top.HasValue && top.Value.TrackId == hz.id ? "★ " : "   ";
+            bool isTop = top.HasValue && top.Value.TrackId == hz.id;
             string level = hz.level == HazardLevel.Imminent ? "위험" : hz.level == HazardLevel.Caution ? "주의" : "없음";
-            status += $"{star}{HazardPresenter.GetSpokenLabel(hz.label)} {level} {hz.distance:F1}m {hz.bearing:F0}° {hz.evidence}\n";
+            sb.Append(isTop ? "<color=#FAFAFA>> " : "   ") // 1등(지금 안내하는 대상)은 흰 글씨
+              .Append(HazardPresenter.GetSpokenLabel(hz.label)).Append(' ').Append(level).Append(' ')
+              .Append(hz.distance.ToString("F1")).Append("m ").Append(hz.bearing.ToString("F0")).Append("° ").Append(hz.evidence);
+            if (isTop) sb.Append("</color>");
+            sb.Append('\n');
         }
-        status += $"마지막 음성: {(presenter != null ? presenter.LastSpoken : "(HazardPresenter 없음)")}\n";
-        if (presenter != null && top.HasValue) status += $"비프 좌우: {presenter.CurrentPan:+0.00;-0.00;0.00} (- 왼쪽 / + 오른쪽)";
-        GUI.Label(new Rect(x, y, w, 240f), status, labelStyle);
+        sb.Append("마지막 음성: ").Append(presenter != null ? presenter.LastSpoken : "(HazardPresenter 없음)").Append('\n');
+        if (presenter != null && top.HasValue)
+            sb.Append("비프 좌우: ").Append(presenter.CurrentPan.ToString("+0.00;-0.00;0.00")).Append(" (- 왼쪽 / + 오른쪽)");
+        return sb.ToString();
     }
 
     // 개발자 모드일 때만, 그리고 로딩이 끝난 뒤에만 보인다 (로딩 중에는 안내 글씨를 가리고, 가짜 위험을 만들어도 위치가 맞지 않음)

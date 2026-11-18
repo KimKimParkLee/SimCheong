@@ -52,7 +52,7 @@ public class TopDownView : MonoBehaviour
         topCam.nearClipPlane = 0.1f;
         topCam.farClipPlane = 100f;
         topCam.clearFlags = CameraClearFlags.SolidColor;
-        topCam.backgroundColor = Color.black;
+        topCam.backgroundColor = UiTheme.Background; // A-26: 1인칭 화면과 같은 바탕색
 
         int fullW = Screen.width;
         int fullH = Screen.height;

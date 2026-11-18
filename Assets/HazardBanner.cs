@@ -34,10 +34,11 @@ public class HazardBanner : MonoBehaviour
     [SerializeField] private float dangerHeight = 290f; // 위험일 때 카드 높이 (약 12%)
 
     // C-2 5.1 색. 배너 글자는 모두 WCAG AA 대비(4.5:1) 이상.
-    private static readonly Color SafeColor = new Color32(0x1B, 0x5E, 0x20, 0xFF);
-    private static readonly Color CautionColor = new Color32(0xFF, 0xB3, 0x00, 0xFF);
-    private static readonly Color DangerColor = new Color32(0xB7, 0x1C, 0x1C, 0xFF);
-    private static readonly Color UnknownColor = new Color32(0x42, 0x42, 0x42, 0xFF); // 위험을 알 수 없음 (흰 글씨 대비 10:1)
+    // A-26 (검정·회색 내비 스타일): 안전·끊김은 진회색 카드 + 색 배지, 주의·위험만 카드 전체를 색으로 칠해 눈에 확 띄게 한다.
+    private static readonly Color SafeColor = UiTheme.Surface;
+    private static readonly Color CautionColor = UiTheme.Caution;
+    private static readonly Color DangerColor = UiTheme.DangerFill;
+    private static readonly Color UnknownColor = UiTheme.Surface; // 위험을 알 수 없음: 진회색 카드 + "?" 배지
     private static readonly Color ShadowColor = new Color(0f, 0f, 0f, 0.35f);
 
     private const float SideMargin = 24f; // 카드 좌우 여백 (기준 해상도 단위)
@@ -69,6 +70,7 @@ public class HazardBanner : MonoBehaviour
     private GameObject content;
     private RectTransform card;
     private Image cardImage;
+    private Image borderImage;
     private Image badgeImage;
     private Image badgeIcon;
     private TextMeshProUGUI badgeText;
@@ -116,6 +118,10 @@ public class HazardBanner : MonoBehaviour
         Stretch(shadow.rectTransform);
         shadow.rectTransform.offsetMin = new Vector2(SideMargin - 10f, -14f);
         shadow.rectTransform.offsetMax = new Vector2(-SideMargin + 10f, 0f); // 위쪽은 Apply에서 노치에 맞춘다
+
+        // 테두리: 카드보다 2px 큰 둥근 사각형. 진회색 카드일 때만 보인다(색 카드는 테두리가 필요 없다)
+        borderImage = NewImage("Border", contentRect, roundedSprite, UiTheme.Border, Image.Type.Sliced);
+        Stretch(borderImage.rectTransform);
 
         cardImage = NewImage("Card", contentRect, roundedSprite, SafeColor, Image.Type.Sliced);
         card = cardImage.rectTransform;
@@ -200,23 +206,30 @@ public class HazardBanner : MonoBehaviour
     private void Apply(in State s)
     {
         string title, detail;
-        Color bg, fg;
+        Color bg, fg, titleColor, accent; // accent: 배지 아이콘 색 (진회색 카드에서는 상태 색, 색 카드에서는 글자 색)
         float h = height;
         switch (s.kind)
         {
             case Kind.TrackingLost:
-                title = "인식 끊김"; detail = "휴대폰을 앞으로 들어 주세요"; bg = UnknownColor; fg = Color.white; break;
+                title = "인식 끊김"; detail = "휴대폰을 앞으로 들어 주세요"; bg = UnknownColor; fg = UiTheme.TextPrimary;
+                titleColor = UiTheme.TextSecondary; accent = UiTheme.TextBody; break;
             case Kind.DetectionLost:
-                title = "탐지 멈춤"; detail = "주의해서 걸어 주세요"; bg = UnknownColor; fg = Color.white; break;
+                title = "탐지 멈춤"; detail = "주의해서 걸어 주세요"; bg = UnknownColor; fg = UiTheme.TextPrimary;
+                titleColor = UiTheme.TextSecondary; accent = UiTheme.TextBody; break;
             case Kind.StaleOnly:
-                title = "탐지 멈춤"; detail = "위험 정보를 다시 확인 중"; bg = UnknownColor; fg = Color.white; break;
+                title = "탐지 멈춤"; detail = "위험 정보를 다시 확인 중"; bg = UnknownColor; fg = UiTheme.TextPrimary;
+                titleColor = UiTheme.TextSecondary; accent = UiTheme.TextBody; break;
             case Kind.Danger:
-                title = "위험"; detail = BuildScreenPhrase(s); bg = DangerColor; fg = Color.white; h = dangerHeight; break;
+                title = "위험"; detail = BuildScreenPhrase(s); bg = DangerColor; fg = Color.white;
+                titleColor = new Color(1f, 1f, 1f, 0.85f); accent = Color.white; h = dangerHeight; break;
             case Kind.Caution:
-                title = "주의"; detail = BuildScreenPhrase(s); bg = CautionColor; fg = Color.black; break;
+                title = "주의"; detail = BuildScreenPhrase(s); bg = CautionColor; fg = UiTheme.CautionText;
+                titleColor = UiTheme.WithAlpha(UiTheme.CautionText, 0.8f); accent = UiTheme.CautionText; break;
             default:
-                title = "안내 중"; detail = "위험 없음"; bg = SafeColor; fg = Color.white; break;
+                title = "안내 중"; detail = "위험 없음"; bg = SafeColor; fg = UiTheme.TextPrimary;
+                titleColor = UiTheme.TextSecondary; accent = UiTheme.Safe; break;
         }
+        bool filled = s.kind == Kind.Danger || s.kind == Kind.Caution;
 
         // 노치·상태 표시줄 아래에 카드를 띄운다
         float inset = GetTopInset();
@@ -225,14 +238,18 @@ public class HazardBanner : MonoBehaviour
         card.offsetMax = new Vector2(-SideMargin, -(inset + TopMargin));
         var shadowRect = (RectTransform)content.transform.GetChild(0);
         shadowRect.offsetMax = new Vector2(shadowRect.offsetMax.x, -(inset + TopMargin) + 2f);
+        var borderRect = borderImage.rectTransform;
+        borderRect.offsetMin = card.offsetMin - new Vector2(2f, 2f);
+        borderRect.offsetMax = card.offsetMax + new Vector2(2f, 2f);
+        borderImage.enabled = !filled;
 
         label.color = fg;
-        label.text = $"<size=55%>{title}</size>\n{detail}";
+        label.text = $"<size=55%><color={ToHtmlWithAlpha(titleColor)}>{title}</color></size>\n{detail}";
 
         // 배지: 위험·주의는 방향 화살표(방향 모르면 "!"), 끊김은 "?", 안전은 체크
-        badgeImage.color = new Color(fg.r, fg.g, fg.b, 0.2f);
-        badgeIcon.color = fg;
-        badgeText.color = fg;
+        badgeImage.color = new Color(accent.r, accent.g, accent.b, filled ? 0.2f : 0.16f);
+        badgeIcon.color = accent;
+        badgeText.color = accent;
         bool hazard = s.kind == Kind.Danger || s.kind == Kind.Caution;
         bool hasArrow = hazard && s.direction != null;
         if (hasArrow)
@@ -288,6 +305,8 @@ public class HazardBanner : MonoBehaviour
         fadeT = Mathf.Min(1f, fadeT + Time.unscaledDeltaTime / FadeSeconds);
         cardImage.color = Color.Lerp(fadeFrom, fadeTo, Mathf.SmoothStep(0f, 1f, fadeT));
     }
+
+    private static string ToHtmlWithAlpha(Color c) => "#" + ColorUtility.ToHtmlStringRGBA(c);
 
     // 화면용 짧은 문구. 음성 "정면 5미터 자동차"와 같은 내용을 "정면 5m 자동차"로 쓴다.
     private static string BuildScreenPhrase(in State s)

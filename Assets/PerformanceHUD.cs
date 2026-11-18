@@ -5,12 +5,16 @@ using UnityEngine;
 /// 실시간으로 보여주는 디버그 오버레이. 탐지기, GeoAnchorController가
 /// 이 클래스의 static Instance를 통해 매 프레임/매 추론마다 수치를 보고한다.
 ///
-/// UI Canvas 대신 레거시 OnGUI를 쓰는 이유: 별도의 UI 오브젝트 설정 없이,
-/// 코드 몇 줄로 즉시 화면에 텍스트를 띄울 수 있는 디버그 전용 도구이기 때문.
+/// A-26: 예전에는 OnGUI(초록 Courier 글씨 + 회색 상자)였다. OnGUI는 매 프레임 레이아웃을 두 번 돌고 문자열을 매 프레임 만들었다.
+/// 지금은 uGUI 진회색 카드(DevPanelUi)에 이름은 회색, 값은 흰색으로 쓰고, 값은 초당 RefreshHz번만 바꾼다.
+/// FPS는 그 사이 프레임 수를 세서 평균을 낸다(한 프레임 값은 흔들려서 읽기 어렵다).
+/// 위치는 PerformanceHudLayout(미니맵 아래, 오른쪽 열)을 그대로 쓴다.
 /// </summary>
 public class PerformanceHUD : MonoBehaviour
 {
     public static PerformanceHUD Instance;
+
+    private const float RefreshHz = 2f;
 
     private float stockInferMs;
     private float customInferMs;
@@ -20,19 +24,39 @@ public class PerformanceHUD : MonoBehaviour
     private float fps;
     private bool gpsActive;
 
-    private GUIStyle cachedStyle; // OnGUI가 매 프레임 호출되므로, 스타일을 한 번만 만들어 재사용
+    private Canvas canvas;
+    private TMPro.TextMeshProUGUI names, values;
+    private float nextRefresh;
+    private int framesSinceRefresh;
+    private float timeSinceRefresh;
+    private readonly System.Text.StringBuilder sb = new System.Text.StringBuilder(128);
 
     void Awake()
     {
         Instance = this;
-        Font font = Font.CreateDynamicFontFromOSFont("Courier New", PerformanceHudLayout.BaseFontSize); // 고정폭 폰트 - 숫자 자리가 흔들리지 않게
-        cachedStyle = new GUIStyle
-        {
-            fontSize = PerformanceHudLayout.BaseFontSize,
-            normal = { textColor = Color.green },
-            font = font,
-            alignment = TextAnchor.UpperLeft
-        };
+        BuildCard();
+    }
+
+    private void BuildCard()
+    {
+        canvas = DevPanelUi.CreateOverlayCanvas("PerformanceHudCanvas", transform, 4, interactive: false);
+        var font = DarkUiTheme.FindKoreanFont();
+        var size = new Vector2(PerformanceHudLayout.ReferencePanelWidth, PerformanceHudLayout.ReferencePanelHeight);
+        var panel = DevPanelUi.CreatePanel("Panel", canvas.transform, new Vector2(1f, 1f),
+            new Vector2(-PerformanceHudLayout.ReferenceRightMargin, -PerformanceHudLayout.ReferenceTopOffset), size);
+
+        names = DevPanelUi.CreateTopText(panel.transform, font, "Names", 22f, size.y - 44f, 28f, UiTheme.TextSecondary, 26f);
+        names.lineSpacing = 18f;
+        names.text = "FPS\n전처리\n추론(S)\n추론(C)\n합계\nGPS";
+        values = DevPanelUi.CreateTopText(panel.transform, font, "Values", 22f, size.y - 44f, 28f, UiTheme.TextPrimary, 26f);
+        values.lineSpacing = 18f;
+        values.alignment = TMPro.TextAlignmentOptions.TopRight;
+        values.fontStyle = TMPro.FontStyles.Bold;
+    }
+
+    void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     // 탐지기가 매 추론 사이클마다 각 단계 소요시간(ms)을 보고
@@ -50,25 +74,26 @@ public class PerformanceHUD : MonoBehaviour
 
     void Update()
     {
-        fps = 1f / Time.unscaledDeltaTime;
-    }
+        framesSinceRefresh++;
+        timeSinceRefresh += Time.unscaledDeltaTime;
+        if (Time.unscaledTime < nextRefresh) return;
+        nextRefresh = Time.unscaledTime + 1f / RefreshHz;
 
-    void OnGUI()
-    {
-        Rect panel = PerformanceHudLayout.GetPanel(Screen.width, Screen.height, Screen.safeArea);
-        float padding = PerformanceHudLayout.GetScale(Screen.width, Screen.height) * PerformanceHudLayout.ReferencePadding;
-        cachedStyle.fontSize = PerformanceHudLayout.GetFontSize(Screen.width, Screen.height);
+        fps = timeSinceRefresh > 0f ? framesSinceRefresh / timeSinceRefresh : 0f;
+        framesSinceRefresh = 0;
+        timeSinceRefresh = 0f;
+        if (values == null) return;
 
-        string text =
-            $"FPS:{fps:00}\n" +
-            $"전처리:{preprocessMs:000}ms\n" +
-            $"추론(S):{stockInferMs:000}ms\n" +
-            $"추론(C):{customInferMs:000}ms\n" +
-            $"합계:{totalMs:0000}ms\n" +
-            $"GPS:{(gpsActive ? "ON" : "OFF")}";
-
-        GUI.Box(panel, "");
-        GUI.Label(new Rect(panel.x + padding, panel.y + padding, panel.width - padding * 2f, panel.height - padding * 2f), text, cachedStyle);
+        // FPS는 25 아래면 주황, 이상이면 초록 (앱 목표 30)
+        string fpsColor = UiTheme.ToHtml(fps >= 25f ? UiTheme.Safe : UiTheme.Caution);
+        sb.Clear();
+        sb.Append("<color=").Append(fpsColor).Append('>').Append(fps.ToString("0")).Append("</color>\n")
+          .Append(preprocessMs.ToString("0")).Append("ms\n")
+          .Append(stockInferMs.ToString("0")).Append("ms\n")
+          .Append(customInferMs.ToString("0")).Append("ms\n")
+          .Append(totalMs.ToString("0")).Append("ms\n")
+          .Append(gpsActive ? "켜짐" : "꺼짐");
+        values.text = sb.ToString();
     }
 }
 
@@ -88,6 +113,12 @@ public static class PerformanceHudLayout
     private const float PanelHeight = 300f; // 여섯 줄이 들어가는 높이
     private const float RightMargin = 20f; // 미리보기·미니맵의 오른쪽 여백과 같다
     private const float TopOffset = 1100f; // 미니맵 아래쪽(1080) + 간격
+
+    // uGUI 카드(A-26)가 쓰는 기준 해상도 단위 값. Canvas Scaler가 화면 크기에 맞춰 키운다.
+    public const float ReferencePanelWidth = PanelWidth;
+    public const float ReferencePanelHeight = PanelHeight;
+    public const float ReferenceRightMargin = RightMargin;
+    public const float ReferenceTopOffset = TopOffset;
 
     /// <summary>Canvas Scaler의 Scale With Screen Size(Match 0.5)와 같은 계산이다.</summary>
     public static float GetScale(int screenWidth, int screenHeight)
