@@ -55,6 +55,7 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private bool mannequinForPerson = true; // 사람은 목록의 모델 대신 코드로 만든 마네킹을 쓴다
     [SerializeField] private bool uniformColor = true; // 모든 모델을 한 가지 무광 색으로 (재생 전에 바꾼다)
     [SerializeField] private Color modelColor = new Color(0.80f, 0.82f, 0.85f); // 밝은 회색
+    [SerializeField] private Material modelMaterial; // 모델·마네킹·볼라드 머티리얼 원본 (URP Lit 에셋 HazardModelMat). 비우면 폰에서 분홍색 (C-35)
 
     // 진하게(불투명도 85~90%) 칠한다. 연하면 바닥·복도 색에 묻혀 저시력 사용자가 알아보기 어렵다.
     private static readonly Color ImminentColor = new Color(0.898f, 0.224f, 0.208f, 0.9f); // #E53935
@@ -108,6 +109,7 @@ public class HazardFloorView : MonoBehaviour
     private readonly Dictionary<object, Stack<GameObject>> modelPool = new Dictionary<object, Stack<GameObject>>();
     private int activeModels;
     private Material uniformMaterial; // 모든 모델이 같이 쓰는 단색 머티리얼 (처음 필요할 때 만든다)
+    private readonly Dictionary<Color, Material> partMaterials = new Dictionary<Color, Material>(); // 기본 도형 부품 색별 머티리얼
 
     private DevModeToggle devModeToggle;
     private GeoAnchorController geoAnchor;
@@ -366,7 +368,7 @@ public class HazardFloorView : MonoBehaviour
     }
 
     // 프리팹이 없을 때의 볼라드: 진회색 기둥 + 둥근 머리 + 노란 반사 띠 (기본 도형 3개)
-    private static GameObject CreateBuiltInBollard()
+    private GameObject CreateBuiltInBollard()
     {
         var pivot = new GameObject("HazardModel_bollard");
         Color body = new Color(0.22f, 0.22f, 0.24f);
@@ -394,16 +396,7 @@ public class HazardFloorView : MonoBehaviour
     // 모델의 모든 렌더러를 단색 머티리얼 하나로 바꾼다. 머티리얼을 같이 써서 그리는 비용도 조금 준다.
     private void ApplyUniformMaterial(GameObject model)
     {
-        if (uniformMaterial == null)
-        {
-            // 기본 도형의 머티리얼(렌더 파이프라인 기본 Lit)을 복제한다 - Shader.Find는 iOS 빌드에서 셰이더가 빠질 수 있어서 쓰지 않는다
-            var temp = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            uniformMaterial = new Material(temp.GetComponent<Renderer>().sharedMaterial) { name = "HazardModelUniform" };
-            DestroyImmediate(temp);
-            uniformMaterial.color = modelColor;
-            if (uniformMaterial.HasProperty("_Smoothness")) uniformMaterial.SetFloat("_Smoothness", 0.15f); // 무광
-            if (uniformMaterial.HasProperty("_Metallic")) uniformMaterial.SetFloat("_Metallic", 0f);
-        }
+        if (uniformMaterial == null) uniformMaterial = MakeColorMaterial(modelColor, "HazardModelUniform");
         foreach (var r in model.GetComponentsInChildren<Renderer>(true))
         {
             var mats = r.sharedMaterials;
@@ -412,15 +405,107 @@ public class HazardFloorView : MonoBehaviour
         }
     }
 
-    private static void AddPart(Transform parent, PrimitiveType type, Vector3 localPos, Vector3 localScale, Color color, float zRotation = 0f)
+    // Model Material 에셋(URP Lit)을 복제해 색을 입힌다 (C-35).
+    // 기본 도형(CreatePrimitive)의 머티리얼은 에디터에서만 URP Lit이고 폰 빌드에서는 내장 Standard라 분홍색으로 나왔다.
+    // 씬이 참조하는 에셋을 복제해야 빌드에 셰이더가 들어간다 (HallwayVisualizer가 Shader.Find를 안 쓰는 것과 같은 이유).
+    private Material MakeColorMaterial(Color color, string name)
     {
-        var part = GameObject.CreatePrimitive(type);
+        Material source = modelMaterial;
+        if (source == null)
+        {
+            Debug.LogWarning("[HazardFloorView] Model Material이 비어 있음 - 폰 빌드에서 모델이 분홍색으로 나올 수 있다 (HazardModelMat을 넣을 것)");
+            var temp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            source = temp.GetComponent<Renderer>().sharedMaterial;
+            DestroyImmediate(temp);
+        }
+        var mat = new Material(source) { name = name };
+        mat.color = color;
+        return mat;
+    }
+
+    // 마네킹·볼라드 부품. CreatePrimitive를 쓰지 않고 코드로 만든 메시를 붙인다 (C-35):
+    // CreatePrimitive(Sphere)는 SphereCollider를 같이 만드는데, 씬에 SphereCollider를 쓰는 곳이 없어서 폰 빌드에서
+    // 엔진 코드 줄이기(Strip Engine Code)로 빠져 오류가 났다. 콜라이더가 필요 없으니 아예 만들지 않는다.
+    // Sphere는 지름 1 구, Capsule·Cylinder는 기본 도형과 같은 크기(지름 1, 높이 2)의 캡슐이다.
+    private void AddPart(Transform parent, PrimitiveType type, Vector3 localPos, Vector3 localScale, Color color, float zRotation = 0f)
+    {
+        var part = new GameObject(type.ToString());
         part.transform.SetParent(parent, false);
         part.transform.localPosition = localPos;
         part.transform.localRotation = Quaternion.Euler(0f, 0f, zRotation);
         part.transform.localScale = localScale;
-        part.GetComponent<Renderer>().material.color = color;
+        part.AddComponent<MeshFilter>().sharedMesh = type == PrimitiveType.Sphere ? GetSphereMesh() : GetCapsuleMesh();
+        part.AddComponent<MeshRenderer>().sharedMaterial = GetPartMaterial(color);
         PrepareForDisplay(part);
+    }
+
+    private static Mesh sphereMesh, capsuleMesh;
+
+    private static Mesh GetSphereMesh()
+    {
+        if (sphereMesh == null) sphereMesh = MakeCapsuleMesh(0f, "HazardPartSphere");
+        return sphereMesh;
+    }
+
+    private static Mesh GetCapsuleMesh()
+    {
+        if (capsuleMesh == null) capsuleMesh = MakeCapsuleMesh(1f, "HazardPartCapsule");
+        return capsuleMesh;
+    }
+
+    // 반지름 0.5, Y축 캡슐 (가운데 원통 길이 cylinderLength, 0이면 구). 위 반구 → 아래 반구 순서로 고리를 쌓는다.
+    private static Mesh MakeCapsuleMesh(float cylinderLength, string name)
+    {
+        const int segments = 16; // 둘레 나눔
+        const int rings = 6; // 반구 하나의 세로 나눔
+        const float r = 0.5f;
+        float half = cylinderLength * 0.5f;
+        int rowCount = (rings + 1) * 2;
+        var vertices = new Vector3[rowCount * (segments + 1)];
+        var normals = new Vector3[vertices.Length];
+        int v = 0;
+        for (int row = 0; row < rowCount; row++)
+        {
+            bool upper = row <= rings;
+            float lat = upper ? 90f - 90f * row / rings : -90f * (row - rings - 1) / rings; // 위 극 → 적도, 적도 → 아래 극
+            float y0 = upper ? half : -half;
+            float cosLat = Mathf.Cos(lat * Mathf.Deg2Rad), sinLat = Mathf.Sin(lat * Mathf.Deg2Rad);
+            for (int s = 0; s <= segments; s++)
+            {
+                float lon = 2f * Mathf.PI * s / segments;
+                var n = new Vector3(cosLat * Mathf.Cos(lon), sinLat, cosLat * Mathf.Sin(lon));
+                normals[v] = n;
+                vertices[v++] = new Vector3(n.x * r, y0 + n.y * r, n.z * r);
+            }
+        }
+
+        var triangles = new int[(rowCount - 1) * segments * 6];
+        int t = 0;
+        for (int row = 0; row < rowCount - 1; row++)
+        {
+            for (int s = 0; s < segments; s++)
+            {
+                int a = row * (segments + 1) + s; // 위 고리
+                int b = a + segments + 1; // 아래 고리
+                triangles[t++] = a; triangles[t++] = a + 1; triangles[t++] = b; // 바깥에서 볼 때 시계 방향 (Unity 앞면)
+                triangles[t++] = a + 1; triangles[t++] = b + 1; triangles[t++] = b;
+            }
+        }
+
+        var mesh = new Mesh { name = name, vertices = vertices, normals = normals, triangles = triangles };
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    // 기본 도형 부품 머티리얼. 같은 색은 하나를 같이 쓴다.
+    private Material GetPartMaterial(Color color)
+    {
+        if (!partMaterials.TryGetValue(color, out Material mat))
+        {
+            mat = MakeColorMaterial(color, "HazardModelPart");
+            partMaterials[color] = mat;
+        }
+        return mat;
     }
 
     // 보이기만 하면 되는 모델: 콜라이더 빼고(지형 레이캐스트에 안 걸리게) 그림자 끈다 (성능)
