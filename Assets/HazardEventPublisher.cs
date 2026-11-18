@@ -99,6 +99,8 @@ public class HazardEventPublisher : IHazardEventSource
         }
 
         HazardEvidence evidence = GetEvidence(track, inputStale, trackingLost, now);
+        bool wasImminent = wasActive && last.Level == HazardLevel.Imminent;
+        if (level == HazardLevel.Imminent && !wasImminent && !CanStartImminent(track.label, evidence)) level = HazardLevel.Caution;
         if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence) return;
 
         // 수평 거리다. 사용자 위치가 눈높이라 3D 거리는 1.5m 아래로 내려가지 않아서, "바로 앞" 안내가 나오지 않는다.
@@ -158,6 +160,19 @@ public class HazardEventPublisher : IHazardEventSource
             warnedNoSubscriber = true;
             Debug.LogError("[HazardEventPublisher] 위험 이벤트를 받는 쪽이 없어 경고가 나가지 않음 - HazardPresenter의 Event Source 연결을 확인");
         }
+    }
+
+    /// <summary>
+    /// #222: 이 근거로 위험을 새로 시작할 수 있는지. 이미 위험이던 트랙은 근거가 바뀌어도 위험을 이어간다(Publish).
+    /// 11/18 낮 걷기에서 사람 위험 시작 34번 중 5번은 놓친 사람이 떠난 자리였다. 멈춘 사람은 고정물처럼 복도 안 5m면 위험인데,
+    /// 놓친 뒤에도 그 자리에 남아 사용자가 다가가면 Lost 근거로 새 위험이 됐다(3.9~5.5초 전 관측). 지나가던 사람은 놓친 사이
+    /// 예측 위치(Predicted)가 복도로 들어와 새 위험이 됐다. 그 사람이 아직 있는지 모르는데 C는 "바로 앞 사람"을 말하고 강하게 진동한다.
+    /// 그래서 사람은 지금 보이는 관측으로만 위험을 새로 시작하고, 그 밖에는 주의(비프)까지만 올린다.
+    /// 볼라드·계단은 가까이 가면 화면 아래로 빠져 Lost가 되는 게 정상이고, 차는 놓쳐도 예측으로 알려야 해서 그대로 둔다.
+    /// </summary>
+    public static bool CanStartImminent(string label, HazardEvidence evidence)
+    {
+        return evidence == HazardEvidence.Observed || label != DetectionLabels.Person;
     }
 
     private static HazardLevel ToLevel(HazardDecision decision)
