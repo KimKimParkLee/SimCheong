@@ -69,6 +69,41 @@ public class CrosswalkMapTests
     }
 
     [Test]
+    public void FindWithin_NearestFirst_LimitedByRadiusAndCount()
+    {
+        var list = CrosswalkMap.Parse(string.Join("\n",
+            $"{Lat + 2 * North10m:R},{Lon:R},s",              // 0: 북쪽 20m
+            $"{Lat:R},{Lon - East10m:R},u",                   // 1: 서쪽 10m
+            $"{Lat - 8 * North10m:R},{Lon:R},m",              // 2: 남쪽 80m (반경 밖)
+            $"{Lat - 0.5 * North10m:R},{Lon:R},s"));          // 3: 남쪽 5m
+        var results = new System.Collections.Generic.List<CrosswalkMap.Placed>();
+
+        CrosswalkMap.FindWithin(list, Lat, Lon, 60f, 10, results);
+        Assert.That(results.Count, Is.EqualTo(3), "80m는 반경 밖");
+        Assert.That(results[0].Index, Is.EqualTo(3), "가까운 순서");
+        Assert.That(results[1].Index, Is.EqualTo(1));
+        Assert.That(results[2].Index, Is.EqualTo(0));
+        Assert.That(results[1].East, Is.EqualTo(-10f).Within(0.2f), "서쪽은 동쪽 값이 음수");
+        Assert.That(results[1].North, Is.EqualTo(0f).Within(0.01f));
+        Assert.That(results[2].North, Is.EqualTo(20f).Within(0.1f));
+        Assert.That(results[0].Kind, Is.EqualTo('s'));
+
+        CrosswalkMap.FindWithin(list, Lat, Lon, 60f, 2, results);
+        Assert.That(results.Count, Is.EqualTo(2), "개수 상한");
+        Assert.That(results[1].Index, Is.EqualTo(1));
+
+        CrosswalkMap.FindWithin(null, Lat, Lon, 60f, 2, results);
+        Assert.That(results.Count, Is.EqualTo(0), "목록이 없으면 비운다");
+    }
+
+    [Test]
+    public void MapView_MaterialIsInResources()
+    {
+        // 셰이더를 런타임에 찾으면 폰 빌드에서 빠져 분홍색이 된다. 그래서 Resources에 머티리얼 에셋을 둔다.
+        Assert.That(UnityEngine.Resources.Load<UnityEngine.Material>(CrosswalkMapView.MaterialPath), Is.Not.Null);
+    }
+
+    [Test]
     public void TryFindAhead_EmptyOrNullIsFalse()
     {
         Assert.That(CrosswalkMap.TryFindAhead(null, Lat, Lon, 0f, 5f, 30f, 40f, out _), Is.False);

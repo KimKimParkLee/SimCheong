@@ -50,11 +50,25 @@ public static class CrosswalkMap
         return list;
     }
 
+    /// <summary>지도에 그릴 횡단보도 하나. 사용자 기준 동쪽·북쪽으로 몇 m인지.</summary>
+    public struct Placed
+    {
+        public int Index;
+        public float East, North, Meters;
+        public char Kind;
+    }
+
+    /// <summary>두 지점 사이 동쪽·북쪽 거리(m). 몇 km 안에서는 평면으로 봐도 오차가 작다.</summary>
+    public static void EastNorth(double fromLat, double fromLon, double toLat, double toLon, out double east, out double north)
+    {
+        north = (toLat - fromLat) * MetersPerDegreeLat;
+        east = (toLon - fromLon) * MetersPerDegreeLat * System.Math.Cos(fromLat * System.Math.PI / 180.0);
+    }
+
     /// <summary>두 지점 사이 수평 거리(m)와 북쪽 기준 방위각(도, 시계 방향). 몇 km 안에서는 평면으로 봐도 오차가 작다.</summary>
     public static void Offset(double fromLat, double fromLon, double toLat, double toLon, out float meters, out float bearingDegrees)
     {
-        double north = (toLat - fromLat) * MetersPerDegreeLat;
-        double east = (toLon - fromLon) * MetersPerDegreeLat * System.Math.Cos(fromLat * System.Math.PI / 180.0);
+        EastNorth(fromLat, fromLon, toLat, toLon, out double east, out double north);
         meters = (float)System.Math.Sqrt(north * north + east * east);
         bearingDegrees = (float)(System.Math.Atan2(east, north) * 180.0 / System.Math.PI);
         if (bearingDegrees < 0f) bearingDegrees += 360f;
@@ -84,6 +98,30 @@ public static class CrosswalkMap
             found = true;
         }
         return found;
+    }
+
+    /// <summary>
+    /// 반경 radiusMeters 안의 횡단보도를 가까운 순서로 최대 maxCount개 results에 담는다(지도 표시용, 방향은 안 본다).
+    /// results는 비우고 다시 채운다. 매초 부르므로 새 목록을 만들지 않는다.
+    /// </summary>
+    public static void FindWithin(IReadOnlyList<Crossing> crossings, double lat, double lon, float radiusMeters, int maxCount,
+        List<Placed> results)
+    {
+        results.Clear();
+        if (crossings == null || maxCount <= 0) return;
+        double latWindow = radiusMeters / MetersPerDegreeLat;
+        double radiusSq = (double)radiusMeters * radiusMeters;
+        for (int i = 0; i < crossings.Count; i++)
+        {
+            Crossing c = crossings[i];
+            if (System.Math.Abs(c.Lat - lat) > latWindow) continue;
+            EastNorth(lat, lon, c.Lat, c.Lon, out double east, out double north);
+            double sq = east * east + north * north;
+            if (sq > radiusSq) continue;
+            results.Add(new Placed { Index = i, East = (float)east, North = (float)north, Meters = (float)System.Math.Sqrt(sq), Kind = c.Kind });
+        }
+        results.Sort((a, b) => a.Meters.CompareTo(b.Meters));
+        if (results.Count > maxCount) results.RemoveRange(maxCount, results.Count - maxCount);
     }
 
     /// <summary>로그·안내에 쓸 종류 이름.</summary>
