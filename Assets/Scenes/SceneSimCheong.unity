@@ -2989,6 +2989,29 @@ MonoBehaviour:
   labelHeight: 2
   labelFontSize: 4
   discSizeMultiplier: 1.6
+  useModels: 1
+  models:
+  - label: car
+    prefab: {fileID: 919132149155446097, guid: 2f583268357006b41bd1f5b6bf1de4ff, type: 3}
+    height: 1.5
+    yawOffset: 0
+  - label: truck
+    prefab: {fileID: 919132149155446097, guid: 013e9806283828840b22b16d8f1dc69d, type: 3}
+    height: 3
+    yawOffset: 0
+  - label: bicycle
+    prefab: {fileID: 919132149155446097, guid: 8420ea1d933a84b4ca88bf2ed610e7a3, type: 3}
+    height: 1.1
+    yawOffset: 0
+  - label: kickboard
+    prefab: {fileID: 919132149155446097, guid: 2afde139e3a7f754ea801dd70ef26393, type: 3}
+    height: 1.1
+    yawOffset: 0
+  maxModels: 6
+  builtInBollard: 1
+  mannequinForPerson: 1
+  uniformColor: 1
+  modelColor: {r: 0.8, g: 0.82, b: 0.85, a: 1}
 --- !u!1 &1909115034
 GameObject:
   m_ObjectHideFlags: 0
