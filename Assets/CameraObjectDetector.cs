@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using Unity.Collections;
@@ -106,44 +106,32 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         if (modelsLoaded) StartCoroutine(WarmUpModels());
     }
 
-    // A-22 실험 스위치(앱 저장 폴더의 파일). 없으면 평소와 똑같다. 다시 빌드하지 않고 같은 APK로 비교한다.
-    // - bench_parallel_models: stock과 그 주기의 둘째 모델(custom 또는 횡단보도)을 같은 프레임에 넘겨 동시에 돌린다.
-    //   11/18 Buddy3 로그에서 모델 전체(레이어 297개)를 한 프레임에 넘기고 205ms는 작업 스레드 계산을 기다리는 시간이었다.
-    //   코어가 남아 있으면 둘을 같이 넘겨 한 주기가 줄어든다. FPS가 버티는지 같이 본다.
-    // - bench_job_workers: 파일 안의 숫자로 Unity 작업 스레드 수를 정한다. Buddy3는 빠른 코어 2개 + 느린 코어 6개다.
-    public const string ParallelSwitchFileName = "bench_parallel_models";
-    public const string JobWorkersSwitchFileName = "bench_job_workers";
-    private bool parallelModels;
+    // A-22: stock과 그 주기의 둘째 모델(custom 또는 횡단보도)을 같은 프레임에 넘겨 동시에 돌린다.
+    // 11/18 Buddy3 로그에서 모델 전체(레이어 297개)를 한 프레임에 넘기고, 205ms는 작업 스레드 계산을 기다리는 시간이었다.
+    // 11/19 Buddy3 책상 측정: 탐지 간격 494 → 403ms, 575 → 449ms(약 20% 빠름). FPS 28.6 → 27.8, 가장 긴 프레임 중앙값 50 → 67ms, 예외 0.
+    // 작업 스레드 수는 Buddy3에서 기본 2개·최대 2개라 늘릴 수 없었다(실험 스위치는 뺐다).
+    // 비교용: 앱 저장 폴더에 bench_serial_models 파일이 있으면 예전처럼 차례로 돌린다. 다시 빌드하지 않고 같은 APK로 비교한다.
+    // iOS 네이티브 브리지는 폰에서 확인하지 않아서 예전처럼 차례로 돌린다.
+    public const string SerialSwitchFileName = "bench_serial_models";
+    [Header("A-22 두 모델 동시 실행")]
+    [SerializeField] private bool parallelModels = true;
 
     private void ApplyBenchSwitches()
     {
+        if (CoreMLBridge.IsOnIosNativeBridge(ModelSlot.Stock)) parallelModels = false;
         try
         {
-            string folder = Application.persistentDataPath;
-            parallelModels = System.IO.File.Exists(System.IO.Path.Combine(folder, ParallelSwitchFileName));
-            if (parallelModels) Debug.Log("[A 실험] 두 모델을 같은 프레임에 넘겨 동시에 돌림(bench_parallel_models)");
-
-            int defaultWorkers = Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount;
-            int maxWorkers = Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerMaximumCount;
-            string workersPath = System.IO.Path.Combine(folder, JobWorkersSwitchFileName);
-            if (System.IO.File.Exists(workersPath) && TryParseWorkerCount(System.IO.File.ReadAllText(workersPath), maxWorkers, out int workers))
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, SerialSwitchFileName)))
             {
-                Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = workers;
-                Debug.Log($"[A 실험] 작업 스레드 {defaultWorkers} → {workers}개(bench_job_workers, 최대 {maxWorkers})");
+                parallelModels = false;
+                Debug.Log("[A 실험] 모델을 차례로 돌림(bench_serial_models)");
             }
-            else Debug.Log($"[A 실험] 작업 스레드 {defaultWorkers}개(기본, 최대 {maxWorkers}), 코어 {SystemInfo.processorCount}개");
         }
         catch (Exception e)
         {
             Debug.LogWarning($"[A 실험] 스위치를 못 읽음: {e.Message}");
         }
-    }
-
-    /// <summary>bench_job_workers 파일 내용에서 작업 스레드 수를 읽는다. 1~max 사이 정수만 받는다.</summary>
-    public static bool TryParseWorkerCount(string text, int max, out int workers)
-    {
-        workers = 0;
-        return text != null && int.TryParse(text.Trim(), out workers) && workers >= 1 && workers <= max;
+        Debug.Log($"[CameraObjectDetector] 두 모델 동시 실행 {(parallelModels ? "켬" : "끔")}");
     }
 
     private IEnumerator WarmUpModels()
@@ -310,7 +298,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         }
     }
 
-    // A-22 실험(bench_parallel_models): stock과 이 주기의 둘째 모델을 같은 프레임에 넘기고, 둘 다 끝날 때까지 기다린다.
+    // A-22: stock과 이 주기의 둘째 모델을 같은 프레임에 넘기고, 둘 다 끝날 때까지 기다린다.
     // 한 주기에 custom과 횡단보도가 같이 도는 일은 없다(ShouldRunEvery offset). 혹시 겹치면 횡단보도는 stock·custom 뒤에 따로 돌린다.
     // 시간 칸: stock = stock이 끝난 때까지, custom·횡단보도 = 그 뒤 둘째 모델이 끝날 때까지 더 걸린 시간(먼저 끝났으면 0에 가깝다).
     // 결과(results)에 들어가는 순서는 먼저 끝난 모델부터라 평소(stock 먼저)와 다를 수 있다.
