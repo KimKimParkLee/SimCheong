@@ -78,10 +78,17 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
     public bool IsTrackingLost => SimulatingTrackingLost || ArTrackingMonitor.IsTrackingLost;
 
     private double detectionWatchStart; // 이 시각부터 탐지 입력 끊김을 센다 (안내 시작, 추적 복구 때 다시 잰다)
+    private LoadingScreenView loadingView; // 로딩 화면 꾸미기 (C-33). 로딩 캔버스에 붙여 쓴다
 
     void Start()
     {
-        if (loadingScreenUI != null) loadingScreenUI.SetActive(true);
+        if (loadingScreenUI != null)
+        {
+            loadingScreenUI.SetActive(true);
+            loadingView = loadingScreenUI.GetComponent<LoadingScreenView>();
+            if (loadingView == null) loadingView = loadingScreenUI.AddComponent<LoadingScreenView>();
+            loadingView.Init(loadingText);
+        }
         if (mainARUI != null) mainARUI.SetActive(false);
 
         detector.enabled = false; // 로딩이 끝나기 전까지 확실히 꺼둔다
@@ -325,11 +332,27 @@ public class AppModeController : MonoBehaviour, IAppStatusSource
         PhaseChanged?.Invoke(phase);
     }
 
-    // 큰 글씨 안내. 로딩 단계에는 아래에 작게 "n / 2 단계"를 붙인다.
+    // 큰 글씨 안내. 단계는 로딩 화면 아래 막대(LoadingScreenView, C-33)로 보여준다. 꾸미기가 없으면 예전처럼 "n / 3 단계"를 붙인다.
+    // 아이콘은 지금 단계(CurrentPhase)로 정하므로 SetPhase 뒤에 부른다.
     private void ShowText(string text, int step = 0)
     {
+        if (loadingView != null) loadingView.Show(IconFor(CurrentPhase), step);
         if (loadingText == null) return;
-        loadingText.text = step > 0 ? $"{text}\n\n<size=60%>{step} / {LoadingStepCount} 단계</size>" : text;
+        loadingText.text = step > 0 && loadingView == null ? $"{text}\n\n<size=60%>{step} / {LoadingStepCount} 단계</size>" : text;
+    }
+
+    private static LoadingScreenView.Icon IconFor(AppPhase phase)
+    {
+        switch (phase)
+        {
+            case AppPhase.CheckingPermission: return LoadingScreenView.Icon.Permission;
+            case AppPhase.PermissionDenied:
+            case AppPhase.GpsFailed: return LoadingScreenView.Icon.Warning;
+            case AppPhase.HoldingStill: return LoadingScreenView.Icon.Holding;
+            case AppPhase.WalkingToAlign: return LoadingScreenView.Icon.Walking;
+            case AppPhase.Guiding: return LoadingScreenView.Icon.Ready;
+            default: return LoadingScreenView.Icon.Locating;
+        }
     }
 
     // 로딩 안내는 위험 경고가 아니므로 Info로 말한다. 단계가 바뀌면 예전 안내를 끊고 새 안내를 말한다.
