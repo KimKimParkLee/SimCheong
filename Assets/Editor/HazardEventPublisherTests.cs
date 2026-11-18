@@ -680,6 +680,79 @@ public class HazardEventPublisherTests
         Assert.AreEqual(HazardEvidence.Lost, events.Last().Evidence);
     }
 
+    // #222: 놓친 멈춘 사람(5초 전 관측)이 남은 자리는 위험을 새로 시작하지 않고 주의까지만 올린다(11/18 person#206·#290·#405).
+    // 다시 보이면 위험이다.
+    [Test]
+    public void LostStoppedPersonStartsOnlyCautionUntilSeenAgain()
+    {
+        WorldTrack track = AddTrack(DetectionLabels.Person, new Vector3(0f, 0f, 2.5f));
+        track.stillFrameCount = 3;
+        track.state = WorldTrackState.Lost;
+        track.lastUpdateTime = now - 5f;
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(HazardEvidence.Lost, e.Evidence);
+        Assert.AreEqual(HazardLevel.Caution, e.Level);
+
+        track.state = WorldTrackState.Confirmed;
+        track.lastUpdateTime = now;
+        now += FrameTime;
+        Tick();
+
+        Assert.AreEqual(HazardEvidence.Observed, events.Last().Evidence);
+        Assert.AreEqual(HazardLevel.Imminent, events.Last().Level);
+    }
+
+    // #222: 놓친 사이 예측 위치(Predicted)만으로는 사람 위험을 새로 시작하지 않는다(11/18 person#457, 밤 #153).
+    [Test]
+    public void PredictedPersonStartsOnlyCaution()
+    {
+        WorldTrack track = AddTrack(DetectionLabels.Person, new Vector3(0f, 0f, 2.5f));
+        track.positionHistory.Add(new Vector3(0f, 0f, 4f));
+        track.positionHistory.Add(new Vector3(0f, 0f, 2.5f));
+        track.velocity = Vector3.back;
+        track.state = WorldTrackState.Lost;
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(HazardEvidence.Predicted, e.Evidence);
+        Assert.AreEqual(HazardLevel.Caution, e.Level);
+    }
+
+    // #222: 보이는 동안 위험이던 사람은 놓쳐도 위험을 이어간다. 가까이 와서 화면에서 빠지는 경우(#123)를 끊지 않는다.
+    [Test]
+    public void PersonImminentWhileSeenStaysImminentWhenLost()
+    {
+        WorldTrack track = AddTrack(DetectionLabels.Person, new Vector3(0f, 0f, 2.5f));
+        track.stillFrameCount = 3;
+        Tick();
+        Assert.AreEqual(HazardLevel.Imminent, events.Single().Level);
+
+        track.state = WorldTrackState.Lost;
+        now += 3.5f;
+        Tick();
+
+        Assert.AreEqual(HazardEvidence.Lost, events.Last().Evidence);
+        Assert.AreEqual(HazardLevel.Imminent, events.Last().Level);
+    }
+
+    // #222: 볼라드는 가까이 가면 화면 아래로 빠져 Lost가 되는 게 정상이라, Lost로도 위험을 새로 시작한다.
+    [Test]
+    public void LostBollardStillStartsImminent()
+    {
+        WorldTrack track = AddTrack("bollard", new Vector3(0f, 0f, 2.5f));
+        track.lastUpdateTime = now - 4f;
+
+        Tick();
+
+        HazardEvent e = events.Single();
+        Assert.AreEqual(HazardEvidence.Lost, e.Evidence);
+        Assert.AreEqual(HazardLevel.Imminent, e.Level);
+    }
+
     private WorldTrack AddTrack(string label, Vector3 position)
     {
         var track = new WorldTrack
