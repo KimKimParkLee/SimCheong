@@ -35,7 +35,11 @@ public class CrosswalkMapProbe : MonoBehaviour
         var host = new GameObject("CrosswalkMapProbe");
         DontDestroyOnLoad(host);
         instance = host.AddComponent<CrosswalkMapProbe>();
+        host.AddComponent<CrosswalkMapView>(); // A-25: 개발자 모드 지도 화면에 표시만
     }
+
+    /// <summary>읽은 횡단보도 목록. Start 전에는 null.</summary>
+    public IReadOnlyList<CrosswalkMap.Crossing> Crossings => crossings;
 
     void OnDestroy()
     {
@@ -47,7 +51,7 @@ public class CrosswalkMapProbe : MonoBehaviour
         var asset = Resources.Load<TextAsset>(ResourcePath);
         crossings = CrosswalkMap.Parse(asset != null ? asset.text : null);
         Debug.Log($"[A 지도 횡단보도] 지도 횡단보도 {crossings.Count}개 읽음 (© OpenStreetMap contributors)");
-        if (crossings.Count == 0) enabled = false;
+        if (crossings.Count == 0) enabled = false; // 목록이 비면 CrosswalkMapView도 아무것도 안 그린다
     }
 
     void Update()
