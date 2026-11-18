@@ -78,6 +78,26 @@ public class DarkUiTheme : MonoBehaviour
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = UiTheme.Background;
         }
+
+        // A-28: 1인칭 지도 카메라(GeoPlayer)는 안개 끝 너머를 안 그린다. 안개 때문에 어차피 안 보이는 먼 ArcGIS 건물을 그리는 비용이 빠진다
+        var anchor = FindAnyObjectByType<GeoAnchorController>(FindObjectsInactive.Include);
+        Camera firstPerson = anchor != null && anchor.PlayerTransform != null ? anchor.PlayerTransform.GetComponent<Camera>() : null;
+        if (firstPerson != null)
+        {
+            float before = firstPerson.farClipPlane;
+            firstPerson.farClipPlane = FarClipFor(before, RenderSettings.fog, RenderSettings.fogMode, RenderSettings.fogEndDistance);
+            Debug.Log($"[A 화면] 1인칭 카메라 그리는 거리 {before:F0} → {firstPerson.farClipPlane:F0}m (안개 끝에 맞춤)");
+        }
+    }
+
+    /// <summary>
+    /// 카메라가 그릴 거리. 선형 안개가 켜져 있으면 안개 끝 + 여유 20m까지만 그린다(그 너머는 안개 색 한 가지라 안 보인다).
+    /// 안개가 없거나 선형이 아니면 원래 값 그대로. 원래 값보다 늘리지는 않는다.
+    /// </summary>
+    public static float FarClipFor(float current, bool fog, FogMode mode, float fogEnd)
+    {
+        if (!fog || mode != FogMode.Linear || fogEnd <= 0f) return current;
+        return Mathf.Min(current, fogEnd + 20f);
     }
 
     // 건물(SceneNodeSurface)만 진회색으로. 지형(TileSurface)은 베이스맵 색을 그대로 쓴다.

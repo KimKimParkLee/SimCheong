@@ -97,6 +97,30 @@ public class CrosswalkMapTests
     }
 
     [Test]
+    public void AnyWithin_TrueOnlyInsideRadius()
+    {
+        var list = CrosswalkMap.Parse($"{Lat + 4 * North10m:R},{Lon:R},s"); // 북쪽 40m
+        Assert.That(CrosswalkMap.AnyWithin(list, Lat, Lon, 50f), Is.True);
+        Assert.That(CrosswalkMap.AnyWithin(list, Lat, Lon, 30f), Is.False);
+        Assert.That(CrosswalkMap.AnyWithin(null, Lat, Lon, 50f), Is.False);
+    }
+
+    [Test]
+    public void CrosswalkModel_RunsSparselyOnlyWhenMapSaysNoneNearby()
+    {
+        Assert.That(CameraObjectDetector.EffectiveCrosswalkEvery(2, true), Is.EqualTo(2), "근처에 있으면 평소대로");
+        Assert.That(CameraObjectDetector.EffectiveCrosswalkEvery(2, null), Is.EqualTo(2), "모르면 평소대로");
+        Assert.That(CameraObjectDetector.EffectiveCrosswalkEvery(2, false), Is.EqualTo(CameraObjectDetector.SparseCrosswalkEveryCycles), "없으면 드물게");
+        Assert.That(CameraObjectDetector.SparseCrosswalkEveryCycles % 2, Is.EqualTo(0), "짝수라 custom(짝수 주기)과 겹치지 않는다");
+        for (int i = 0; i < 64; i++)
+        {
+            bool crosswalk = CameraObjectDetector.ShouldRunEvery(i, CameraObjectDetector.SparseCrosswalkEveryCycles, 1);
+            bool custom = CameraObjectDetector.ShouldRunCustom(i, 2);
+            Assert.That(crosswalk && custom, Is.False, $"주기 {i}");
+        }
+    }
+
+    [Test]
     public void MapView_MaterialIsInResources()
     {
         // 셰이더를 런타임에 찾으면 폰 빌드에서 빠져 분홍색이 된다. 그래서 Resources에 머티리얼 에셋을 둔다.

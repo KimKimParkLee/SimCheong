@@ -49,6 +49,15 @@ public class UiThemeTests
     }
 
     [Test]
+    public void FarClip_StopsJustPastLinearFog()
+    {
+        Assert.That(DarkUiTheme.FarClipFor(1000f, true, FogMode.Linear, 260f), Is.EqualTo(280f), "안개 끝 + 20m");
+        Assert.That(DarkUiTheme.FarClipFor(1000f, false, FogMode.Linear, 260f), Is.EqualTo(1000f), "안개가 없으면 그대로");
+        Assert.That(DarkUiTheme.FarClipFor(1000f, true, FogMode.Exponential, 260f), Is.EqualTo(1000f), "선형 안개만");
+        Assert.That(DarkUiTheme.FarClipFor(100f, true, FogMode.Linear, 260f), Is.EqualTo(100f), "원래보다 늘리지 않는다");
+    }
+
+    [Test]
     public void ArrowMesh_PointsForward_AndFacesUp()
     {
         Mesh mesh = PlayerMarkerVisualizer.MakeArrowMesh(1f);

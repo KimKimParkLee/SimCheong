@@ -275,6 +275,35 @@ public class MeshBuilder
     }
 
     /// <summary>메시로 만든다. keepReadable이 false면 GPU로 올리고 CPU 사본은 버린다(메모리 절약, 테스트만 true).</summary>
+    /// <summary>바닥에 누운(Y축 둘레) 도넛. 구멍 테두리 등.</summary>
+    public void AddTorusY(Vector3 center, float majorRadius, float minorRadius, int majorSegments, int minorSegments)
+    {
+        int start = vertices.Count;
+        for (int i = 0; i < majorSegments; i++)
+        {
+            float u = 2f * Mathf.PI * i / majorSegments;
+            Vector3 ringDir = new Vector3(Mathf.Cos(u), 0f, Mathf.Sin(u));
+            Vector3 ringCenter = center + ringDir * majorRadius;
+            for (int j = 0; j < minorSegments; j++)
+            {
+                float v = 2f * Mathf.PI * j / minorSegments;
+                Vector3 normal = ringDir * Mathf.Cos(v) + Vector3.up * Mathf.Sin(v);
+                AddVertex(ringCenter + normal * minorRadius, normal);
+            }
+        }
+        for (int i = 0; i < majorSegments; i++)
+        {
+            for (int j = 0; j < minorSegments; j++)
+            {
+                int a = start + i * minorSegments + j;
+                int b = start + i * minorSegments + (j + 1) % minorSegments;
+                int c = start + ((i + 1) % majorSegments) * minorSegments + (j + 1) % minorSegments;
+                int d = start + ((i + 1) % majorSegments) * minorSegments + j;
+                AddQuad(a, b, c, d);
+            }
+        }
+    }
+
     public Mesh ToMesh(string name, bool keepReadable = false)
     {
         var mesh = new Mesh { name = name };
