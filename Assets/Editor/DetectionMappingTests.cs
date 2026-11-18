@@ -251,19 +251,21 @@ public class DetectionMappingTests
         }
     }
 
-    // A-20: 횡단보도는 4주기에 한 번, custom이 쉬는 주기(offset 1)에 돈다. 한 주기에 세 모델이 같이 돌지 않는다.
-    [Test]
-    public void ShouldRunEvery_CrosswalkNeverSharesCycleWithCustom()
+    // A-20: 횡단보도는 custom이 쉬는 주기(offset 1)에 돈다. 한 주기에 세 모델이 같이 돌지 않는다.
+    // A-21: 기본은 2주기(1·3·5…)다. 4주기(1·5·9…)로 되돌려도 안 겹친다.
+    [TestCase(2, new[] { 1, 3, 5, 7, 9, 11, 13, 15 })]
+    [TestCase(4, new[] { 1, 5, 9, 13 })]
+    public void ShouldRunEvery_CrosswalkNeverSharesCycleWithCustom(int crosswalkEvery, int[] expected)
     {
         var crosswalkCycles = new System.Collections.Generic.List<int>();
         for (int i = 0; i < 16; i++)
         {
             bool custom = CameraObjectDetector.ShouldRunCustom(i, 2);
-            bool crosswalk = CameraObjectDetector.ShouldRunEvery(i, 4, 1);
+            bool crosswalk = CameraObjectDetector.ShouldRunEvery(i, crosswalkEvery, 1);
             Assert.That(custom && crosswalk, Is.False, $"{i}번째 주기에 세 모델이 같이 돔");
             if (crosswalk) crosswalkCycles.Add(i);
         }
-        Assert.That(crosswalkCycles, Is.EqualTo(new[] { 1, 5, 9, 13 }));
+        Assert.That(crosswalkCycles, Is.EqualTo(expected));
         Assert.That(CameraObjectDetector.ShouldRunEvery(3, 1, 1), Is.True, "1 이하면 매 주기 돈다");
         Assert.That(CameraObjectDetector.ShouldRunEvery(3, 4, -1), Is.True, "음수 offset은 everyCycles 안으로 돌린다");
     }

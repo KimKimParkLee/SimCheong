@@ -60,9 +60,10 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     // 건너뛴 주기의 custom 상태는 Skipped다. B는 custom 물체를 custom이 돈 주기 기준으로 기다린다.
     [SerializeField, Min(1)] private int customEveryCycles = 2;
 
-    // A-20: 횡단보도 모델은 더 드물게 돌린다. 횡단보도는 움직이지 않고, 걸어서 다가가는 몇 초 동안 한 번만 잡으면 된다.
-    // custom이 쉬는 주기(offset 1)에 돌려서 한 주기에 모델이 셋 다 돌지 않게 한다. 셋이 같이 돌면 그 주기의 차 경고가 가장 늦어진다.
-    [SerializeField, Min(1)] private int crosswalkEveryCycles = 4;
+    // A-20: 횡단보도 모델은 custom이 쉬는 주기(offset 1)에 돌려서 한 주기에 모델이 셋 다 돌지 않게 한다. 셋이 같이 돌면 그 주기의 차 경고가 가장 늦어진다.
+    // A-21: 4 → 2. B는 횡단보도 주기로 두 번 연속 봐야 확정한다(#204). 4주기면 Buddy3에서 간격이 약 1.75초라 처음 본 뒤 약 2.4m를 더 걸어야 확정됐다.
+    // 11/18 걷기에서 처음 잡는 거리가 대부분 1.6~5m여서 안내가 2~3m로 늦었다. 2주기면 custom이 0·2·4…, 횡단보도가 1·3·5…라 안 겹친다.
+    [SerializeField, Min(1)] private int crosswalkEveryCycles = 2;
     private const int CrosswalkCycleOffset = 1;
     private int crosswalkRuns; // 로그를 처음 몇 번과 가끔만 남기려고 센다
 

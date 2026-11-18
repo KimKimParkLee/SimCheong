@@ -3383,7 +3383,7 @@ MonoBehaviour:
   crosswalkConfThreshold: 0.4
   asyncInference: 1
   customEveryCycles: 2
-  crosswalkEveryCycles: 4
+  crosswalkEveryCycles: 2
   useCapturedProjection: 0
   projectionTracker: {fileID: 0}
 --- !u!1 &2109497868
