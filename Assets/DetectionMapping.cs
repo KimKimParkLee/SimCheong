@@ -115,12 +115,13 @@ public static class DetectionMapping
     }
 
     /// <summary>
-    /// 프레임 최고 점수 로그 한 줄. 상자 폭·높이는 화면 비율이다.
-    /// 예: "[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 (threshold=0.7) 꽉 찬 계단이라 거름"
+    /// 프레임 최고 점수 로그 한 줄. 상자 폭·높이와 아래 끝(yMax, 화면 맨 아래가 1)은 화면 비율이다.
+    /// 아래 끝은 A-20 걷기 확인용이다. B는 횡단보도 아래 끝이 0.97 이상이면 버린다(#204).
+    /// 예: "[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 아래 끝 1.00 (threshold=0.7) 꽉 찬 계단이라 거름"
     /// </summary>
     public static string FormatBestLog(string modelKey, string bestLabel, float bestConfidence, Rect bestBounds, float threshold)
     {
-        string box = bestBounds.width > 0f && bestBounds.height > 0f ? $" 상자 {bestBounds.width:F2}x{bestBounds.height:F2}" : "";
+        string box = bestBounds.width > 0f && bestBounds.height > 0f ? $" 상자 {bestBounds.width:F2}x{bestBounds.height:F2} 아래 끝 {bestBounds.yMax:F2}" : "";
         string dropped = bestConfidence >= threshold && IsDoubtfulFullFrameStairs(bestLabel, bestBounds, bestConfidence) ? " 꽉 찬 계단이라 거름" : "";
         return $"[{modelKey}] 프레임 최고conf: {bestLabel}={bestConfidence:F3}{box} (threshold={threshold}){dropped}";
     }
