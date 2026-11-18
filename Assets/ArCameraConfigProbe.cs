@@ -110,6 +110,15 @@ public class ArCameraConfigProbe : MonoBehaviour
             Debug.Log("[A 카메라] 실험: 자동 초점 끔");
         }
 
+        // A-23: 11/18 밤 Buddy3 걷기에서 앱이 받은 화면 밝기 중간값이 255 중 2.3이었다(거의 검은색). 횡단보도·차가 안 보여서 못 잡았다.
+        // 카메라 설정은 모두 30fps 고정이라 노출을 더 늘릴 수 없다. 손전등으로 발밑 몇 m를 비추면 보이는지 본다.
+        if (request.Torch)
+        {
+            bool supported = cameraManager.DoesCurrentCameraSupportTorch();
+            if (supported) cameraManager.requestedCameraTorchMode = XRCameraTorchMode.On;
+            Debug.Log($"[A 카메라] 실험: 손전등 {(supported ? "켬" : "이 카메라는 지원 안 함")}");
+        }
+
         int target = -1;
         if (request.Lightest) target = CameraConfigPicker.PickLightest(options, currentIndex);
         else if (request.Index.HasValue && request.Index.Value >= 0 && request.Index.Value < configs.Count) target = request.Index.Value;
@@ -211,10 +220,11 @@ public static class CameraConfigPicker
         public bool Lightest;
         public int? Index;
         public bool NoAutoFocus;
+        public bool Torch;
     }
 
     /// <summary>
-    /// 스위치 파일 내용을 읽는다. "light"는 가장 가벼운 설정, 숫자는 그 번호, "nofocus"는 자동 초점 끄기다.
+    /// 스위치 파일 내용을 읽는다. "light"는 가장 가벼운 설정, 숫자는 그 번호, "nofocus"는 자동 초점 끄기, "torch"는 손전등 켜기다.
     /// 공백·줄바꿈·쉼표로 여러 개를 쓸 수 있다. 모르는 낱말은 무시한다.
     /// </summary>
     public static Request ParseSwitch(string text)
@@ -226,6 +236,7 @@ public static class CameraConfigPicker
             string word = raw.Trim().ToLowerInvariant();
             if (word == "light") request.Lightest = true;
             else if (word == "nofocus") request.NoAutoFocus = true;
+            else if (word == "torch") request.Torch = true;
             else if (int.TryParse(word, out int n)) request.Index = n;
         }
         return request;

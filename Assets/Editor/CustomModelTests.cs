@@ -145,6 +145,32 @@ public class CustomModelTests
         Assert.That(result.Output, Is.EqualTo(expected).Within(1e-4f));
     }
 
+    // A-22: 두 모델을 번갈아 한 걸음씩 돌려도(같은 프레임에 같이 넘김) 따로 돌린 결과와 같아야 한다.
+    // 두 모델이 입력 버퍼를 같이 쓰지만 내용이 같고, Worker는 모델마다 따로다.
+    [Test]
+    public void RunAsync_TwoModelsInterleaved_MatchSyncResults()
+    {
+        byte[] input = LoadInput();
+        float[] expectedStock = SentisDetector.RunInference(input, ModelSlot.Stock);
+        float[] expectedCustom = SentisDetector.RunInference(input, ModelSlot.Custom);
+
+        var stockResult = new SentisDetector.AsyncResult();
+        var customResult = new SentisDetector.AsyncResult();
+        System.Collections.IEnumerator stock = SentisDetector.RunAsync(input, ModelSlot.Stock, stockResult);
+        System.Collections.IEnumerator custom = SentisDetector.RunAsync(input, ModelSlot.Custom, customResult);
+        bool stockMore = true, customMore = true;
+        while (stockMore || customMore)
+        {
+            if (stockMore) stockMore = stock.MoveNext();
+            if (customMore) customMore = custom.MoveNext();
+        }
+
+        Assert.That(stockResult.Status, Is.EqualTo(ModelRunStatus.Succeeded));
+        Assert.That(customResult.Status, Is.EqualTo(ModelRunStatus.Succeeded));
+        Assert.That(stockResult.Output, Is.EqualTo(expectedStock).Within(1e-4f));
+        Assert.That(customResult.Output, Is.EqualTo(expectedCustom).Within(1e-4f));
+    }
+
     // B-11: 빠른 폰은 프레임당 레이어 수가 64에 막혀 모델 하나를 4~6프레임에 나눠 기다렸다. 상한 없이 모델 레이어 수(297)를 넘어야 한다.
     [Test]
     public void LayersPerFrame_GrowsPastOldCapOnFastFrames_AndHalvesOnSlowFrames()

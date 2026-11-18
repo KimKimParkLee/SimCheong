@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using Unity.Collections;
@@ -101,8 +101,38 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     // 걷는 중에 멈추지 않도록 시작할 때 미리 불러 둔다. 실패하면 다시 시도하지 않고 Failed 프레임을 보낸다.
     void Start()
     {
+        ApplyBenchSwitches();
         modelsLoaded = CoreMLBridge.EnsureModelsLoaded();
         if (modelsLoaded) StartCoroutine(WarmUpModels());
+    }
+
+    // A-22: stock과 그 주기의 둘째 모델(custom 또는 횡단보도)을 같은 프레임에 넘겨 동시에 돌린다.
+    // 11/18 Buddy3 로그에서 모델 전체(레이어 297개)를 한 프레임에 넘기고, 205ms는 작업 스레드 계산을 기다리는 시간이었다.
+    // 11/19 Buddy3 책상 측정: 탐지 간격 494 → 403ms, 575 → 449ms(약 20% 빠름). FPS 28.6 → 27.8, 가장 긴 프레임 중앙값 50 → 67ms, 예외 0.
+    // 작업 스레드 수는 Buddy3에서 기본 2개·최대 2개라 늘릴 수 없었다(실험 스위치는 뺐다).
+    // 비교용: 앱 저장 폴더에 bench_serial_models 파일이 있으면 예전처럼 차례로 돌린다. 다시 빌드하지 않고 같은 APK로 비교한다.
+    // iOS 네이티브 브리지는 폰에서 확인하지 않아서 예전처럼 차례로 돌린다.
+    public const string SerialSwitchFileName = "bench_serial_models";
+    [Header("A-22 두 모델 동시 실행")]
+    [SerializeField] private bool parallelModels = true;
+
+    private void ApplyBenchSwitches()
+    {
+        // IsOnIosNativeBridge는 "iOS라면 네이티브로 가는 모델인지"만 알려 줘서(안드로이드에서도 true), 플랫폼으로 가른다.
+        if (Application.platform == RuntimePlatform.IPhonePlayer) parallelModels = false;
+        try
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, SerialSwitchFileName)))
+            {
+                parallelModels = false;
+                Debug.Log("[A 실험] 모델을 차례로 돌림(bench_serial_models)");
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"[A 실험] 스위치를 못 읽음: {e.Message}");
+        }
+        Debug.Log($"[CameraObjectDetector] 두 모델 동시 실행 {(parallelModels ? "켬" : "끔")}");
     }
 
     private IEnumerator WarmUpModels()
@@ -236,17 +266,24 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
                 int cycleIndex = modelCycleCount++;
                 bool runCustom = ShouldRunCustom(cycleIndex, customEveryCycles);
                 bool runCrosswalk = ShouldRunEvery(cycleIndex, crosswalkEveryCycles, CrosswalkCycleOffset);
-                yield return RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, ModelSlot.Stock);
-                stockEnd = Time.realtimeSinceStartup;
-                if (runCustom) yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, ModelSlot.Custom);
-                else modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
-                customEnd = Time.realtimeSinceStartup;
-                // 모델 파일이 없으면(iOS 포함) 돌리지 않고 바로 NotConfigured다. 없는 모델에 코루틴을 넘기면 그것만으로 한 프레임을 기다렸다(Buddy3 19~37ms).
-                if (!CoreMLBridge.IsConfigured(ModelSlot.Crosswalk)) { modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured; runCrosswalk = false; }
-                else if (runCrosswalk) yield return RunModelAsync(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
-                else modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
-                crosswalkEnd = Time.realtimeSinceStartup;
-                if (runCrosswalk) OnCrosswalkRan(cycle);
+                if (parallelModels)
+                {
+                    yield return RunModelsTogetherAsync(cycle, runCustom, runCrosswalk);
+                }
+                else
+                {
+                    yield return RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, ModelSlot.Stock);
+                    stockEnd = Time.realtimeSinceStartup;
+                    if (runCustom) yield return RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, ModelSlot.Custom);
+                    else modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
+                    customEnd = Time.realtimeSinceStartup;
+                    // 모델 파일이 없으면(iOS 포함) 돌리지 않고 바로 NotConfigured다. 없는 모델에 코루틴을 넘기면 그것만으로 한 프레임을 기다렸다(Buddy3 19~37ms).
+                    if (!CoreMLBridge.IsConfigured(ModelSlot.Crosswalk)) { modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured; runCrosswalk = false; }
+                    else if (runCrosswalk) yield return RunModelAsync(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
+                    else modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
+                    crosswalkEnd = Time.realtimeSinceStartup;
+                    if (runCrosswalk) OnCrosswalkRan(cycle);
+                }
             }
             else
             {
@@ -260,6 +297,43 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             requesting = false;
             cycleRoutine = null;
         }
+    }
+
+    // A-22: stock과 이 주기의 둘째 모델을 같은 프레임에 넘기고, 둘 다 끝날 때까지 기다린다.
+    // 한 주기에 custom과 횡단보도가 같이 도는 일은 없다(ShouldRunEvery offset). 혹시 겹치면 횡단보도는 stock·custom 뒤에 따로 돌린다.
+    // 시간 칸: stock = stock이 끝난 때까지, custom·횡단보도 = 그 뒤 둘째 모델이 끝날 때까지 더 걸린 시간(먼저 끝났으면 0에 가깝다).
+    // 결과(results)에 들어가는 순서는 먼저 끝난 모델부터라 평소(stock 먼저)와 다를 수 있다.
+    private IEnumerator RunModelsTogetherAsync(CycleInput cycle, bool runCustom, bool runCrosswalk)
+    {
+        if (!CoreMLBridge.IsConfigured(ModelSlot.Crosswalk)) { modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.NotConfigured; runCrosswalk = false; }
+        else if (!runCrosswalk) modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
+        if (!runCustom) modelStatuses[ModelKeys.Custom] = ModelRunStatus.Skipped;
+
+        IEnumerator stock = RunModelAsync(cycle, ModelKeys.Stock, stockLabels, stockConfThreshold, ModelSlot.Stock);
+        IEnumerator second = runCustom ? RunModelAsync(cycle, ModelKeys.Custom, customLabels, customConfThreshold, ModelSlot.Custom)
+            : runCrosswalk ? RunModelAsync(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk)
+            : null;
+
+        bool stockMore = true, secondMore = second != null;
+        float stockDone = 0f;
+        while (stockMore || secondMore)
+        {
+            if (stockMore)
+            {
+                stockMore = stock.MoveNext();
+                if (!stockMore) stockDone = Time.realtimeSinceStartup;
+            }
+            if (secondMore) secondMore = second.MoveNext();
+            if (stockMore || secondMore) yield return null;
+        }
+        float bothDone = Time.realtimeSinceStartup;
+        stockEnd = stockDone;
+        customEnd = runCustom ? bothDone : stockEnd;
+
+        if (runCustom && runCrosswalk)
+            yield return RunModelAsync(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
+        crosswalkEnd = Time.realtimeSinceStartup;
+        if (runCrosswalk) OnCrosswalkRan(cycle);
     }
 
     /// <summary>모델까지 돈 cycleIndex번째(0부터) 주기에 custom을 돌릴지. 첫 주기는 항상 돌린다.</summary>

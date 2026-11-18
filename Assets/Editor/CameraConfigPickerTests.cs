@@ -31,6 +31,13 @@ public class CameraConfigPickerTests
         r = CameraConfigPicker.ParseSwitch("LIGHT,unknown");
         Assert.IsTrue(r.Lightest);
         Assert.IsFalse(r.NoAutoFocus);
+        Assert.IsFalse(r.Torch);
+
+        // A-23: 손전등은 다른 낱말과 같이 쓸 수 있다
+        r = CameraConfigPicker.ParseSwitch("torch");
+        Assert.IsTrue(r.Torch);
+        Assert.IsFalse(r.Lightest);
+        Assert.IsFalse(r.Index.HasValue);
     }
 
     [TestCase(null)]
