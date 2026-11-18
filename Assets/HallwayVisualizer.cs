@@ -8,6 +8,11 @@ using UnityEngine;
 /// 셰이더는 Shader.Find로 런타임에 즉석 생성하지 않고, 미리 만들어둔 Material 애셋을
 /// Inspector로 직접 연결해서 쓴다 - 즉석 생성 방식은 iOS 빌드에서 셰이더가 스트리핑되어
 /// 분홍색(누락 셰이더)으로 렌더링되는 문제를 반복적으로 겪었기 때문에 폐기된 방식.
+///
+/// 모양 (A-26, 검정·회색 내비 스타일): 바닥에 눕힌 사각형 1장에 코드로 만든 텍스처를 입힌다.
+/// 안쪽은 아주 옅은 흰색, 양쪽 가장자리는 밝은 선, 멀어질수록 흐려진다(내비 차선처럼).
+/// 평소는 흰색, 긴박한 위험이 있으면 주황색이다. 예전의 꽉 찬 노란 판은 1인칭 화면 아래를 다 덮었다.
+/// 성능: 사각형 1장(삼각형 2개), 색은 상태가 바뀔 때만 칠한다.
 /// </summary>
 public class HallwayVisualizer : MonoBehaviour
 {
@@ -16,38 +21,51 @@ public class HallwayVisualizer : MonoBehaviour
     [SerializeField] private float hallwayWidth = 4f;    // 좌우로 이 폭만큼 (편도 2m)
     [SerializeField] private Material hallwayMaterial;   // 미리 만들어둔 반투명 Unlit 머티리얼
 
+    private const int TextureWidth = 64;
+    private const int TextureLength = 256;
+    private const float FillAlpha = 0.07f;   // 안쪽
+    private const float EdgeAlpha = 0.42f;   // 가장자리 선
+    private const float EdgeWidth = 0.035f;  // 폭 대비 선 두께 (한쪽). 2.5m 복도에서 약 9cm
+    private const float FadeStart = 0.55f;   // 길이 대비 여기부터 멀어질수록 흐려진다
+
     private GameObject hallwayObj;
     private Renderer hallwayRenderer;
+    private Material laneMaterial;
+    private Texture2D laneTexture;
+    private bool? shownWarning;
+
+    /// <summary>씬에 연결된 반투명 Unlit 머티리얼 원본. 다른 표시(내 위치 원 등)가 복제해서 쓴다(빌드에 셰이더가 들어가 있다).</summary>
+    public Material SourceMaterial => hallwayMaterial;
 
     void Start()
     {
-        hallwayObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        hallwayObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
 
         // 물리 충돌에 관여하면 안 됨 - 특히 이 오브젝트가 지형 Raycast에 맞아버리면
         // 장애물 배치 로직 전체가 오염된다 (실제로 겪었던 문제).
         Collider col = hallwayObj.GetComponent<Collider>();
         if (col != null) Destroy(col);
 
-        // 아주 얇은 판(바닥에서 살짝 뜬 정도)으로 만들어, 바닥 위에 깔린 가이드라인처럼 보이게 한다.
-        hallwayObj.transform.localScale = new Vector3(hallwayWidth, 0.001f, hallwayLength);
         hallwayObj.name = "HallwayGuide";
-
         hallwayRenderer = hallwayObj.GetComponent<Renderer>();
-        hallwayRenderer.material = hallwayMaterial;
-        SetWarningState(false); // 시작은 항상 평소 상태(노랑)
+        hallwayRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        hallwayRenderer.receiveShadows = false;
+
+        laneTexture = MakeLaneTexture();
+        laneMaterial = hallwayMaterial != null ? new Material(hallwayMaterial) : hallwayRenderer.material;
+        laneMaterial.mainTexture = laneTexture;
+        if (laneMaterial.HasProperty("_Cull")) laneMaterial.SetFloat("_Cull", 0f); // 경사에서 아래로 봐도 보이게 양면
+        hallwayRenderer.sharedMaterial = laneMaterial;
+        SetWarningState(false); // 시작은 항상 평소 상태
     }
 
-    // HazardWarningManager가 매 프레임 호출: 지금 긴박한 위험이 하나라도 있으면 주황,
-    // 없으면 평소 노랑으로 전환한다.
+    // HazardWarningManager가 매 프레임 호출: 지금 긴박한 위험이 하나라도 있으면 주황, 없으면 흰색.
+    // 매 프레임 머티리얼을 건드리지 않게 상태가 바뀔 때만 칠한다.
     public void SetWarningState(bool warning)
     {
-        if (hallwayRenderer == null) return;
-
-        Color c = warning
-            ? new Color(1f, 0.5f, 0f, 0.45f)  // 주황 - 경고 중, 눈에 잘 띄도록 더 진하게
-            : new Color(1f, 0.9f, 0f, 0.35f); // 노랑 - 평소 상태
-
-        hallwayRenderer.material.color = c;
+        if (laneMaterial == null || shownWarning == warning) return;
+        shownWarning = warning;
+        laneMaterial.color = warning ? UiTheme.LaneWarning : UiTheme.Lane;
     }
 
     // 매 프레임, 사용자 위치/방향을 따라 복도(사각형 판)를 다시 배치한다.
@@ -67,14 +85,56 @@ public class HallwayVisualizer : MonoBehaviour
 
         // 사각형의 중심을, 사용자 앞으로 hallwayLength의 절반만큼 이동시킨 지점에 배치
         Vector3 center = player.position + forward * (hallwayLength / 2f);
-        center.y = player.position.y - 1.5f; // 카메라 눈높이 기준, 대략 발밑 바닥 높이로 낮춤
+        center.y = player.position.y - geoAnchorController.CurrentEyeHeight + 0.02f; // 실제 폰 높이만큼 아래가 바닥이다
 
         hallwayObj.transform.position = center;
-        hallwayObj.transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
+        // 사각형 앞면(-Z)이 위를 보게 눕히고, 텍스처 세로(v)가 앞쪽을 향하게 돌린다
+        hallwayObj.transform.rotation = Quaternion.LookRotation(Vector3.down, forward);
+        hallwayObj.transform.localScale = new Vector3(hallwayWidth, hallwayLength, 1f);
     }
 
     void OnDestroy()
     {
         if (hallwayObj != null) Destroy(hallwayObj);
+        if (laneMaterial != null && laneMaterial != hallwayMaterial) Destroy(laneMaterial);
+        if (laneTexture != null) Destroy(laneTexture);
+    }
+
+    /// <summary>
+    /// 복도 텍스처의 투명도. u는 폭(0~1, 0.5가 가운데), v는 길이(0 = 사용자 발밑, 1 = 먼 끝).
+    /// 가장자리는 진하고 안쪽은 옅으며, FadeStart부터 먼 끝까지 0으로 흐려진다. 발밑 5%도 살짝 흐리게 시작한다.
+    /// </summary>
+    public static float LaneAlpha(float u, float v)
+    {
+        float side = Mathf.Abs(u - 0.5f) * 2f; // 0 가운데 ~ 1 가장자리
+        float edge = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1f - EdgeWidth * 2f - 0.04f, 1f - EdgeWidth * 2f, side))
+                   * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.97f, 1f, side)));
+        float a = Mathf.Lerp(FillAlpha, EdgeAlpha, edge);
+        float far = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(FadeStart, 1f, v));
+        float near = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0f, 0.05f, v));
+        return a * far * near;
+    }
+
+    private static Texture2D MakeLaneTexture()
+    {
+        var tex = new Texture2D(TextureWidth, TextureLength, TextureFormat.RGBA32, true)
+        {
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Trilinear,
+            name = "HallwayLaneGenerated",
+        };
+        var pixels = new Color32[TextureWidth * TextureLength];
+        for (int y = 0; y < TextureLength; y++)
+        {
+            float v = (y + 0.5f) / TextureLength;
+            for (int x = 0; x < TextureWidth; x++)
+            {
+                float u = (x + 0.5f) / TextureWidth;
+                pixels[y * TextureWidth + x] = new Color32(255, 255, 255, (byte)(LaneAlpha(u, v) * 255f));
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(true, true); // 밉맵 만들고 CPU 사본은 버린다
+        return tex;
     }
 }

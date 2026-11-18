@@ -58,9 +58,10 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private Material modelMaterial; // 모델·마네킹·볼라드 머티리얼 원본 (URP Lit 에셋 HazardModelMat). 비우면 폰에서 분홍색 (C-35)
 
     // 진하게(불투명도 85~90%) 칠한다. 연하면 바닥·복도 색에 묻혀 저시력 사용자가 알아보기 어렵다.
-    private static readonly Color ImminentColor = new Color(0.898f, 0.224f, 0.208f, 0.9f); // #E53935
-    private static readonly Color CautionColor = new Color(1f, 0.596f, 0f, 0.85f); // #FF9800
-    private static readonly Color StaleColor = new Color(0.6f, 0.6f, 0.6f, 0.6f);
+    // A-26: 검정·회색 화면에 맞춘 색 (UiTheme). 어두운 바닥 위라 조금 밝은 빨강·주황을 쓴다.
+    private static readonly Color ImminentColor = UiTheme.WithAlpha(UiTheme.Danger, 0.9f); // #EF4444
+    private static readonly Color CautionColor = UiTheme.WithAlpha(UiTheme.Caution, 0.85f); // #F59E0B
+    private static readonly Color StaleColor = UiTheme.WithAlpha(UiTheme.Stale, 0.6f);
 
     private const int DiscRenderQueue = 3100; // 반투명 복도 판(3000)보다 나중에 그려서, 복도 색이 원 위에 덮이지 않게
     private const float MaxExtrapolationSeconds = 0.5f; // 다음 위험 정보가 올 때까지 이 시간까지만 앞으로 예측한다
@@ -378,18 +379,20 @@ public class HazardFloorView : MonoBehaviour
         return pivot;
     }
 
-    // 사람 마네킹: 다리 2 + 몸통 + 팔 2 + 머리 (기본 도형 6개, 키 1.7m, 얼굴 없음). 앞쪽은 +Z.
+    // 사람 마네킹: 다리 2 + 몸통 + 목 + 팔 2 + 머리 (기본 도형 7개, 키 1.7m, 얼굴 없음). 앞쪽은 +Z.
     private GameObject CreateMannequin()
     {
         var pivot = new GameObject("HazardModel_person");
         Transform t = pivot.transform;
         Color c = modelColor;
-        AddPart(t, PrimitiveType.Capsule, new Vector3(-0.09f, 0.42f, 0f), new Vector3(0.13f, 0.42f, 0.13f), c); // 다리
-        AddPart(t, PrimitiveType.Capsule, new Vector3(0.09f, 0.42f, 0f), new Vector3(0.13f, 0.42f, 0.13f), c);
-        AddPart(t, PrimitiveType.Capsule, new Vector3(0f, 1.16f, 0f), new Vector3(0.34f, 0.31f, 0.2f), c); // 몸통
-        AddPart(t, PrimitiveType.Capsule, new Vector3(-0.25f, 1.14f, 0f), new Vector3(0.085f, 0.3f, 0.085f), c, -6f); // 팔
-        AddPart(t, PrimitiveType.Capsule, new Vector3(0.25f, 1.14f, 0f), new Vector3(0.085f, 0.3f, 0.085f), c, 6f);
-        AddPart(t, PrimitiveType.Sphere, new Vector3(0f, 1.58f, 0f), new Vector3(0.21f, 0.23f, 0.21f), c); // 머리
+        // A-26: 비율을 다듬었다 (다리 가늘게, 어깨 폭 34cm, 목 추가, 팔은 몸에 가깝게 8도)
+        AddPart(t, PrimitiveType.Capsule, new Vector3(-0.085f, 0.43f, 0f), new Vector3(0.12f, 0.43f, 0.12f), c); // 다리
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0.085f, 0.43f, 0f), new Vector3(0.12f, 0.43f, 0.12f), c);
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0f, 1.18f, 0f), new Vector3(0.34f, 0.3f, 0.2f), c); // 몸통
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0f, 1.5f, 0f), new Vector3(0.09f, 0.05f, 0.09f), c); // 목
+        AddPart(t, PrimitiveType.Capsule, new Vector3(-0.215f, 1.17f, 0f), new Vector3(0.08f, 0.31f, 0.08f), c, -8f); // 팔
+        AddPart(t, PrimitiveType.Capsule, new Vector3(0.215f, 1.17f, 0f), new Vector3(0.08f, 0.31f, 0.08f), c, 8f);
+        AddPart(t, PrimitiveType.Sphere, new Vector3(0f, 1.6f, 0f), new Vector3(0.2f, 0.23f, 0.21f), c); // 머리
         return pivot;
     }
 
@@ -456,8 +459,8 @@ public class HazardFloorView : MonoBehaviour
     // 반지름 0.5, Y축 캡슐 (가운데 원통 길이 cylinderLength, 0이면 구). 위 반구 → 아래 반구 순서로 고리를 쌓는다.
     private static Mesh MakeCapsuleMesh(float cylinderLength, string name)
     {
-        const int segments = 16; // 둘레 나눔
-        const int rings = 6; // 반구 하나의 세로 나눔
+        const int segments = 24; // 둘레 나눔 (A-26: 16 → 24, 실루엣이 덜 각져 보인다. 부품당 삼각형 약 800개)
+        const int rings = 8; // 반구 하나의 세로 나눔
         const float r = 0.5f;
         float half = cylinderLength * 0.5f;
         int rowCount = (rings + 1) * 2;

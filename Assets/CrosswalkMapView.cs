@@ -11,7 +11,7 @@ using UnityEngine.UI;
 /// - 위치 정렬과 방향 확인(IsFullyReady) 뒤 1초마다 사용자 반경 ShowRadiusMeters 안에서 가까운 MaxMarkers개를 고른다.
 ///   표시 위치 = 사용자 월드 위치 + (동쪽, 북쪽) m. ArcGIS 월드는 +X가 동쪽, +Z가 북쪽이다(CrosswalkMapProbe.HeadingOf와 같은 기준).
 ///   GPS가 6~12m 틀릴 수 있어서 화면의 표시와 실제 횡단보도가 그만큼 어긋날 수 있다. 그걸 눈으로 보려고 만든다.
-/// - 모양: 바닥에 눕힌 3.5m 원 안에 흰 줄무늬. 색으로 종류를 나눈다(초록 = 신호등 있음, 흰색 = 없음, 하늘색 = 표시만).
+/// - 모양: 바닥에 눕힌 3.5m 원 안에 흰 줄무늬. 색으로 종류를 나눈다(초록 = 신호등 있음, 밝은 회색 = 없음, 중간 회색 = 표시만).
 ///   오픈스트리트맵 점에는 건너는 방향이 없어서 줄무늬는 늘 같은 방향이다.
 /// - 머티리얼은 Resources 에셋(MaterialPath)을 쓴다. 셰이더를 런타임에 찾으면 폰 빌드에서 빠져 분홍색이 된다(HallwayVisualizer 참고).
 /// - 표시 중에는 화면 오른쪽 아래에 출처(© OpenStreetMap contributors)를 띄운다. ODbL 조건이다.
@@ -33,9 +33,10 @@ public class CrosswalkMapView : MonoBehaviour
     private const int TextureSize = 128;
     private const string Attribution = "Crosswalks © OpenStreetMap contributors";
 
-    private static readonly Color SignalColor = new Color(0.35f, 0.90f, 0.45f, 0.95f);
-    private static readonly Color NoSignalColor = new Color(0.97f, 0.97f, 0.97f, 0.95f);
-    private static readonly Color MarkedOnlyColor = new Color(0.60f, 0.85f, 1.00f, 0.95f);
+    // A-26: 검정·회색 화면 색 (UiTheme). 초록 = 신호등 있음, 밝은 회색 = 없음, 중간 회색 = 표시만
+    private static readonly Color SignalColor = UiTheme.WithAlpha(UiTheme.Safe, 0.95f);
+    private static readonly Color NoSignalColor = UiTheme.WithAlpha(UiTheme.Model, 0.95f);
+    private static readonly Color MarkedOnlyColor = UiTheme.WithAlpha(UiTheme.TextSecondary, 0.95f);
 
     private CrosswalkMapProbe probe;
     private GeoAnchorController anchor;
@@ -327,7 +328,7 @@ public class CrosswalkMapView : MonoBehaviour
         var text = textObject.AddComponent<TextMeshProUGUI>();
         text.text = Attribution;
         text.fontSize = 24f;
-        text.color = new Color(1f, 1f, 1f, 0.9f);
+        text.color = UiTheme.TextSecondary;
         text.outlineWidth = 0.25f; // 흰 화살표·밝은 지도 위에서도 읽히게 검은 테두리
         text.outlineColor = new Color32(0, 0, 0, 220);
         text.alignment = TextAlignmentOptions.BottomRight;
