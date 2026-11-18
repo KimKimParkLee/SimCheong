@@ -546,6 +546,36 @@ public class OnDeviceDetectorTests
         Assert.AreEqual(1.8f, tracker.CrosswalkConsecutiveWindowSeconds, 0.0001f);
     }
 
+    // #205: 멀리서(5m 밖) 확정된 횡단보도는 다시 관측되지 않아도, 다가가서 5m 안이 되면 배치되어 위험 판정 대상이 된다.
+    // 11/18 걷기에서 6.8m에서 확정된 횡단보도가 그 뒤 안 잡혀서 끝내 안내되지 않았다.
+    [Test]
+    public void ConfirmedCrosswalkIsPlacedWhenApproachedWithoutNewSighting()
+    {
+        fake.RespondImmediately = true;
+        fake.CrosswalkEveryCycles = 4;
+        fake.ImmediateResults = new[]
+        {
+            new DetectionResult(ModelKeys.Crosswalk, 0, DetectionLabels.Crosswalk, 0.8f, new Rect(0.1f, 0.5f, 0.8f, 0.2f)),
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            captureClock += 0.3;
+            Invoke("Update");
+        }
+        WorldTrack track = component.GetWorldTracker().GetAllTracks()[0];
+        Assert.AreEqual(WorldTrackState.Confirmed, track.state);
+        Assert.That(track.position.z, Is.GreaterThan(5.5f), "5m 밖에서 확정됐다.");
+        Assert.IsFalse(track.visualsSpawned, "아직 멀어서 배치되지 않았다.");
+
+        fake.ImmediateResults = new DetectionResult[0]; // 더는 안 잡힌다
+        root.transform.position = new Vector3(0f, 1.5f, track.position.z - 3f);
+        captureClock += 0.3;
+        Invoke("Update");
+
+        Assert.AreEqual(2, track.hitCount, "새 관측은 없었다.");
+        Assert.IsTrue(track.visualsSpawned, "3m 앞까지 다가가면 배치된다.");
+    }
+
     // #155: 발밑 지형 높이. 정상이면 눈높이, 지형이 위에 깔리면 음수, 없으면 null.
     [Test]
     public void HeightAboveTerrainMeasuresFromTheGround()
