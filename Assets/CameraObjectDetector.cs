@@ -118,7 +118,8 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
 
     private void ApplyBenchSwitches()
     {
-        if (CoreMLBridge.IsOnIosNativeBridge(ModelSlot.Stock)) parallelModels = false;
+        // IsOnIosNativeBridge는 "iOS라면 네이티브로 가는 모델인지"만 알려 줘서(안드로이드에서도 true), 플랫폼으로 가른다.
+        if (Application.platform == RuntimePlatform.IPhonePlayer) parallelModels = false;
         try
         {
             if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, SerialSwitchFileName)))
