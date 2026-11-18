@@ -138,7 +138,7 @@ public class DetectionFrameProcessor
             if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
 
             var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
-                result.Bounds, counts.LastAcceptedDistance);
+                result.Bounds, counts.LastAcceptedDistance, result.Confidence);
             onObserved?.Invoke(track);
         }
     }

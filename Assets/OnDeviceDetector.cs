@@ -198,6 +198,7 @@ public class OnDeviceDetector : MonoBehaviour
         // 걸을 때 숫자가 부드럽게 줄어드는 것처럼 보이게 한다.
         UpdateAllDistances();
         worldTracker.ExtrapolateMovingTracks(realDelta); // 매 프레임, 움직이는 동적 트랙 위치 예측(#143)
+        PlaceApproachedCrosswalks();
 
         RequestDetectionWhenFree();
 
@@ -404,6 +405,26 @@ public class OnDeviceDetector : MonoBehaviour
         return null;
     }
 
+    // #205: 배치(visualsSpawned)는 ApplyTrackVisuals가 정하는데, 원래는 새 관측이 들어올 때만 부른다.
+    // 횡단보도는 가까워지면 상자 아래 끝이 화면 바닥에 닿아 버려지고(#202) 신뢰도도 흔들려서 5m 안에서 다시 안 잡히곤 한다.
+    // 11/18 걷기에서 6.8m에서 확정된 횡단보도를 끝내 안내하지 않았고, 안내한 것도 대부분 2~3m였다.
+    // 그래서 확정된 횡단보도는 관측이 없어도 매 프레임 거리를 보고 배치한다. 다른 라벨은 예전처럼 관측 때만 본다.
+    private void PlaceApproachedCrosswalks()
+    {
+        Transform player = geoAnchorController.PlayerTransform;
+        foreach (WorldTrack track in worldTracker.GetAllTracks())
+        {
+            if (NeedsPlacementWithoutObservation(track))
+                ObstaclePlacer.ApplyTrackVisuals(track, track.label, cylinderPrefab, player);
+        }
+    }
+
+    /// <summary>관측이 없어도 다가가면 배치할 트랙인지. 확정됐지만 아직 배치되지 않은 횡단보도다(#205).</summary>
+    public static bool NeedsPlacementWithoutObservation(WorldTrack track)
+    {
+        return track.label == DetectionLabels.Crosswalk && track.state == WorldTrackState.Confirmed && !track.visualsSpawned;
+    }
+
     private void ApplyVisuals(WorldTrack track)
     {
         ObstaclePlacer.ApplyTrackVisuals(track, track.label, cylinderPrefab, geoAnchorController.PlayerTransform);
@@ -427,7 +448,8 @@ public class OnDeviceDetector : MonoBehaviour
         Vector3 measured = t.lastMeasuredPosition - playerPosition;
         measured.y = 0f;
         return $"[B 횡단보도] {t.label}#{t.id} 관측 {t.hitCount}번 {t.state} 거리 {offset.magnitude:F1}m(측정 {measured.magnitude:F1}m)"
-            + $" 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m";
+            + $" 앞 {Vector3.Dot(offset, forward):F1} 옆 {Vector3.Dot(offset, right):F1}m"
+            + HazardWarningManager.FormatLastDetection(t); // #205
     }
 
     // 탐지기는 첫 캡처 때 영상을 만들고 크기가 바뀌면 새로 만들 수 있어서, 주기마다 확인한다.
