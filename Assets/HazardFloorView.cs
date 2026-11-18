@@ -216,13 +216,14 @@ public class HazardFloorView : MonoBehaviour
 
     // ---------- 카메라로 찾은 횡단보도 (A-28) ----------
     // 횡단보도는 위험이 아니라 안내라서(HazardPresenter.IsGuide) 위험 원·모델 대신 바닥에 횡단보도 모양을 그린다.
-    // 걷는 방향과 나란한 흰 줄무늬 6개(폭 3.2m, 깊이 3.2m) + 가까운 쪽 주황 선 + 앞을 가리키는 주황 꺾쇠 2개(내비 화살표처럼).
+    // 걷는 방향 기준 가로로 놓인 흰 줄 5개(실제 횡단보도처럼 사다리 칸을 밟고 건너는 모양, 폭 3.2m·깊이 3.2m)
+    // + 가까운 쪽 주황 선 + 앞을 가리키는 주황 꺾쇠 2개(내비 화살표처럼).
     // 줄무늬 가까운 끝이 탐지된 자리에 오게 놓는다. 텍스처 하나를 모든 횡단보도가 같이 쓴다(사각형 1장).
     // 안내가 GuideTimeoutSeconds 동안 새로 안 오면 지운다(지우는 이벤트가 안 와도 남지 않게).
     private const float CrosswalkWidth = 3.2f;
     private const float CrosswalkStripeDepth = 3.2f;
     private const float CrosswalkArrowDepth = 1.4f; // 줄무늬 앞 꺾쇠 자리
-    private const int CrosswalkStripes = 6;
+    private const int CrosswalkStripes = 5; // 앞쪽으로 줄·틈·줄… (줄 5 + 틈 4 = 9칸, 한 칸 약 36cm)
     private const float GuideTimeoutSeconds = 2.5f;
     private static Texture2D crosswalkTexture;
 
@@ -329,15 +330,17 @@ public class HazardFloorView : MonoBehaviour
         float width = CrosswalkWidth, start = CrosswalkArrowDepth, length = CrosswalkArrowDepth + CrosswalkStripeDepth;
         Color amber = UiTheme.Caution;
 
-        // 줄무늬: 폭을 (줄 6 + 틈 5) = 11칸으로 나눠 짝수 칸이 줄. 먼 끝 0.5m는 흐리게
-        if (y >= start + 0.04f && y <= length && Mathf.Abs(x) <= width * 0.5f)
+        // 줄무늬: 걷는 방향 기준 가로 줄. 깊이를 (줄 5 + 틈 4) = 9칸으로 나눠 짝수 칸이 줄. 좌우 끝 10cm와 먼 끝은 흐리게
+        float stripeStart = start + 0.06f;
+        if (y >= stripeStart && y <= length && Mathf.Abs(x) <= width * 0.5f)
         {
-            float cell = (x + width * 0.5f) / (width / (CrosswalkStripes * 2 - 1));
+            float cell = (y - stripeStart) / ((length - stripeStart) / (CrosswalkStripes * 2 - 1));
             int index = Mathf.Min(Mathf.FloorToInt(cell), CrosswalkStripes * 2 - 2);
             if (index % 2 == 0)
             {
-                float fade = Mathf.Clamp01((length - y) / 0.5f);
-                return new Color(1f, 1f, 1f, 0.72f * fade);
+                float side = Mathf.Clamp01((width * 0.5f - Mathf.Abs(x)) / 0.1f);
+                float fade = Mathf.Clamp01((length - y) / 0.6f + 0.35f);
+                return new Color(1f, 1f, 1f, 0.72f * side * Mathf.Min(1f, fade));
             }
             return Color.clear;
         }

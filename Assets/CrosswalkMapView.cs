@@ -12,7 +12,7 @@ using UnityEngine.UI;
 ///   표시 위치 = 사용자 월드 위치 + (동쪽, 북쪽) m. ArcGIS 월드는 +X가 동쪽, +Z가 북쪽이다(CrosswalkMapProbe.HeadingOf와 같은 기준).
 ///   GPS가 6~12m 틀릴 수 있어서 화면의 표시와 실제 횡단보도가 그만큼 어긋날 수 있다. 그걸 눈으로 보려고 만든다.
 /// - 모양(A-28): 바닥에 눕힌 2.6m 원에 얇은 테두리 링 + 가운데 짧은 줄 5개(횡단보도 아이콘). 색으로 종류를 나눈다(초록 = 신호등 있음, 밝은 회색 = 없음, 중간 회색 = 표시만).
-///   오픈스트리트맵 점에는 건너는 방향이 없어서 줄무늬는 늘 같은 방향이다.
+///   오픈스트리트맵 점에는 건너는 방향이 없어서, 아이콘을 사용자가 보는 방향으로 돌려 줄이 늘 가로(사다리 칸)로 보이게 한다.
 /// - 머티리얼은 Resources 에셋(MaterialPath)을 쓴다. 셰이더를 런타임에 찾으면 폰 빌드에서 빠져 분홍색이 된다(HallwayVisualizer 참고).
 /// - 표시 중에는 화면 오른쪽 아래에 출처(© OpenStreetMap contributors)를 띄운다. ODbL 조건이다.
 /// - 성능: 사각형 최대 MaxMarkers장, 머티리얼 3개, 그림자 없음, 1초마다 위치만 바꾼다. 콜라이더는 빼서 지형 레이캐스트에 안 걸린다.
@@ -142,6 +142,8 @@ public class CrosswalkMapView : MonoBehaviour
         }
 
         float groundY = player.position.y - anchor.CurrentEyeHeight;
+        // 아이콘의 줄이 보는 방향 기준 가로로 보이게, 사용자가 보는 방향으로 돌린다 (A-28). 1초마다라 비용은 없다시피 하다
+        Quaternion facing = Quaternion.Euler(0f, CrosswalkMapProbe.HeadingOf(player.forward), 0f) * Quaternion.Euler(90f, 0f, 0f);
         keep.Clear();
         foreach (var c in found)
         {
@@ -155,6 +157,7 @@ public class CrosswalkMapView : MonoBehaviour
             }
             Vector3 pos = new Vector3(player.position.x + c.East, groundY, player.position.z + c.North);
             marker.transform.position = SnapToTerrain(pos) + Vector3.up * LiftMeters;
+            marker.transform.rotation = facing;
         }
 
         drop.Clear();
@@ -313,13 +316,13 @@ public class CrosswalkMapView : MonoBehaviour
         float ring = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.88f - aa, 0.88f, r)) * inside; // 바깥 12%가 링
         float a = Mathf.Max(0.08f * inside, 0.9f * ring);
 
-        // 가운데 줄 5개: 간격 0.25, 반폭 0.065, 높이 ±0.38
-        if (Mathf.Abs(y) <= 0.38f)
+        // 가운데 가로 줄 5개(y가 앞쪽): 간격 0.25, 반두께 0.065, 좌우 ±0.38. 표시를 보는 방향으로 돌려서 늘 가로로 보인다
+        if (Mathf.Abs(x) <= 0.38f)
         {
             for (int i = -2; i <= 2; i++)
             {
-                float dx = Mathf.Abs(x - i * 0.25f);
-                float bar = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.065f - aa * 0.5f, 0.065f + aa * 0.5f, dx));
+                float dy = Mathf.Abs(y - i * 0.25f);
+                float bar = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.065f - aa * 0.5f, 0.065f + aa * 0.5f, dy));
                 a = Mathf.Max(a, 0.9f * bar);
             }
         }

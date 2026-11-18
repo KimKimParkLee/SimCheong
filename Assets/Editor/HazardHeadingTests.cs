@@ -81,21 +81,25 @@ public class HazardHeadingTests
     [Test]
     public void CrosswalkTexture_StripesChevronsAndLine()
     {
-        Assert.That(HazardFloorView.CrosswalkPixel(-1.5f, 3f).a, Is.GreaterThan(0.6f), "가장자리 줄");
-        Assert.That(HazardFloorView.CrosswalkPixel(0f, 3f).a, Is.EqualTo(0f), "가운데는 틈(줄 6개, 틈 5개)");
+        // 줄은 걷는 방향 기준 가로: 같은 깊이(y)면 좌우 어디든 줄이고, 앞으로 가면 줄·틈이 번갈아 나온다
+        Assert.That(HazardFloorView.CrosswalkPixel(0f, 1.6f).a, Is.GreaterThan(0.6f), "첫 줄 가운데");
+        Assert.That(HazardFloorView.CrosswalkPixel(-1.4f, 1.6f).a, Is.GreaterThan(0.6f), "첫 줄 왼쪽 (가로 줄)");
+        Assert.That(HazardFloorView.CrosswalkPixel(0f, 1.98f).a, Is.EqualTo(0f), "첫 틈");
+        Assert.That(HazardFloorView.CrosswalkPixel(0f, 3f).a, Is.GreaterThan(0.6f), "가운데 줄 (5개 중 3번째)");
         Color line = HazardFloorView.CrosswalkPixel(0.5f, 1.4f);
         Assert.That(line.a, Is.GreaterThan(0.9f), "가까운 쪽 주황 선");
         Assert.That(line.r, Is.GreaterThan(line.b), "주황색");
         Assert.That(HazardFloorView.CrosswalkPixel(0f, 1.1f).a, Is.GreaterThan(0.8f), "앞 꺾쇠 꼭짓점");
         Assert.That(HazardFloorView.CrosswalkPixel(1.4f, 0.3f).a, Is.EqualTo(0f), "꺾쇠 밖은 투명");
-        Assert.That(HazardFloorView.CrosswalkPixel(-1.5f, 4.59f).a, Is.LessThan(0.1f), "먼 끝은 흐리게");
+        Assert.That(HazardFloorView.CrosswalkPixel(0f, 4.59f).a, Is.LessThan(0.4f), "먼 끝 줄은 흐리게");
     }
 
     [Test]
     public void MapCrosswalkIcon_RingAndBars()
     {
         Assert.That(CrosswalkMapView.IconAlpha(0f, 0f), Is.EqualTo(0.9f).Within(0.01f), "가운데 줄");
-        Assert.That(CrosswalkMapView.IconAlpha(0.125f, 0f), Is.LessThan(0.15f), "줄 사이는 옅게");
+        Assert.That(CrosswalkMapView.IconAlpha(0.3f, 0f), Is.EqualTo(0.9f).Within(0.01f), "가로 줄이라 옆으로 가도 줄");
+        Assert.That(CrosswalkMapView.IconAlpha(0f, 0.125f), Is.LessThan(0.15f), "앞뒤로 줄 사이는 옅게");
         Assert.That(CrosswalkMapView.IconAlpha(0.95f, 0f), Is.GreaterThan(0.8f), "테두리 링");
         Assert.That(CrosswalkMapView.IconAlpha(0.6f, 0.6f), Is.LessThan(0.15f), "링 안쪽 빈 곳은 옅게");
         Assert.That(CrosswalkMapView.IconAlpha(1.2f, 0f), Is.EqualTo(0f).Within(1e-4f), "원 밖은 투명");
