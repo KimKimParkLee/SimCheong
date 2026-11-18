@@ -49,6 +49,7 @@ public class HazardFloorView : MonoBehaviour
 
     [Header("3D 모델 (C-34) - 폰에서 FPS가 떨어지면 Use Models를 끈다")]
     [SerializeField] private bool useModels = true;
+    [SerializeField] private bool codeBuiltModels = true; // A-27: 사람·차·트럭·자전거·킥보드·볼라드를 코드로 만든 모델(HazardModelFactory)로. 끄면 아래 목록·마네킹을 쓴다
     [SerializeField] private List<LabelModel> models = new List<LabelModel>();
     [SerializeField, Min(0)] private int maxModels = 6; // 동시에 세우는 모델 수 상한 (넘으면 원과 라벨만)
     [SerializeField] private bool builtInBollard = true; // 볼라드 프리팹이 없으면 코드로 만든 단순한 모양을 쓴다
@@ -90,6 +91,8 @@ public class HazardFloorView : MonoBehaviour
         public object modelKey; // 풀에 돌려줄 때 쓰는 키 (프리팹, BuiltInBollardKey, BuiltInPersonKey)
         public float modelHeight;
         public bool modelTried; // 모델을 한 번 붙여 봤는지 (상한에 걸리면 다시 시도하지 않는다)
+        public HazardPersonPose pose; // 코드로 만든 사람 모델이면 걷는 자세 (아니면 null)
+        public Vector3 labelAnchor; // 라벨 아래 끝이 놓일 자리 (모델 머리 위)
         public float baseDiameter;
         public TextMeshPro label;
         public string lastText;
@@ -168,11 +171,46 @@ public class HazardFloorView : MonoBehaviour
         foreach (var id in toRemove) DestroyMarker(id);
     }
 
+    void OnEnable()
+    {
+        UnityEngine.Rendering.RenderPipelineManager.beginCameraRendering += OnBeginCamera;
+    }
+
     void OnDisable()
     {
+        UnityEngine.Rendering.RenderPipelineManager.beginCameraRendering -= OnBeginCamera;
         toRemove.Clear();
         toRemove.AddRange(markers.Keys);
         foreach (var id in toRemove) DestroyMarker(id);
+    }
+
+    // A-27: 라벨이 화면에서 늘 비슷한 크기로 보이게, 카메라마다 그리기 직전에 거리에 비례해 키우고 줄인다.
+    // 1인칭(가까움)과 3인칭 지도(약 20m 위)가 같은 라벨을 그려서 카메라마다 따로 맞춘다. 라벨이 몇 개뿐이라 비용은 거의 없다.
+    private const float LabelReferenceDistance = 10f; // 이 거리에서 크기 1 (세로 화각 60도 화면 높이의 약 4%)
+    private const float LabelMinScale = 0.2f;
+    private const float LabelMaxScale = 4f;
+
+    private void OnBeginCamera(UnityEngine.Rendering.ScriptableRenderContext context, Camera cam)
+    {
+        if (cam == null || markers.Count == 0) return;
+        Transform ct = cam.transform;
+        Vector3 camPos = ct.position;
+        Quaternion camRot = ct.rotation;
+        foreach (var marker in markers.Values)
+        {
+            if (marker.label == null) continue;
+            Transform lt = marker.label.transform;
+            float s = LabelScaleFor(Vector3.Distance(camPos, marker.labelAnchor));
+            lt.localScale = new Vector3(s, s, s);
+            lt.rotation = camRot; // 카메라와 같은 방향을 보면 글자가 화면에 똑바로 보인다
+            lt.position = marker.labelAnchor + Vector3.up * (labelFontSize * 0.05f * s); // 커진 만큼 올려 모델과 겹치지 않게 (글자 높이의 절반)
+        }
+    }
+
+    /// <summary>카메라에서 거리(m)에 따른 라벨 크기 배율. 거리에 비례하고 위아래 한계가 있다.</summary>
+    public static float LabelScaleFor(float distance)
+    {
+        return Mathf.Clamp(distance / LabelReferenceDistance, LabelMinScale, LabelMaxScale);
     }
 
     private Marker CreateMarker(HazardEvent e)
@@ -197,7 +235,8 @@ public class HazardFloorView : MonoBehaviour
         marker.label.color = Color.white;
         marker.label.outlineWidth = 0.25f; // 밝은 하늘·바닥 위에서도 읽히게 검정 테두리
         marker.label.outlineColor = Color.black;
-        labelObj.AddComponent<BillboardLabel>(); // 항상 카메라를 향하게
+        // 방향·크기는 카메라마다 그리기 직전에 맞춘다(OnBeginCamera). 예전 BillboardLabel은 Camera.main만 보고 크기는 고정이라
+        // 1인칭에서 가까이 오면 글자가 화면 밖까지 커졌다 (A-27)
 
         return marker;
     }
@@ -215,7 +254,8 @@ public class HazardFloorView : MonoBehaviour
         marker.disc.transform.position = marker.shownGround + Vector3.up * 0.05f; // 지면에 묻히거나 깜빡이지 않게 살짝 띄운다
         UpdateModel(marker, origin, e.Label);
         float labelY = marker.model != null ? Mathf.Max(labelHeight, marker.modelHeight + 0.4f) : labelHeight; // 모델 머리 위로
-        marker.label.transform.position = marker.shownGround + Vector3.up * labelY;
+        marker.labelAnchor = marker.shownGround + Vector3.up * labelY; // 글자 아래 끝 자리. 카메라마다 크기에 맞춰 올린다(OnBeginCamera)
+        marker.label.transform.position = marker.labelAnchor;
 
         Color color = e.Evidence == HazardEvidence.Stale ? StaleColor
                     : e.Level == HazardLevel.Imminent ? ImminentColor
@@ -285,6 +325,14 @@ public class HazardFloorView : MonoBehaviour
             Quaternion target = Quaternion.LookRotation(look.normalized, Vector3.up);
             t.rotation = Quaternion.Slerp(t.rotation, target, 1f - Mathf.Exp(-TurnSharpness * Time.deltaTime));
         }
+
+        // 코드로 만든 사람은 움직이는 빠르기에 맞춰 걷는다 (A-27)
+        if (marker.pose != null)
+        {
+            Vector3 v = marker.velocity;
+            v.y = 0f;
+            marker.pose.Step(v.magnitude, Time.deltaTime);
+        }
     }
 
     // 라벨에 맞는 모델을 풀에서 꺼내거나 새로 만든다. 맞는 모델이 없으면 원과 라벨만 쓴다.
@@ -292,7 +340,12 @@ public class HazardFloorView : MonoBehaviour
     {
         object key = null;
         LabelModel entry = null;
-        if (mannequinForPerson && string.Equals(label, DetectionLabels.Person, System.StringComparison.OrdinalIgnoreCase))
+        bool factory = codeBuiltModels && HazardModelFactory.Supports(label);
+        if (factory)
+        {
+            key = "factory_" + label.ToLowerInvariant();
+        }
+        else if (mannequinForPerson && string.Equals(label, DetectionLabels.Person, System.StringComparison.OrdinalIgnoreCase))
         {
             key = BuiltInPersonKey;
         }
@@ -315,8 +368,15 @@ public class HazardFloorView : MonoBehaviour
         }
         if (model == null)
         {
-            model = entry != null ? CreateModel(entry) : isPerson ? CreateMannequin() : CreateBuiltInBollard();
-            if (uniformColor) ApplyUniformMaterial(model);
+            if (factory)
+            {
+                model = HazardModelFactory.Create(label, GetUniformMaterial(), GetDarkPartMaterial());
+            }
+            else
+            {
+                model = entry != null ? CreateModel(entry) : isPerson ? CreateMannequin() : CreateBuiltInBollard();
+                if (uniformColor) ApplyUniformMaterial(model);
+            }
         }
 
         // 처음 보일 때는 사용자 쪽을 보게 (이전 위치·방향이 남아 있지 않게)
@@ -324,7 +384,9 @@ public class HazardFloorView : MonoBehaviour
         model.SetActive(true);
         marker.model = model;
         marker.modelKey = key;
-        marker.modelHeight = entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
+        marker.pose = model.GetComponent<HazardPersonPose>();
+        marker.modelHeight = factory ? HazardModelFactory.HeightOf(label)
+                           : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
         activeModels++;
     }
 
@@ -340,6 +402,7 @@ public class HazardFloorView : MonoBehaviour
         pool.Push(marker.model);
         marker.model = null;
         marker.modelKey = null;
+        marker.pose = null;
         activeModels--;
     }
 
@@ -394,6 +457,21 @@ public class HazardFloorView : MonoBehaviour
         AddPart(t, PrimitiveType.Capsule, new Vector3(0.215f, 1.17f, 0f), new Vector3(0.08f, 0.31f, 0.08f), c, 8f);
         AddPart(t, PrimitiveType.Sphere, new Vector3(0f, 1.6f, 0f), new Vector3(0.2f, 0.23f, 0.21f), c); // 머리
         return pivot;
+    }
+
+    // 코드로 만든 모델(A-27)이 같이 쓰는 두 머티리얼: 밝은 회색 몸체, 진회색 부분(유리·바퀴·띠)
+    private Material darkPartMaterial;
+
+    private Material GetUniformMaterial()
+    {
+        if (uniformMaterial == null) uniformMaterial = MakeColorMaterial(modelColor, "HazardModelUniform");
+        return uniformMaterial;
+    }
+
+    private Material GetDarkPartMaterial()
+    {
+        if (darkPartMaterial == null) darkPartMaterial = MakeColorMaterial(UiTheme.Raised, "HazardModelDark");
+        return darkPartMaterial;
     }
 
     // 모델의 모든 렌더러를 단색 머티리얼 하나로 바꾼다. 머티리얼을 같이 써서 그리는 비용도 조금 준다.

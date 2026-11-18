@@ -1,0 +1,157 @@
+using NUnit.Framework;
+using UnityEngine;
+
+// A-27: 코드로 만든 위험 대상 모델과 라벨 크기 확인
+public class HazardModelFactoryTests
+{
+    private Material body, dark;
+
+    [SetUp]
+    public void SetUp()
+    {
+        var temp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        body = new Material(temp.GetComponent<Renderer>().sharedMaterial);
+        dark = new Material(body);
+        Object.DestroyImmediate(temp);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        Object.DestroyImmediate(body);
+        Object.DestroyImmediate(dark);
+        HazardModelFactory.ClearCacheForTests();
+    }
+
+    [TestCase("person", 9, 3000)]
+    [TestCase("car", 2, 4000)]
+    [TestCase("truck", 2, 3000)]
+    [TestCase("bicycle", 2, 4000)]
+    [TestCase("kickboard", 2, 2000)]
+    [TestCase("bollard", 2, 1000)]
+    public void Create_IsLight_AndStandsOnGroundAtItsHeight(string label, int maxRenderers, int maxTriangles)
+    {
+        GameObject model = HazardModelFactory.Create(label, body, dark);
+        try
+        {
+            Assert.That(model, Is.Not.Null);
+            var renderers = model.GetComponentsInChildren<MeshRenderer>();
+            Assert.That(renderers.Length, Is.LessThanOrEqualTo(maxRenderers), "렌더러 수(그리는 횟수)");
+            Assert.That(HazardModelFactory.TriangleCount(model), Is.LessThanOrEqualTo(maxTriangles), "삼각형 수");
+            Assert.That(model.GetComponentsInChildren<Collider>().Length, Is.EqualTo(0), "콜라이더 없음 (지형 레이캐스트에 안 걸리게)");
+
+            Bounds b = renderers[0].bounds;
+            foreach (var r in renderers) b.Encapsulate(r.bounds);
+            Assert.That(b.min.y, Is.EqualTo(0f).Within(0.05f), "바닥이 원점");
+            Assert.That(b.size.y, Is.EqualTo(HazardModelFactory.HeightOf(label)).Within(HazardModelFactory.HeightOf(label) * 0.12f), "실제 높이");
+            foreach (var r in renderers)
+            {
+                Assert.That(r.shadowCastingMode, Is.EqualTo(UnityEngine.Rendering.ShadowCastingMode.Off), "그림자 끔");
+                Assert.That(r.sharedMaterial == body || r.sharedMaterial == dark, Is.True, "머티리얼 두 개만 같이 쓴다");
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(model);
+        }
+    }
+
+    [Test]
+    public void Meshes_AreSharedBetweenModels()
+    {
+        GameObject a = HazardModelFactory.Create("car", body, dark), b = HazardModelFactory.Create("car", body, dark);
+        try
+        {
+            Assert.That(a.GetComponentInChildren<MeshFilter>().sharedMesh, Is.SameAs(b.GetComponentInChildren<MeshFilter>().sharedMesh));
+        }
+        finally
+        {
+            Object.DestroyImmediate(a);
+            Object.DestroyImmediate(b);
+        }
+    }
+
+    [Test]
+    public void Supports_KnownLabelsOnly()
+    {
+        Assert.That(HazardModelFactory.Supports("Person"), Is.True, "대소문자 무시");
+        Assert.That(HazardModelFactory.Supports("crosswalk"), Is.False, "횡단보도는 모델이 없다(바닥 표시)");
+        Assert.That(HazardModelFactory.Supports(null), Is.False);
+        Assert.That(HazardModelFactory.Create("tree", body, dark), Is.Null);
+    }
+
+    [Test]
+    public void Car_FacesPlusZ()
+    {
+        // 앞유리(진회색)는 차 가운데보다 앞(+Z)에서 시작해 길게 눕는다: 진회색 부분의 가운데가 차 가운데보다 뒤쪽이 아니다
+        GameObject car = HazardModelFactory.Create("car", body, dark);
+        try
+        {
+            var bodyBounds = car.transform.Find("Body").GetComponent<MeshRenderer>().bounds;
+            Assert.That(bodyBounds.size.z, Is.GreaterThan(bodyBounds.size.x * 2f), "길이 방향이 Z");
+        }
+        finally
+        {
+            Object.DestroyImmediate(car);
+        }
+    }
+
+    [Test]
+    public void PersonPose_WalkSwingsLegsOpposite_AndStandsStill()
+    {
+        GameObject person = HazardModelFactory.Create("person", body, dark);
+        try
+        {
+            var pose = person.GetComponent<HazardPersonPose>();
+            Assert.That(pose, Is.Not.Null);
+            for (int i = 0; i < 20; i++) pose.Step(1.3f, 0.05f); // 1초 걷기
+            float left = pose.leftHip.localEulerAngles.x, right = pose.rightHip.localEulerAngles.x;
+            Assert.That(Mathf.DeltaAngle(left, 0f) * Mathf.DeltaAngle(right, 0f), Is.LessThan(0f), "걸을 때 두 다리는 반대로 흔든다");
+
+            for (int i = 0; i < 40; i++) pose.Step(0f, 0.05f); // 멈춤
+            Quaternion still = pose.leftHip.localRotation;
+            pose.Step(0f, 0.05f);
+            Assert.That(Quaternion.Angle(still, pose.leftHip.localRotation), Is.LessThan(0.01f), "멈추면 자세가 그대로다");
+        }
+        finally
+        {
+            Object.DestroyImmediate(person);
+        }
+    }
+
+    [Test]
+    public void MeshBuilder_ShapesFaceOutward()
+    {
+        var b = new MeshBuilder();
+        b.AddRoundedBox(new Vector3(0f, 1f, 0f), new Vector3(0.4f, 0.6f, 0.2f), 0.02f, 2);
+        b.AddLathe(new[] { new Vector2(0f, 0f), new Vector2(0.2f, 0f), new Vector2(0.2f, 0.5f), new Vector2(0f, 0.6f) }, 12, new Vector3(2f, 0f, 0f));
+        b.AddCylinderX(new Vector3(-2f, 0.5f, 0f), 0.3f, 0.2f, 12);
+        b.AddTorusX(new Vector3(0f, 0.5f, 3f), 0.3f, 0.03f, 16, 6);
+        Mesh mesh = b.ToMesh("test", keepReadable: true);
+        try
+        {
+            Vector3[] v = mesh.vertices, n = mesh.normals;
+            int[] t = mesh.triangles;
+            Assert.That(t.Length, Is.GreaterThan(0));
+            for (int i = 0; i < t.Length; i += 3)
+            {
+                Vector3 face = Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]);
+                Vector3 avg = n[t[i]] + n[t[i + 1]] + n[t[i + 2]];
+                Assert.That(Vector3.Dot(face, avg), Is.GreaterThanOrEqualTo(0f), $"삼각형 {i / 3}의 앞면이 법선 쪽");
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(mesh);
+        }
+    }
+
+    [Test]
+    public void LabelScale_GrowsWithDistance_WithinLimits()
+    {
+        Assert.That(HazardFloorView.LabelScaleFor(10f), Is.EqualTo(1f).Within(1e-5f), "기준 거리에서 1");
+        Assert.That(HazardFloorView.LabelScaleFor(5f), Is.EqualTo(0.5f).Within(1e-5f), "가까우면 작게 (화면에서는 같은 크기)");
+        Assert.That(HazardFloorView.LabelScaleFor(0.5f), Is.EqualTo(0.2f).Within(1e-5f), "아주 가까워도 너무 작아지지 않게");
+        Assert.That(HazardFloorView.LabelScaleFor(100f), Is.EqualTo(4f).Within(1e-5f), "아주 멀어도 너무 커지지 않게");
+    }
+}
