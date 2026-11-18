@@ -66,6 +66,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     [SerializeField, Min(1)] private int crosswalkEveryCycles = 2;
     private const int CrosswalkCycleOffset = 1;
     private int crosswalkRuns; // 로그를 처음 몇 번과 가끔만 남기려고 센다
+    private float lastCrosswalkBest; // 이번 주기 횡단보도 최고 conf(기준값 아래 포함). 화면 저장 파일 이름에 쓴다(A-21)
 
     [Header("A-8 캡처 시점 투영 (폰 확인 전까지 꺼 둠)")]
     [SerializeField] private bool useCapturedProjection = false;
@@ -213,7 +214,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
             else if (runCrosswalk) RunModel(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
             else modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
             crosswalkEnd = Time.realtimeSinceStartup;
-            if (runCrosswalk) LogCrosswalkRun(customEnd, crosswalkEnd);
+            if (runCrosswalk) OnCrosswalkRan(cycle);
         }
         else
         {
@@ -245,7 +246,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
                 else if (runCrosswalk) yield return RunModelAsync(cycle, ModelKeys.Crosswalk, crosswalkLabels, crosswalkConfThreshold, ModelSlot.Crosswalk);
                 else modelStatuses[ModelKeys.Crosswalk] = ModelRunStatus.Skipped;
                 crosswalkEnd = Time.realtimeSinceStartup;
-                if (runCrosswalk) LogCrosswalkRun(customEnd, crosswalkEnd);
+                if (runCrosswalk) OnCrosswalkRan(cycle);
             }
             else
             {
@@ -275,6 +276,14 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
         return cycleIndex % everyCycles == phase;
     }
 
+    // 횡단보도 모델이 돈 주기 끝. 시간 로그를 남기고, bench_save_frames 스위치가 있으면 모델 입력 화면을 저장한다(A-21).
+    // 저장 시간은 crosswalkEnd 뒤라 후처리 칸에 들어간다. 스위치가 있을 때만이라 평소 측정에는 영향이 없다.
+    private void OnCrosswalkRan(in CycleInput cycle)
+    {
+        LogCrosswalkRun(customEnd, crosswalkEnd);
+        ModelInputDump.OnCrosswalkRun(cycle.Input, ModelInputSize, lastCrosswalkBest);
+    }
+
     // A-20: 횡단보도 모델이 돈 주기에 시간과 상자 수를 남긴다. 탐지 주기가 얼마나 늘었는지 폰에서 보려고 처음 몇 번과 가끔만 남긴다.
     private void LogCrosswalkRun(float startedAt, float endedAt)
     {
@@ -290,6 +299,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
     {
         cycleStart = Time.realtimeSinceStartup;
         ranModels = false;
+        lastCrosswalkBest = 0f;
         results.Clear();
         modelStatuses.Clear();
 
@@ -390,6 +400,7 @@ public class CameraObjectDetector : MonoBehaviour, IObjectDetector
                 DetectionMapping.AppendResults(output, modelKey, labels, threshold, cycle.Scale, cycle.PadX, cycle.PadY, cycle.ImageSize.x, cycle.ImageSize.y, results,
                     out string bestLabel, out float bestConfidence, out Rect bestBounds);
                 Debug.Log(DetectionMapping.FormatBestLog(modelKey, bestLabel, bestConfidence, bestBounds, threshold));
+                if (modelKey == ModelKeys.Crosswalk) lastCrosswalkBest = bestConfidence;
             }
             catch (Exception e)
             {
