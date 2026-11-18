@@ -268,7 +268,11 @@ public class WorldTracker
             if (t.label != label) continue;
             Vector3 expected = t.position;
             float trackGate = gate;
-            if (isFastVehicle) GetVehicleGate(t, now, out expected, out trackGate);
+            if (isFastVehicle)
+            {
+                if (!HasConsistentApparentSize(t, box, range)) continue;
+                GetVehicleGate(t, now, out expected, out trackGate);
+            }
             else if (!isStatic) GetPedestrianGate(t, now, playerPos, out expected, out trackGate);
             float dist = Vector3.Distance(expected, measuredPos);
             if (dist < trackGate && dist < bestDist) { bestDist = dist; best = t; }
@@ -487,6 +491,30 @@ public class WorldTracker
                 return true;
         }
         return false;
+    }
+
+    // #220: 같은 차라면 "상자 높이 × 바닥 광선 거리"가 거의 일정하다(가까워지면 상자가 그만큼 커진다).
+    // 11/18 밤 걷기에서 한 번 본 먼 차(9~13m) 트랙에, 다음 관측의 5~8m 앞 다른 차가 붙어 3~5m를 뛰고 "다가오는 차" 위험이 됐다(car#6·#80).
+    // 한 번만 본 차는 다음 관측을 최고 속도만큼 넓게 받아서(GetVehicleGate) 위치만으로는 막을 수 없다.
+    // 11/18 낮·밤 로그의 연속 관측 38쌍(가장자리 상자 빼고)은 이 값의 비가 중앙값 0.98이었다. 1.45배를 넘은 6쌍 중 4쌍은
+    // 위치가 2.9~4.9m 뛴 것(다른 차로 옮겨 붙음)이고, 나머지 2쌍은 1.1m였다.
+    // 화면 가장자리에 걸린 상자는 잘려서 높이가 줄어드므로 보지 않는다. 상자나 거리를 모르면(테스트·옛 호출) 막지 않는다.
+    public const float MaxApparentSizeChange = 1.45f;
+    private const float BoxEdgeMargin = 0.01f;
+
+    /// <summary>이 관측이 크기로 보아 차 트랙 t와 같은 차일 수 있는지(#220).</summary>
+    public static bool HasConsistentApparentSize(WorldTrack t, Rect box, float range)
+    {
+        if (!IsUncutBox(t.lastBox) || !IsUncutBox(box) || t.lastRange <= 0f || range <= 0f) return true;
+        float ratio = box.height * range / (t.lastBox.height * t.lastRange);
+        return ratio <= MaxApparentSizeChange && ratio >= 1f / MaxApparentSizeChange;
+    }
+
+    private static bool IsUncutBox(Rect box)
+    {
+        return box.width > 0f && box.height > 0f
+            && box.xMin > BoxEdgeMargin && box.xMax < 1f - BoxEdgeMargin
+            && box.yMin > BoxEdgeMargin && box.yMax < 1f - BoxEdgeMargin;
     }
 
     // 줄지어 선 주차 차 간격(옆 칸 약 2.5m, 통로 건너편 약 3.6m)보다 조금 크게 잡는다.
