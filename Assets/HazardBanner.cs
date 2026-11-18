@@ -16,7 +16,7 @@ using UnityEngine.UI;
 /// 색만으로 구분하지 않도록 "주의/위험" 글자를 같이 쓴다 (C-2 원칙 3).
 ///
 /// 모양 (C-31): 화면 위에 떠 있는 둥근 모서리 카드 + 옅은 그림자 + 왼쪽 동그란 배지. 이미지(둥근 사각형·원·화살표·체크)는
-/// 파일 없이 처음 한 번 코드로 만들어 모든 배너가 같이 쓴다. 9-slice라 크기가 바뀌어도 모서리가 찌그러지지 않는다.
+/// 파일 없이 처음 한 번 코드로 만든다(UiSprites). 9-slice라 크기가 바뀌어도 모서리가 찌그러지지 않는다.
 /// 색이 바뀔 때는 0.2초 동안 부드럽게 바뀐다.
 ///
 /// Canvas 아래 빈 오브젝트에 붙이면 배경과 글씨를 스스로 만든다. Canvas Scaler 기준 해상도(1080×2400) 단위로
@@ -361,89 +361,24 @@ public class HazardBanner : MonoBehaviour
         return text;
     }
 
-    // 둥근 사각형(카드)·흐린 둥근 사각형(그림자)·원(배지)·화살표·체크를 한 번만 만든다. 모두 64~128px 흰색이라 메모리는 무시할 만하다.
+    // 둥근 사각형(카드)·흐린 둥근 사각형(그림자)·원(배지)·화살표·체크. UiSprites가 한 번만 만들어 캐시한다 (C-33에서 공용으로 옮김).
     private static void EnsureSprites()
     {
         if (roundedSprite != null) return;
-        roundedSprite = MakeRoundedRect(128, 40f, 0f);
-        shadowSprite = MakeRoundedRect(128, 40f, 14f);
-        circleSprite = MakeRoundedRect(128, 64f, 0f, sliced: false);
+        roundedSprite = UiSprites.RoundedRect(128, 40f);
+        shadowSprite = UiSprites.RoundedRect(128, 40f, 14f);
+        circleSprite = UiSprites.Circle(128);
         // 화살표: 위를 가리키는 줄기 + 꺾쇠 머리 (64px 기준 좌표, 아래가 0)
-        arrowSprite = MakeStrokes(64, 7f, new[]
+        arrowSprite = UiSprites.Strokes("arrow", 64, 7f, new[]
         {
             new Vector4(32f, 10f, 32f, 52f),
             new Vector4(32f, 54f, 15f, 37f),
             new Vector4(32f, 54f, 49f, 37f),
         });
-        checkSprite = MakeStrokes(64, 7f, new[]
+        checkSprite = UiSprites.Strokes("check", 64, 7f, new[]
         {
             new Vector4(14f, 33f, 27f, 20f),
             new Vector4(27f, 20f, 51f, 45f),
         });
-    }
-
-    // 가장자리를 1px 부드럽게(softness 0) 또는 softness px만큼 흐리게 칠한 흰 둥근 사각형
-    private static Sprite MakeRoundedRect(int size, float radius, float softness, bool sliced = true)
-    {
-        var tex = NewTexture(size);
-        var pixels = new Color32[size * size];
-        float half = size * 0.5f;
-        float inner = half - softness; // 흐림 영역만큼 안쪽에 실제 사각형을 둔다
-        float r = Mathf.Min(radius, inner);
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
-            {
-                float px = Mathf.Abs(x + 0.5f - half) - (inner - r);
-                float py = Mathf.Abs(y + 0.5f - half) - (inner - r);
-                float outside = new Vector2(Mathf.Max(px, 0f), Mathf.Max(py, 0f)).magnitude + Mathf.Min(Mathf.Max(px, py), 0f) - r;
-                float a = softness > 0f ? 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((outside + 1f) / softness)) : Mathf.Clamp01(0.5f - outside);
-                pixels[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255f));
-            }
-        }
-        tex.SetPixels32(pixels);
-        tex.Apply(false, true); // GPU로 올리고 CPU 사본은 버린다
-        float border = sliced ? radius + softness : 0f;
-        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect,
-            new Vector4(border, border, border, border));
-    }
-
-    // 둥근 끝을 가진 선분들(x1, y1, x2, y2)로 그린 흰 아이콘
-    private static Sprite MakeStrokes(int size, float thickness, Vector4[] strokes)
-    {
-        var tex = NewTexture(size);
-        var pixels = new Color32[size * size];
-        float halfT = thickness * 0.5f;
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
-            {
-                var p = new Vector2(x + 0.5f, y + 0.5f);
-                float d = float.MaxValue;
-                foreach (var s in strokes) d = Mathf.Min(d, DistanceToSegment(p, new Vector2(s.x, s.y), new Vector2(s.z, s.w)));
-                float a = Mathf.Clamp01(halfT + 0.5f - d);
-                pixels[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255f));
-            }
-        }
-        tex.SetPixels32(pixels);
-        tex.Apply(false, true);
-        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
-    }
-
-    private static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
-    {
-        Vector2 ab = b - a;
-        float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude);
-        return Vector2.Distance(p, a + ab * t);
-    }
-
-    private static Texture2D NewTexture(int size)
-    {
-        return new Texture2D(size, size, TextureFormat.RGBA32, false)
-        {
-            wrapMode = TextureWrapMode.Clamp,
-            filterMode = FilterMode.Bilinear,
-            name = "HazardBannerGenerated",
-        };
     }
 }
