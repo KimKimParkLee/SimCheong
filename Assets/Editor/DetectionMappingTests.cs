@@ -174,10 +174,14 @@ public class DetectionMappingTests
     public void FormatBestLog_ShowsBoxSizeAndFullFrameDrop()
     {
         string dropped = DetectionMapping.FormatBestLog(ModelKeys.Custom, DetectionLabels.Stairs, 0.823f, new Rect(0f, 0.01f, 1f, 0.99f), 0.7f);
-        Assert.That(dropped, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 (threshold=0.7) 꽉 찬 계단이라 거름"));
+        Assert.That(dropped, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.823 상자 1.00x0.99 아래 끝 1.00 (threshold=0.7) 꽉 찬 계단이라 거름"));
 
         string kept = DetectionMapping.FormatBestLog(ModelKeys.Custom, DetectionLabels.Stairs, 0.75f, new Rect(0f, 0.5f, 1f, 0.5f), 0.7f);
-        Assert.That(kept, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.750 상자 1.00x0.50 (threshold=0.7)"));
+        Assert.That(kept, Is.EqualTo("[custom] 프레임 최고conf: stairs=0.750 상자 1.00x0.50 아래 끝 1.00 (threshold=0.7)"));
+
+        // A-20: 횡단보도는 아래 끝으로 B의 "아래 잘림"(0.97 이상 버림)에 걸렸는지 걷기 로그에서 본다
+        string crosswalk = DetectionMapping.FormatBestLog(ModelKeys.Crosswalk, DetectionLabels.Crosswalk, 0.724f, Rect.MinMaxRect(0.02f, 0.2f, 0.99f, 0.95f), 0.4f);
+        Assert.That(crosswalk, Is.EqualTo("[crosswalk] 프레임 최고conf: crosswalk=0.724 상자 0.97x0.75 아래 끝 0.95 (threshold=0.4)"));
 
         string noBox = DetectionMapping.FormatBestLog(ModelKeys.Stock, null, 0f, default, 0.5f);
         Assert.That(noBox, Is.EqualTo("[stock] 프레임 최고conf: =0.000 (threshold=0.5)"));

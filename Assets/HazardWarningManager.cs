@@ -130,7 +130,20 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         sb.Append($" 관측 {track.hitCount}번 이력 {track.positionHistory.Count}개 이동 {historyMove:F1}m");
         sb.Append($" 위치-측정 {HorizontalDistance(track.position, track.lastMeasuredPosition):F1}m 마지막 관측 {now - track.lastUpdateTime:F1}초 전");
         if (WorldTracker.IsFastVehicle(track.label)) AppendVehicleEvidence(sb, track, now);
+        sb.Append(FormatLastDetection(track));
         return sb.ToString();
+    }
+
+    // 예: " | 마지막 탐지 conf 0.52 상자 x0.31~0.74 y0.40~0.62 광선 3.1m"
+    /// <summary>
+    /// 트랙의 마지막 관측 탐지 값(#205). 11/18 걷기에서 그 자리에 없는 사람·난간 기둥이 위험이 됐는데, 로그에 프레임 최고 신뢰도만 있어서
+    /// 위험이 된 탐지가 낮은 신뢰도였는지 몰랐다. 상자를 모르는 트랙(테스트·가짜 이벤트)은 빈 문자열이다.
+    /// </summary>
+    public static string FormatLastDetection(WorldTrack track)
+    {
+        if (track == null || track.lastBox.width <= 0f || track.lastBox.height <= 0f) return "";
+        Rect b = track.lastBox;
+        return $" | 마지막 탐지 conf {track.lastConfidence:F2} 상자 x{b.xMin:F2}~{b.xMax:F2} y{b.yMin:F2}~{b.yMax:F2} 광선 {track.lastRange:F1}m";
     }
 
     // #145: 차가 왜 "다가옴"이 됐는지 보려고 판정에 쓰인 값을 남긴다(11/15 걷기에서 주차장 오탐 7번이 남았는데 관측별 기록이 없었다).

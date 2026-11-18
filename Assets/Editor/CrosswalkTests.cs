@@ -318,6 +318,59 @@ public class CrosswalkTests
         Assert.AreEqual("[B 횡단보도] crosswalk#41 관측 2번 Confirmed 거리 7.5m(측정 7.9m) 앞 7.5 옆 0.8m", line);
     }
 
+    // ---------- #205: 다가가면 배치, 마지막 탐지 값 ----------
+
+    [Test]
+    public void OnlyConfirmedUnplacedCrosswalkIsPlacedWithoutSighting()
+    {
+        WorldTrack crosswalk = ConfirmedTrack(DetectionLabels.Crosswalk, new Vector3(0f, 0f, 4f));
+        Assert.IsTrue(OnDeviceDetector.NeedsPlacementWithoutObservation(crosswalk));
+
+        crosswalk.visualsSpawned = true;
+        Assert.IsFalse(OnDeviceDetector.NeedsPlacementWithoutObservation(crosswalk), "이미 배치됐다.");
+
+        WorldTrack tentative = ConfirmedTrack(DetectionLabels.Crosswalk, new Vector3(0f, 0f, 4f));
+        tentative.state = WorldTrackState.Tentative;
+        Assert.IsFalse(OnDeviceDetector.NeedsPlacementWithoutObservation(tentative), "두 번 연속 보기 전이다.");
+
+        Assert.IsFalse(OnDeviceDetector.NeedsPlacementWithoutObservation(ConfirmedTrack(DetectionLabels.Bollard, new Vector3(0f, 0f, 4f))),
+            "다른 라벨은 예전처럼 관측 때만 배치한다.");
+    }
+
+    [Test]
+    public void TrackKeepsLastDetectionConfidenceBoxAndRange()
+    {
+        var processor = new DetectionFrameProcessor(tracker, (in DetectionFrame f, Vector2 p, out Vector3 hit, out float d) =>
+        {
+            d = 3.1f;
+            hit = new Vector3(p.x, 0f, d);
+            return true;
+        });
+        var bounds = new Rect(0.4f, 0.5f, 0.1f, 0.3f);
+
+        Process(processor, new DetectionResult(ModelKeys.Custom, 1, DetectionLabels.Bollard, 0.52f, bounds));
+
+        WorldTrack track = tracker.GetAllTracks().Single();
+        Assert.AreEqual(0.52f, track.lastConfidence, 0.0001f);
+        Assert.AreEqual(bounds, track.lastBox);
+        Assert.AreEqual(3.1f, track.lastRange, 0.0001f);
+        Assert.AreEqual(" | 마지막 탐지 conf 0.52 상자 x0.40~0.50 y0.50~0.80 광선 3.1m", HazardWarningManager.FormatLastDetection(track));
+    }
+
+    [Test]
+    public void ImminentStartLineEndsWithLastDetectionForAnyLabel()
+    {
+        WorldTrack person = ConfirmedTrack(DetectionLabels.Person, new Vector3(0f, 0f, 3f));
+        person.lastConfidence = 0.41f;
+        person.lastBox = new Rect(0.2f, 0.3f, 0.1f, 0.4f);
+        person.lastRange = 3f;
+
+        string line = HazardWarningManager.FormatImminentStart(Event(DetectionLabels.Person, HazardChange.Raised, HazardLevel.Imminent), person, now);
+
+        StringAssert.EndsWith("| 마지막 탐지 conf 0.41 상자 x0.20~0.30 y0.30~0.70 광선 3.0m", line);
+        Assert.AreEqual("", HazardWarningManager.FormatLastDetection(ConfirmedTrack(DetectionLabels.Person, Vector3.zero)), "상자를 모르면 남기지 않는다.");
+    }
+
     // ---------- 가짜 탐지기 ----------
 
     // 실제 탐지기처럼 4주기에 한 번(1·5·9…번째) 돌고, 쉰 차례에는 횡단보도 결과가 없다. 기본은 모델 없음이다.
