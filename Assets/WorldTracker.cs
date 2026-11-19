@@ -270,7 +270,10 @@ public class WorldTracker
             float trackGate = gate;
             if (isFastVehicle)
             {
-                if (!HasConsistentApparentSize(t, box, range)) continue;
+                // #220 크기 검사는 다른 차로 "옮겨 붙는" 먼 관측만 막는다. 기본 거리 안의 같은 자리 관측까지 막으면
+                // 가려지거나 상자가 흔들릴 때 같은 자리에 새 트랙이 생겨 차가 두 대로 보인다(11/19 찬빈 걷기 영상).
+                if (HorizontalDistance(t.lastMeasuredPosition, measuredPos) > dynamicGating
+                    && !HasConsistentApparentSize(t, box, range)) continue;
                 GetVehicleGate(t, now, out expected, out trackGate);
             }
             else if (!isStatic) GetPedestrianGate(t, now, playerPos, out expected, out trackGate);

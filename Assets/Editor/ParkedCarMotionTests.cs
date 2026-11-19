@@ -49,6 +49,26 @@ public class ParkedCarMotionTests
         Assert.That(far.velocity.magnitude, Is.LessThan(0.01f), "먼 차 트랙은 뛰지 않는다");
     }
 
+    // 11/19 찬빈 걷기 영상: 같은 8m 자리에 차 모델이 두 대 겹쳐 나왔다("자동차 8m" 두 개).
+    // 같은 차라도 가려지거나 상자가 흔들리면 상자 높이 × 거리가 1.45배를 넘을 수 있다. 위치가 기본 거리(1.2m) 안이면
+    // 옮겨 붙은 게 아니라 같은 자리이므로 크기로 막지 않는다. 막으면 같은 자리에 새 트랙(분신)이 생긴다.
+    [Test]
+    public void SameSpotWithChangedBoxSizeStaysOneTrack()
+    {
+        WorldTrack parked = null;
+        for (int i = 0; i < 4; i++)
+        {
+            parked = tracker.Update(DetectionLabels.Car, new Vector3(0.2f, 0f, 8f), false, player.position, 0f, Rect.MinMaxRect(0.4f, 0.5f, 0.6f, 0.6f), 8f).track;
+            now += 0.3f;
+        }
+        // 같은 자리, 상자 높이만 0.1 → 0.17 (1.7배)
+        var (same, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(0.4f, 0f, 8.3f), false, player.position, 0f, Rect.MinMaxRect(0.38f, 0.46f, 0.62f, 0.63f), 8.3f);
+
+        Assert.IsFalse(isNew, "같은 자리 관측은 새 트랙(분신)을 만들지 않는다");
+        Assert.AreSame(parked, same);
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+    }
+
     // 같은 차가 다가오면 상자가 거리에 반비례해 커지므로 그대로 한 트랙이다.
     [Test]
     public void SameCarComingCloserKeepsOneTrack()
