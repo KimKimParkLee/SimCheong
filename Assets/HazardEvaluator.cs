@@ -201,6 +201,23 @@ public static class HazardEvaluator
         return ratio <= MaxSpanSizeChange && ratio >= 1f / MaxSpanSizeChange;
     }
 
+    /// <summary>
+    /// 11/20(우선순위 6, 11/18 낮 "먼 사람을 5m로" 1~3번): 마지막 관측의 상자에 비해 바닥 광선 거리가 너무 짧은 사람인지.
+    /// 사람은 키가 비슷해서 "상자 높이 × 광선 거리"가 거의 일정하다. 11/18 밤·11/19 로그의 사람 위험 시작 17번 중 15번이 0.96~1.6(중앙값 약 1.2)이었다.
+    /// 먼 곳은 광선이 거의 수평이라 바닥 높이가 조금만 달라도 거리가 크게 짧아진다(차 car#61과 같다). 15m 어른을 5m로 잡으면 약 0.4다.
+    /// 키 작은 사람을 놓치지 않게 기준을 낮게 둔다. 거리가 맞으면 어린이(1.1m) 약 0.8, 걸음마 아이(0.85m) 약 0.6이다.
+    /// HazardEventPublisher는 이런 사람으로 위험을 새로 시작하지 않고 주의로 알린다(이미 위험이면 유지).
+    /// 정답을 아는 낮은 값 사례가 아직 없다(11/19 12:57 person#18 0.65·#21 0.72는 무엇인지 확인 못 함). 걷기 로그로 기준을 다시 본다.
+    /// 잘린 상자(가까운 사람의 발·머리가 화면 밖)와 상자를 모르는 관측은 보지 않는다.
+    /// </summary>
+    public static bool PersonLooksFartherThanMeasured(WorldTrack track)
+    {
+        if (track.label != DetectionLabels.Person || !IsUncutBox(track.lastBox) || track.lastRange <= 0f) return false;
+        return track.lastBox.height * track.lastRange < MinPersonSizeRange;
+    }
+
+    public const float MinPersonSizeRange = 0.5f;
+
     // 화면 가장자리에 걸리지 않은 상자(WorldTracker.HasConsistentApparentSize와 같은 기준).
     private static bool IsUncutBox(Rect box)
     {

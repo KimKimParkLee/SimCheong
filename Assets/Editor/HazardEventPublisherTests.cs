@@ -802,6 +802,45 @@ public class HazardEventPublisherTests
         Assert.That(Vector3.Angle(publisher.HallwayForward, player.rotation * Vector3.forward), Is.LessThan(1f));
     }
 
+    // 우선순위 6(먼 사람을 5m로): 상자 높이 × 광선 거리가 0.5보다 작은 사람은 너무 가깝게 잡힌 것이라 위험을 새로 시작하지 않는다.
+    // 4m에 상자 높이 0.08(약 0.3)은 15m쯤 먼 어른이다. 거리가 맞으면 어른 약 1.2, 어린이 약 0.8이다.
+    [TestCase(0.08f, HazardLevel.Caution)]
+    [TestCase(0.20f, HazardLevel.Imminent)]
+    [TestCase(0.30f, HazardLevel.Imminent)]
+    public void PersonTooSmallForRangeStartsOnlyCaution(float boxHeight, HazardLevel expected)
+    {
+        WorldTrack track = AddTrack("person", new Vector3(0.2f, 0f, 4f));
+        track.stillFrameCount = 3;
+        track.lastBox = new Rect(0.45f, 0.4f, 0.06f, boxHeight);
+        track.lastRange = 4f;
+
+        Tick();
+
+        Assert.AreEqual(expected, events.Single().Level);
+    }
+
+    // 잘린 상자(가까운 사람의 머리·발이 화면 밖)와 이미 위험이던 사람은 그대로다.
+    [Test]
+    public void PersonSizeCheckSkipsCutBoxAndKeepsImminent()
+    {
+        WorldTrack cut = AddTrack("person", new Vector3(0.2f, 0f, 4f));
+        cut.stillFrameCount = 3;
+        cut.lastBox = Rect.MinMaxRect(0.4f, 0.9f, 0.5f, 1f);
+        cut.lastRange = 4f;
+
+        WorldTrack seen = AddTrack("person", new Vector3(-0.3f, 0f, 3f));
+        seen.stillFrameCount = 3;
+        seen.lastBox = new Rect(0.3f, 0.3f, 0.1f, 0.4f);
+        seen.lastRange = 3f;
+        Tick();
+        seen.lastBox = new Rect(0.3f, 0.3f, 0.1f, 0.1f); // 위험이 된 뒤 작은 상자 관측
+        now += FrameTime;
+        Tick();
+
+        Assert.That(events.Where(e => e.TrackId == cut.id).Select(e => e.Level), Is.All.EqualTo(HazardLevel.Imminent));
+        Assert.That(events.Where(e => e.TrackId == seen.id).Select(e => e.Level), Is.All.EqualTo(HazardLevel.Imminent));
+    }
+
     // 1.3m/s로 +Z를 seconds초 걸으며 프레임마다 판정한다(트랙 없음).
     private void WalkForward(float seconds)
     {
