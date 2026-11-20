@@ -53,6 +53,8 @@ public class DetectionFrameProcessor
         public int TooNear;
         public int Accepted; // 모든 기준을 지나 트래커에 넣음
         public float LastAcceptedDistance; // 마지막으로 넣은 관측의 거리(m)
+        public float MaxCameraTurn; // #229: 프레임마다 잰 폰 회전(CameraTurnMeter) 중 가장 큰 값(도)
+        public int FastTurnFrames; // #229: 폰 회전이 WorldTracker.FastTurnDegrees를 넘은 프레임 수. 걸을 때 흔들림이 기준에 걸리는지 본다
     }
 
     private StageCounts counts;
@@ -62,6 +64,7 @@ public class DetectionFrameProcessor
     private readonly Action<WorldTrack> onObserved;
     private readonly List<Vector3> hits = new List<Vector3>();
     private readonly List<float> distances = new List<float>();
+    private readonly CameraTurnMeter turnMeter = new CameraTurnMeter();
 
     public DetectionFrameProcessor(WorldTracker tracker, GroundRaycast raycast, Action<WorldTrack> onObserved = null)
     {
@@ -104,6 +107,11 @@ public class DetectionFrameProcessor
     /// <summary>frame.Results는 OnFrame 안에서만 유효하므로 저장하지 않고 이 호출 안에서 모두 처리한다.</summary>
     public void Process(in DetectionFrame frame, Vector3 playerPosition)
     {
+        // #229: 이 프레임을 찍기 전 잠깐 동안 폰이 얼마나 돌았는지. 결과가 없는 프레임도 회전 기록에는 넣는다.
+        // 캡처 시점 카메라를 모르면(테스트·예전 경로) 0으로 둬서 예전처럼 판정한다.
+        float cameraTurn = frame.Projection.HasValue ? turnMeter.Record(frame.CapturedAtSeconds, frame.Projection.Value.rotation) : 0f;
+        counts.MaxCameraTurn = Mathf.Max(counts.MaxCameraTurn, cameraTurn);
+        if (cameraTurn > WorldTracker.FastTurnDegrees) counts.FastTurnFrames++;
         if (frame.Results == null || frame.ImageSize.x <= 0 || frame.ImageSize.y <= 0) return;
 
         // 결과는 캡처 시점의 위치다. 탐지에 걸린 시간만큼 추적기가 움직이는 물체를 앞당겨 쓴다(#143).
@@ -138,7 +146,7 @@ public class DetectionFrameProcessor
             if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
 
             var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
-                result.Bounds, counts.LastAcceptedDistance, result.Confidence);
+                result.Bounds, counts.LastAcceptedDistance, result.Confidence, cameraTurn);
             onObserved?.Invoke(track);
         }
     }
@@ -235,5 +243,50 @@ public class DetectionFrameProcessor
             if (rank == targetRank) return i;
         }
         return 0;
+    }
+}
+
+/// <summary>
+/// #229: 탐지 프레임을 찍을 때 폰이 빨리 돌고 있었는지 잰다. 캡처 시각과 그때의 카메라 회전을 차례로 넣으면,
+/// 이 프레임 전 WindowSeconds 안에 찍은 프레임들과 카메라 정면 방향이 가장 크게 다른 각도(도)를 돌려준다.
+///
+/// 11/19 12:58 캠퍼스 테스트에서 안내가 시작되자마자 제자리에서 약 4초에 207°(평균 초당 약 50°)를 돌았는데,
+/// 그 사이 길 건너·길가 주차 차로 "다가오는 차" 위험이 4번 시작됐다(car#7~#10).
+///   - 돌 때는 탐지마다 화면에 보이는 차가 바뀌어서, 줄지어 선 주차 차 중 먼 차 → 가까운 차가 한 트랙에 이어졌다.
+///   - 새로 들어오는 차는 화면 가장자리에 잘린 상자라 크기 검사(#220)를 건너뛴다.
+///   - 8~15m 차는 상자 아래 끝이 화면 높이의 2~4%만 달라져도 거리가 3~5m 바뀐다.
+/// 걸을 때 폰 흔들림은 같은 날 저장된 화면(약 1.2초 간격) 사이 이동으로 재면 90%가 초당 13° 이하였다. 0.7초로 치면 약 9°다.
+/// 0.3초 단위의 순간 흔들림은 재지 못했으니 다음 걷기 로그(관측마다 "폰 회전")로 기준을 확인한다.
+/// 위아래로 숙이는 것도 바닥 거리를 바꾸므로 좌우만이 아니라 정면 방향 전체의 각도로 잰다.
+/// </summary>
+public class CameraTurnMeter
+{
+    public const float WindowSeconds = 0.7f; // 0.3초 간격이면 앞 프레임 두 개, 느린 폰(약 0.45초)이면 한 개를 본다
+    private const int Capacity = 16;
+
+    private readonly double[] times = new double[Capacity];
+    private readonly Vector3[] forwards = new Vector3[Capacity];
+    private int count;
+    private int next;
+
+    /// <summary>이 프레임을 기록하고, 직전 WindowSeconds 안의 프레임들과 정면 방향이 가장 크게 다른 각도(도)를 돌려준다.</summary>
+    public float Record(double capturedAtSeconds, Quaternion rotation)
+    {
+        Vector3 forward = rotation * Vector3.forward;
+        float turn = 0f;
+        for (int i = 1; i <= count; i++)
+        {
+            int k = (next - i + Capacity) % Capacity;
+            double age = capturedAtSeconds - times[k];
+            if (age > WindowSeconds) break; // 최근 것부터 보므로 여기서부터는 모두 더 오래됐다
+            if (age < 0.0) continue;
+            turn = Mathf.Max(turn, Vector3.Angle(forwards[k], forward));
+        }
+
+        times[next] = capturedAtSeconds;
+        forwards[next] = forward;
+        next = (next + 1) % Capacity;
+        count = Mathf.Min(count + 1, Capacity);
+        return turn;
     }
 }

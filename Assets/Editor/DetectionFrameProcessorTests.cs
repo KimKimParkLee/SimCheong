@@ -271,6 +271,29 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(1, tracker.GetAllTracks().Count);
     }
 
+    // #229: 프레임의 캡처 시점 카메라 회전으로 폰이 돈 각도를 재서 차 관측마다 남긴다. 결과가 없는 프레임도 회전 기록에 들어간다.
+    [Test]
+    public void CameraTurnIsRecordedPerVehicleObservation()
+    {
+        var empty = new DetectionResult[0];
+        var car = new[] { Stock(DetectionLabels.Car, new Rect(0.4f, 0.4f, 0.2f, 0.2f)) };
+        processor.Process(TurnedFrame(0.0, 0f, empty), Vector3.zero);
+        processor.Process(TurnedFrame(0.3, 3f, car), Vector3.zero); // 걸을 때 흔들림 정도
+        processor.Process(TurnedFrame(0.6, 25f, car), Vector3.zero); // 0.6초에 25° — 빨리 돈다
+
+        WorldTrack track = tracker.GetAllTracks()[0];
+        Assert.AreEqual(2, track.measuredHistoryTurns.Count);
+        Assert.AreEqual(3f, track.measuredHistoryTurns[0], 0.01f);
+        Assert.AreEqual(25f, track.measuredHistoryTurns[1], 0.01f);
+        Assert.AreEqual(0, WorldTracker.SteadyObservationCount(track));
+    }
+
+    private static DetectionFrame TurnedFrame(double capturedAt, float yaw, DetectionResult[] results)
+    {
+        var projection = new CameraProjection(Vector3.up, Quaternion.Euler(0f, yaw, 0f), Matrix4x4.identity, null, legacyViewport: true);
+        return new DetectionFrame(1, capturedAt, capturedAt + 0.1, PortraitImage, DetectionStatus.Success, results, new Dictionary<string, ModelRunStatus>(), projection);
+    }
+
     private void EnqueueDistances(params float[] distances)
     {
         foreach (float distance in distances) rayDistances.Enqueue(distance);
