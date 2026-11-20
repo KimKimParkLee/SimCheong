@@ -108,6 +108,8 @@ public static class HazardEvaluator
         velocity.y = 0f;
         if (IsFastLoneVehicleOnSecondSighting(track, playerPos)) return true;
         if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
+        // #229: 아래 속도·이동은 모두 폰이 빨리 돌지 않을 때 찍은 관측끼리만 본다. 돌 때 관측이 섞이면 주의로만 알린다.
+        if (WorldTracker.SteadyObservationCount(track) < MinVehicleApproachHits) return false;
         if (track.motionContradicted || track.rawVelocityCount < 2) return false;
         if (WorldTracker.IsNearParkedSpot(track)) return false; // 멈췄던 차는 주차 자리에서 3m 벗어나야 움직임을 믿는다
         if (!MovedBeyondNoise(track, playerPos)) return false;
@@ -128,13 +130,15 @@ public static class HazardEvaluator
     // 흔들림은 오가므로 구간 전체로 보면 거의 안 움직인다. 그래서 그 구간에서 흔들림의 2배보다 많이 움직이고,
     // 구간 평균 속도도 MinVehicleApproachSpeed 이상이어야 한다. 다가오는 차는 관측 3번(0.3초 간격이면 0.6초)에 5m/s면 3m를 가서 늦어지지 않는다.
     // 구간 길이는 따로 보지 않는다. 탐지가 빠른 폰(0.2초 간격)에서 빠른 차를 한 관측 늦게 잡게 된다.
+    // #229: 구간은 폰이 빨리 돌지 않을 때 찍은 마지막 관측들(WorldTracker.SteadyObservationCount)이다.
     private static bool MovedBeyondNoise(WorldTrack track, Vector3 playerPos)
     {
         int n = track.measuredHistory.Count;
-        if (n < 2) return false;
-        float span = track.measuredHistoryTimes[n - 1] - track.measuredHistoryTimes[0];
+        int first = n - Mathf.Min(n, WorldTracker.SteadyObservationCount(track));
+        if (n - first < 2) return false;
+        float span = track.measuredHistoryTimes[n - 1] - track.measuredHistoryTimes[first];
         if (span < 0.001f) return false;
-        Vector3 oldest = track.measuredHistory[0];
+        Vector3 oldest = track.measuredHistory[first];
         Vector3 newest = track.measuredHistory[n - 1];
         float moved = HorizontalDistance(oldest, newest);
         if (moved / span < MinVehicleApproachSpeed) return false;
@@ -148,6 +152,8 @@ public static class HazardEvaluator
         if (track.hitCount != 2 || track.rawVelocityCount < 1 || track.startedNearOtherVehicle) return false;
         if (track.motionContradicted || WorldTracker.IsNearParkedSpot(track)) return false;
         if (track.measuredHistory.Count < 2) return false;
+        // #229: 두 관측 모두 폰이 빨리 돌지 않을 때 찍었어야 한다. car#7(11/19)은 돌면서 본 두 관측이 4m 차이 나서 이 예외로 위험이 됐다.
+        if (WorldTracker.SteadyObservationCount(track) < 2) return false;
         Vector3 raw = track.lastRawVelocity;
         raw.y = 0f;
         if (raw.magnitude < FastVehicleTwoHitSpeed) return false;

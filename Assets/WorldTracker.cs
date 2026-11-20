@@ -74,6 +74,8 @@ public class WorldTrack
     // 위치만으로는 가를 수 없었다. [B 위험 시작]에 같이 남긴다(판정에는 아직 안 쓴다).
     public readonly List<Rect> measuredHistoryBoxes = new List<Rect>();
     public readonly List<float> measuredHistoryRanges = new List<float>();
+    // #229: 위 관측마다, 그 프레임을 찍기 전 잠깐 동안 폰이 돈 각도(도, CameraTurnMeter). 모르면 0이다.
+    public readonly List<float> measuredHistoryTurns = new List<float>();
 
     // #205: 마지막 관측의 탐지 신뢰도·상자(화면 비율)·바닥 광선 거리(m). 모든 라벨에 남긴다.
     // 11/18 걷기에서 사람·볼라드 오탐이 많았는데, 로그는 프레임 최고 신뢰도만 있어서 위험이 된 탐지의 신뢰도를 몰랐다.
@@ -253,7 +255,8 @@ public class WorldTracker
     /// <param name="box">탐지 상자(화면 비율). 차량 관측 기록에만 남긴다(#145).</param>
     /// <param name="range">바닥 광선 거리(m). 차량 관측 기록에만 남긴다(#145).</param>
     /// <param name="confidence">탐지 신뢰도. 마지막 관측 값으로만 남긴다(#205).</param>
-    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f, Rect box = default, float range = 0f, float confidence = 0f)
+    /// <param name="cameraTurn">이 프레임을 찍기 전 잠깐 동안 폰이 돈 각도(도, CameraTurnMeter). 차량 관측 기록에 남겨 다가옴 판정에 쓴다(#229).</param>
+    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f, Rect box = default, float range = 0f, float confidence = 0f, float cameraTurn = 0f)
     {
         float now = clock();
         bool isCrosswalk = label == DetectionLabels.Crosswalk;
@@ -294,7 +297,7 @@ public class WorldTracker
 
             CheckLeftBehind(label, measuredPos, best, now);
             if (isFastVehicle && best.hitCount == 1) best.startedNearOtherVehicle = HasNeighborVehicle(best, measuredPos);
-            RecordMeasurement(best, measuredPos, now, box, range, confidence);
+            RecordMeasurement(best, measuredPos, now, box, range, confidence, cameraTurn);
 
             // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
@@ -417,7 +420,7 @@ public class WorldTracker
         // 사람은 스무딩된 위치끼리 비교해 위치 흔들림을 다가옴으로 볼 가능성을 줄인다(#113 리뷰).
         if (isFastVehicle || (!isStatic && intervalScale > 1f)) newTrack.positionHistory.Add(measuredPos);
         CheckLeftBehind(label, measuredPos, newTrack, now);
-        RecordMeasurement(newTrack, measuredPos, now, box, range, confidence);
+        RecordMeasurement(newTrack, measuredPos, now, box, range, confidence, cameraTurn);
         tracks.Add(newTrack);
         return (newTrack, true);
     }
@@ -533,7 +536,7 @@ public class WorldTracker
         return false;
     }
 
-    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now, Rect box, float range, float confidence)
+    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now, Rect box, float range, float confidence, float cameraTurn)
     {
         t.lastConfidence = confidence;
         t.lastBox = box;
@@ -543,14 +546,48 @@ public class WorldTracker
         t.measuredHistoryTimes.Add(now);
         t.measuredHistoryBoxes.Add(box);
         t.measuredHistoryRanges.Add(range);
+        t.measuredHistoryTurns.Add(cameraTurn);
         if (t.measuredHistory.Count > measuredHistoryLength)
         {
             t.measuredHistory.RemoveAt(0);
             t.measuredHistoryTimes.RemoveAt(0);
             t.measuredHistoryBoxes.RemoveAt(0);
             t.measuredHistoryRanges.RemoveAt(0);
+            t.measuredHistoryTurns.RemoveAt(0);
         }
     }
+
+    // #229: 폰이 CameraTurnMeter.WindowSeconds(0.7초) 안에 이보다 많이 돌았을 때 찍은 차 관측은 움직임 근거로 쓰지 않는다.
+    // 돌 때는 탐지마다 다른 주차 차가 한 트랙에 이어지고, 먼 차는 거리가 몇 m씩 바뀐다(CameraTurnMeter 참고).
+    public const float FastTurnDegrees = 15f;
+
+    /// <summary>
+    /// 이 차 트랙의 최근 관측(최대 5개) 중, 폰이 빨리 돌지 않을 때 찍은 관측이 끝에서부터 몇 개 이어지는지(#229).
+    /// 다가옴은 이 관측들만으로 판정한다(HazardEvaluator). 돌다가 멈추면 멈춘 뒤 관측부터 다시 센다.
+    /// 최근 관측에 돌 때 찍은 것이 없으면 관측 전체(hitCount)를 센다. 예전 판정과 같다.
+    /// </summary>
+    public static int SteadyObservationCount(WorldTrack t)
+    {
+        int steady = 0;
+        for (int k = t.measuredHistory.Count - 1; k >= 0; k--)
+        {
+            if (TurnAt(t, k) > FastTurnDegrees) return steady;
+            steady++;
+        }
+        return Mathf.Max(steady, t.hitCount);
+    }
+
+    /// <summary>이 차 트랙의 최근 관측(최대 5개) 중 폰이 빨리 돌 때 찍은 것이 있는지(#229).</summary>
+    public static bool HasFastTurnObservation(WorldTrack t)
+    {
+        for (int k = 0; k < t.measuredHistory.Count; k++)
+        {
+            if (TurnAt(t, k) > FastTurnDegrees) return true;
+        }
+        return false;
+    }
+
+    private static float TurnAt(WorldTrack t, int k) => k < t.measuredHistoryTurns.Count ? t.measuredHistoryTurns[k] : 0f;
 
     // 차량 트랙 하나가 이번 관측 시점에 있을 법한 위치와, 같은 차로 인정할 거리를 계산한다.
     // 같은 프레임에 이미 갱신된 트랙은 경과 시간이 0이라 게이트가 기본값으로 좁아지므로,

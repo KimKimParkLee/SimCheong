@@ -166,6 +166,8 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         sb.Append(WorldTracker.IsNearParkedSpot(track) ? " 주차자리 근처" : track.parkedSpot.HasValue ? " 주차자리 벗어남" : " 주차자리 없음");
         // #170: 두 번째 관측 때 주변에 다른 차가 있었는지. "혼자"면 관측 2번 예외(빠른 차)로 위험이 됐을 수 있다.
         sb.Append(track.startedNearOtherVehicle ? " 시작 주변 차 있음" : " 시작 혼자");
+        // #229: 최근 관측 중 폰이 빨리 돌 때 찍은 것이 있으면, 돌지 않을 때 찍은 마지막 관측 수. 다가옴은 이 관측들로만 판정한다.
+        if (WorldTracker.HasFastTurnObservation(track)) sb.Append($" 안 돌 때 관측 {WorldTracker.SteadyObservationCount(track)}번");
         sb.Append(" 관측");
         for (int k = 0; k < track.measuredHistory.Count; k++)
         {
@@ -176,6 +178,9 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
                 sb.Append($" 상자 x{box.xMin:F2}~{box.xMax:F2} y{box.yMin:F2}~{box.yMax:F2}");
             float range = k < track.measuredHistoryRanges.Count ? track.measuredHistoryRanges[k] : 0f;
             if (range > 0f) sb.Append($" 거리 {range:F1}m");
+            // #229: 이 관측을 찍기 전 0.7초 동안 폰이 돈 각도.
+            float phoneTurn = k < track.measuredHistoryTurns.Count ? track.measuredHistoryTurns[k] : 0f;
+            if (phoneTurn > 0f) sb.Append($" 폰 회전 {phoneTurn:F0}°");
             sb.Append(')');
         }
     }
@@ -310,6 +315,8 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         sb.Append($" → 크기 {s.BoxSize}, 아래 잘림 {s.EdgeHidden}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
         sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, 가까움 {s.TooNear} → 추적 {s.Accepted}");
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
+        // #229: 이 구간에서 폰이 가장 많이 돈 각도(0.7초 안)와, 빨리 돈 것으로 본 프레임 수. 걸을 때 흔들림이 기준(15°)에 걸리는지 본다.
+        sb.Append($" | 폰 회전 최대 {s.MaxCameraTurn:F0}°(빠름 {s.FastTurnFrames}프레임)");
         sb.Append($" | 트랙 임시 {tentative}·확정 {confirmed}·Lost {lost}·배치 {spawned}");
         sb.Append($" | 위험 {imminent}·주의 {caution}·Stale {stale}");
         sb.Append($" | Observed 기준 {worldTracker.StillLostTimeoutSeconds:F1}초·custom {worldTracker.CustomStillLostTimeoutSeconds:F1}초"); // #139
