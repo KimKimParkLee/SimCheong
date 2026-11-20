@@ -232,12 +232,67 @@ public class SideParkedCarSimulationTests
         publisher.ObservedMaxAgeSeconds = tracker.StillLostTimeoutSeconds;
         publisher.HazardChanged += e =>
         {
-            if (e.Change != HazardChange.Cleared && e.Level == HazardLevel.Imminent && e.PreviousLevel != HazardLevel.Imminent) imminentStarted.Add(e.TrackId);
+            if (e.Change != HazardChange.Cleared && e.Level == HazardLevel.Imminent && e.PreviousLevel != HazardLevel.Imminent)
+            {
+                imminentStarted.Add(e.TrackId);
+                imminentStartCount++;
+            }
         };
         phoneYaw = yaw;
         turnAtCorner = turn;
         traveled = 0f;
+        elapsed = 0f;
+        imminentStartCount = 0;
         MovePlayer(0f);
+    }
+
+    // 11/21 필로티 주차장(차 3대가 1~3m 앞): 서서 폰을 좌우로 돌리면 같은 차가 새 트랙으로 계속 다시 잡혀
+    // 3분에 차 트랙이 #90까지 올라가고 위험 시작이 29번, 화면에 모형이 8개까지 떴다.
+    // 나란히 선 주차 차 3대(2.5m 간격, 범퍼 2.5m 앞) 앞에 서서 폰을 ±35°로 6초마다 왕복하며 30초 동안 본다.
+    private float panAmplitude;
+    private float elapsed;
+    private int imminentStartCount;
+
+    [Test]
+    public void PanningAtCloseParkedCarsKeepsOneTrackPerCar()
+    {
+        var (tracks, starts, maxShown) = PanAtParkedCars(2.5f, 2.5f);
+        Debug.Log($"[필로티 주차] 차 3대 앞 2.5m에서 폰 좌우 30초: 차 트랙 {tracks:F1}개, 위험 시작 {starts:F1}번, 화면에 동시에 {maxShown:F1}개");
+    }
+
+    private (float tracks, float starts, float maxShown) PanAtParkedCars(float bumper, float spacing)
+    {
+        detectProbability = 0.75f;
+        radialNoise = 0.04f;
+        var cars = new List<Footprint>();
+        for (int i = -1; i <= 1; i++)
+            cars.Add(new Footprint(i * spacing - CarWidth / 2f, i * spacing + CarWidth / 2f, bumper, bumper + CarLength));
+
+        float trackSum = 0f, startSum = 0f, shownSum = 0f;
+        for (int seed = 0; seed < Seeds; seed++)
+        {
+            Reset(900 + seed, 0f, true, false);
+            panAmplitude = 35f;
+            var ids = new HashSet<int>();
+            var started = new HashSet<int>();
+            int maxShown = 0;
+            while (elapsed < 30f)
+            {
+                RunCycle(cars, started);
+                int shown = 0;
+                foreach (WorldTrack t in tracker.GetAllTracks())
+                {
+                    ids.Add(t.id);
+                    if (t.visualsSpawned) shown++;
+                }
+                maxShown = Mathf.Max(maxShown, shown);
+            }
+            trackSum += ids.Count;
+            startSum += imminentStartCount;
+            shownSum += maxShown;
+            panAmplitude = 0f;
+        }
+        return (trackSum / Seeds, startSum / Seeds, shownSum / Seeds);
     }
 
     // 걸은 거리(traveled)로 사용자 위치와 몸 방향을 정한다. 폰은 몸 방향보다 phoneYaw°만큼 돌아 있다.
@@ -250,6 +305,14 @@ public class SideParkedCarSimulationTests
 
     private void MovePlayer(float dt)
     {
+        elapsed += dt;
+        if (panAmplitude > 0f)
+        {
+            // 서서 폰만 좌우로 돌린다(6초 왕복).
+            player.position = new Vector3(0f, EyeHeight, 0f);
+            player.rotation = Quaternion.Euler(0f, panAmplitude * Mathf.Sin(2f * Mathf.PI * elapsed / 6f), 0f);
+            return;
+        }
         traveled += WalkSpeed * dt;
         float x, z, heading;
         float arc = Mathf.PI / 2f * CornerRadius;
