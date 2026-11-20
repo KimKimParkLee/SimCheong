@@ -134,4 +134,18 @@ public class HazardWarningManagerTests
     {
         Assert.AreEqual(expected, HazardWarningManager.FormatHallway(useWalking, followsWalking, phoneAngle));
     }
+
+    // 11/20 규민: 대상의 복도 기준 각도도 남긴다. 폰이 걷는 방향보다 12° 오른쪽이면 폰 기준 -12°인 대상이 복도 기준으로는 정면(0°)이다.
+    [Test]
+    public void HallwayTextHasTargetBearingFromHallway()
+    {
+        Vector3 phone = Quaternion.Euler(0f, 12f, 0f) * Vector3.forward;
+        Vector3 target = Quaternion.Euler(0f, -12f, 0f) * phone * 6f;
+
+        float? bearing = HazardWarningManager.HallwayBearing(Vector3.forward, Vector3.zero, target);
+
+        Assert.That(bearing.Value, Is.EqualTo(0f).Within(0.01f));
+        Assert.AreEqual("복도 걷는 방향(폰 +12°) 대상 복도 기준 -3°", HazardWarningManager.FormatHallway(true, true, 12f, -3f));
+        Assert.IsNull(HazardWarningManager.HallwayBearing(Vector3.zero, Vector3.zero, target), "복도 방향을 모르면 없음");
+    }
 }
