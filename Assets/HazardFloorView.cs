@@ -58,6 +58,17 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private Color modelColor = new Color(0.80f, 0.82f, 0.85f); // 밝은 회색
     [SerializeField] private Material modelMaterial; // 모델·마네킹·볼라드 머티리얼 원본 (URP Lit 에셋 HazardModelMat). 비우면 폰에서 분홍색 (C-35)
 
+    // C-37: 차 3대가 8대로 보이던 문제(찬빈 11/21 필로티 주차장). 가까운 차는 상자가 잘려 바닥 지점이 튀고 옆 차 관측이
+    // 엉뚱한 트랙에 붙어서, 같은 차가 새 트랙으로 계속 생기고 놓친 옛 트랙 모형도 남았다. 추적은 B가 시연 뒤에 고치고,
+    // 화면에서는 아래 셋으로 줄인다. 판정·음성은 그대로다 (모형은 그리기만 한다).
+    [Header("차 모형 겹침 줄이기 (C-37)")]
+    [SerializeField] private bool hideModelWhenNotSeen = true; // 놓친(Lost·Predicted·Stale) 트랙은 모형만 숨긴다. 원·라벨은 남긴다
+    [SerializeField] private float notSeenHideSeconds = 0.5f; // 이만큼 계속 못 보면 숨긴다 (한 번 놓친 것으로 깜빡이지 않게)
+    [SerializeField] private bool modelFrontAtTrackPoint = true; // 모형의 가까운 면이 추적 지점(대상에서 나와 가장 가까운 바닥)에 오게 민다
+    [SerializeField] private bool hideNearVehicleModels = true; // 자동차·트럭·버스가 가까우면 모형을 숨기고 원·라벨만 (화면을 다 가려서)
+    [SerializeField] private float nearVehicleHideDistance = 4f; // 이 안으로 들어오면 숨긴다 (m, 수평)
+    [SerializeField] private float nearVehicleShowDistance = 4.3f; // 이 밖으로 나가야 다시 보인다 (경계에서 깜빡이지 않게)
+
     // 진하게(불투명도 85~90%) 칠한다. 연하면 바닥·복도 색에 묻혀 저시력 사용자가 알아보기 어렵다.
     // A-26: 검정·회색 화면에 맞춘 색 (UiTheme). 어두운 바닥 위라 조금 밝은 빨강·주황을 쓴다.
     private static readonly Color ImminentColor = UiTheme.WithAlpha(UiTheme.Danger, 0.9f); // #EF4444
@@ -92,6 +103,9 @@ public class HazardFloorView : MonoBehaviour
         public HazardPersonPose pose; // 코드로 만든 사람 모델이면 걷는 자세 (아니면 null)
         public Vector3 labelAnchor; // 라벨 아래 끝이 놓일 자리 (모델 머리 위)
         public HazardHeading heading; // 모델이 보는 방향 (모델을 붙일 때 만든다)
+        public Vector4 footprint; // C-37: 모델 바닥 크기 (x·y = 바닥 가운데의 로컬 x·z, z·w = 반폭·반길이)
+        public float notSeenSince = -1f; // C-37: Observed가 아니게 된 시각 (보이는 중이면 -1)
+        public bool nearHidden; // C-37: 가까운 차라 모형을 숨긴 상태
         public float baseDiameter;
         public TextMeshPro label;
         public string lastText;
@@ -110,6 +124,7 @@ public class HazardFloorView : MonoBehaviour
     private readonly HashSet<int> seen = new HashSet<int>();
     private readonly List<int> toRemove = new List<int>();
     private readonly Dictionary<object, Stack<GameObject>> modelPool = new Dictionary<object, Stack<GameObject>>();
+    private readonly Dictionary<object, Vector4> modelFootprints = new Dictionary<object, Vector4>(); // C-37: 모델 종류별 바닥 크기 (한 번만 잰다)
     private int activeModels;
     private Material uniformMaterial; // 모든 모델이 같이 쓰는 단색 머티리얼 (처음 필요할 때 만든다)
     private readonly Dictionary<Color, Material> partMaterials = new Dictionary<Color, Material>(); // 기본 도형 부품 색별 머티리얼
@@ -433,6 +448,10 @@ public class HazardFloorView : MonoBehaviour
 
     private void UpdateMarker(Marker marker, HazardEvent e, Vector3 eventGround, Transform origin)
     {
+        // C-37: 지금 보이는지. 놓친 트랙(Lost·Predicted·Stale)의 모형을 숨길 때 쓴다
+        if (e.Evidence == HazardEvidence.Observed) marker.notSeenSince = -1f;
+        else if (marker.notSeenSince < 0f) marker.notSeenSince = Time.time;
+
         Vector3 ground = SnapToTerrain(PredictGround(marker, e, eventGround));
         marker.shownGround = marker.hasShown
             ? Vector3.Lerp(marker.shownGround, ground, 1f - Mathf.Exp(-FollowSharpness * Time.deltaTime))
@@ -443,7 +462,8 @@ public class HazardFloorView : MonoBehaviour
         marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f); // 눕힌 사각형이라 x·y가 바닥의 가로·세로
         marker.disc.transform.position = marker.shownGround + Vector3.up * 0.05f; // 지면에 묻히거나 깜빡이지 않게 살짝 띄운다
         UpdateModel(marker, origin, e.Label, e.IsStatic);
-        float labelY = marker.model != null ? Mathf.Max(labelHeight, marker.modelHeight + 0.4f) : labelHeight; // 모델 머리 위로
+        bool modelShown = marker.model != null && marker.model.activeSelf;
+        float labelY = modelShown ? Mathf.Max(labelHeight, marker.modelHeight + 0.4f) : labelHeight; // 모델 머리 위로 (숨긴 모델은 빼고)
         marker.labelAnchor = marker.shownGround + Vector3.up * labelY; // 글자 아래 끝 자리. 카메라마다 크기에 맞춰 올린다(OnBeginCamera)
         marker.label.transform.position = marker.labelAnchor;
 
@@ -514,8 +534,90 @@ public class HazardFloorView : MonoBehaviour
         float yaw = marker.heading.Step(marker.velocity, Time.deltaTime, reportedStatic);
         t.rotation = Quaternion.Euler(0f, yaw, 0f);
 
+        // C-37 ②: 추적 지점은 대상에서 나와 가장 가까운 바닥이다. 모형 원점(바닥 가운데)을 거기 두면 4.6m 차가 내 쪽으로
+        // 2.3m 튀어나와 발밑까지 덮는다. 모형이 보는 방향에 맞춰 깊이를 재서, 가까운 면이 추적 지점에 오게 내 반대쪽으로 민다.
+        if (modelFrontAtTrackPoint && origin != null)
+            t.position = marker.shownGround + FrontOffset(marker.footprint, t.rotation, origin.position, marker.shownGround);
+
         // 코드로 만든 사람은 움직이는 빠르기에 맞춰 걷는다 (A-27). 평균 낸 빠르기라 흔들려도 걸었다 섰다 하지 않는다
         if (marker.pose != null) marker.pose.Step(marker.heading.DisplaySpeed, Time.deltaTime);
+
+        // C-37 ①③: 놓친 트랙과 가까운 차는 모형만 숨긴다. 붙여 둔 채 숨겨서 다시 보일 때 방향·자세가 이어진다
+        bool visible = !HiddenAsNotSeen(marker) && !HiddenAsNearVehicle(marker, label, origin);
+        if (marker.model.activeSelf != visible) marker.model.SetActive(visible);
+    }
+
+    // C-37 ①: 놓친(Lost·Predicted·Stale) 상태가 notSeenHideSeconds 넘게 이어지면 숨긴다.
+    // 같은 차가 새 트랙으로 다시 생길 때 옛 트랙 모형이 남아 차가 두세 대로 보이던 것을 줄인다. 원·라벨은 남아 위치는 계속 보인다.
+    private bool HiddenAsNotSeen(Marker marker)
+    {
+        return hideModelWhenNotSeen && marker.notSeenSince >= 0f && Time.time - marker.notSeenSince > notSeenHideSeconds;
+    }
+
+    // C-37 ③: 자동차·트럭·버스가 가까우면 모형이 화면을 다 가리고 정면으로 달려오는 것처럼 보여서 원·라벨만 둔다.
+    // 숨기는 거리와 다시 보이는 거리를 달리 해서 경계에서 깜빡이지 않게 한다. 사람·자전거·볼라드는 작아서 그대로 둔다.
+    private bool HiddenAsNearVehicle(Marker marker, string label, Transform origin)
+    {
+        if (!hideNearVehicleModels || origin == null || !IsLargeVehicle(label))
+        {
+            marker.nearHidden = false;
+            return false;
+        }
+        Vector3 offset = marker.shownGround - origin.position;
+        offset.y = 0f;
+        float distance = offset.magnitude;
+        if (marker.nearHidden) { if (distance > nearVehicleShowDistance) marker.nearHidden = false; }
+        else if (distance < nearVehicleHideDistance) marker.nearHidden = true;
+        return marker.nearHidden;
+    }
+
+    private static bool IsLargeVehicle(string label)
+    {
+        return string.Equals(label, DetectionLabels.Car, System.StringComparison.OrdinalIgnoreCase)
+            || string.Equals(label, DetectionLabels.Truck, System.StringComparison.OrdinalIgnoreCase)
+            || string.Equals(label, DetectionLabels.Bus, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    // C-37 ②: 모형 원점을 추적 지점에서 얼마나 밀지. 사용자 → 추적 지점 방향으로 모형 바닥 상자의 깊이(보는 방향에 따라 다름)만큼.
+    // 원점 P에서 그 방향으로 본 모형의 가까운 면 = P + 가운데 - 반깊이 이므로, 그 면이 추적 지점에 오려면 P = 지점 + (반깊이 - 가운데).
+    private static Vector3 FrontOffset(Vector4 footprint, Quaternion rotation, Vector3 userPosition, Vector3 trackPoint)
+    {
+        Vector3 dir = trackPoint - userPosition;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 0.0001f || (footprint.z <= 0f && footprint.w <= 0f)) return Vector3.zero;
+        dir.Normalize();
+        float halfDepth = Mathf.Abs(Vector3.Dot(dir, rotation * Vector3.right)) * footprint.z
+                        + Mathf.Abs(Vector3.Dot(dir, rotation * Vector3.forward)) * footprint.w;
+        float centerAlong = Vector3.Dot(rotation * new Vector3(footprint.x, 0f, footprint.y), dir);
+        return dir * (halfDepth - centerAlong);
+    }
+
+    // C-37 ②: 모델 바닥 상자를 pivot 기준으로 한 번 잰다 (모델 종류마다 캐시). 렌더러의 로컬 범위 8개 꼭짓점을 pivot 공간으로 옮겨 x·z 범위를 본다.
+    private Vector4 GetFootprint(object key, GameObject model)
+    {
+        if (modelFootprints.TryGetValue(key, out Vector4 cached)) return cached;
+        Matrix4x4 toPivot = model.transform.worldToLocalMatrix;
+        bool any = false;
+        float minX = 0f, maxX = 0f, minZ = 0f, maxZ = 0f;
+        foreach (var r in model.GetComponentsInChildren<Renderer>(true))
+        {
+            Bounds lb = r.localBounds;
+            Matrix4x4 m = toPivot * r.localToWorldMatrix;
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = lb.center + Vector3.Scale(lb.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+                Vector3 p = m.MultiplyPoint3x4(corner);
+                if (!any) { minX = maxX = p.x; minZ = maxZ = p.z; any = true; }
+                else
+                {
+                    minX = Mathf.Min(minX, p.x); maxX = Mathf.Max(maxX, p.x);
+                    minZ = Mathf.Min(minZ, p.z); maxZ = Mathf.Max(maxZ, p.z);
+                }
+            }
+        }
+        var footprint = any ? new Vector4((minX + maxX) * 0.5f, (minZ + maxZ) * 0.5f, (maxX - minX) * 0.5f, (maxZ - minZ) * 0.5f) : Vector4.zero;
+        modelFootprints[key] = footprint;
+        return footprint;
     }
 
     // 라벨에 맞는 모델을 풀에서 꺼내거나 새로 만든다. 맞는 모델이 없으면 원과 라벨만 쓴다.
@@ -567,6 +669,8 @@ public class HazardFloorView : MonoBehaviour
         model.SetActive(true);
         marker.model = model;
         marker.modelKey = key;
+        marker.footprint = GetFootprint(key, model); // C-37 ②
+        marker.nearHidden = false;
         marker.pose = model.GetComponent<HazardPersonPose>();
         marker.modelHeight = factory ? HazardModelFactory.HeightOf(label)
                            : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
