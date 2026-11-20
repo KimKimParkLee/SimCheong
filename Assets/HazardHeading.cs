@@ -8,6 +8,8 @@ using UnityEngine;
 ///     0.3m/s 아래로 내려가야 "멈춤"으로 바꾼다(경계에서 왔다 갔다 하지 않게).
 ///     움직일 때만 가는 방향으로, 그것도 20°보다 크게 바뀔 때만 목표를 바꾸고 초당 90°까지만 돈다.
 ///     멈추면 사용자 쪽으로 홱 돌지 않고 마지막 방향을 유지한다.
+///   - 처음 방향은 InitialYaw로 정한다(11/21). 탈것은 사용자를 등지고 선다. 처음 방향은 짐작이라,
+///     처음으로 "움직임"이 되는 순간에는 천천히 돌지 않고 가는 방향으로 바로 맞춘다.
 /// 매 프레임 계산은 숫자 몇 개뿐이다.
 /// </summary>
 public class HazardHeading
@@ -23,6 +25,7 @@ public class HazardHeading
     private Vector3 averaged;
     private float movingFor;
     private float targetYaw;
+    private bool hasMoved; // 한 번이라도 "움직임"이었는지. 아니면 지금 방향은 처음에 짐작한 방향이다
 
     public float Yaw { get; private set; }
     public bool IsMoving { get; private set; }
@@ -44,6 +47,35 @@ public class HazardHeading
             case DetectionLabels.Stairs:
             case DetectionLabels.Curb:
             case DetectionLabels.Hole:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 처음 보여 줄 방향(도). toUserYaw는 대상에서 사용자 쪽을 보는 방향(YawOf(사용자 - 대상)).
+    /// 11/21 찬빈: 서 있는 차도 모형이 사용자를 보게 세워져서 정면으로 달려오는 것처럼 보였다.
+    /// 차·트럭·버스·오토바이·자전거·킥보드는 어느 쪽을 보는지 모르니 사용자를 등지게(뒷면이 사용자 쪽) 세운다.
+    /// 정말 다가오면 Step이 처음 움직임을 확인하는 순간 가는 방향(사용자 쪽)으로 바로 돌린다.
+    /// 사람·고정물은 예전처럼 사용자 쪽을 본다.
+    /// </summary>
+    public static float InitialYaw(string label, float toUserYaw)
+    {
+        return FacesAwayAtFirst(label) ? Mathf.DeltaAngle(0f, toUserYaw + 180f) : toUserYaw;
+    }
+
+    /// <summary>처음에 사용자를 등지고 세우는 탈것인지</summary>
+    public static bool FacesAwayAtFirst(string label)
+    {
+        switch ((label ?? "").ToLowerInvariant())
+        {
+            case DetectionLabels.Car:
+            case DetectionLabels.Truck:
+            case DetectionLabels.Bus:
+            case DetectionLabels.Motorcycle:
+            case DetectionLabels.Bicycle:
+            case DetectionLabels.Kickboard:
                 return true;
             default:
                 return false;
@@ -86,6 +118,12 @@ public class HazardHeading
         {
             float? along = YawOf(averaged);
             if (along.HasValue && Mathf.Abs(Mathf.DeltaAngle(targetYaw, along.Value)) > RetargetDegrees) targetYaw = along.Value;
+            if (!hasMoved)
+            {
+                // 처음 방향은 짐작이었다. 등지고 서 있던 차가 다가오면 2초 동안 돌며 후진하는 것처럼 보이지 않게 바로 맞춘다.
+                hasMoved = true;
+                if (along.HasValue) Yaw = targetYaw = along.Value;
+            }
         }
         Yaw = Mathf.MoveTowardsAngle(Yaw, targetYaw, TurnDegreesPerSecond * dt);
         return Yaw;
