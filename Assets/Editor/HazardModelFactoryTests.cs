@@ -179,4 +179,24 @@ public class HazardModelFactoryTests
             last = p;
         }
     }
+
+    // A-31: 사라질 때는 1에서 0으로 끊김 없이 줄고(처음엔 천천히), 줄어들던 크기에서 다시 커질 시작 시각을 되돌려 찾는다
+    [Test]
+    public void LeaveProgress_ShrinksToZero_AndAppearElapsedForInverts()
+    {
+        const float d = 0.35f;
+        Assert.That(HazardFloorView.LeaveProgress(0f, d), Is.EqualTo(1f));
+        Assert.That(HazardFloorView.LeaveProgress(d * 0.5f, d), Is.EqualTo(0.875f).Within(1e-4f), "절반 시간에 아직 크게 남는다");
+        Assert.That(HazardFloorView.LeaveProgress(d, d), Is.EqualTo(0f));
+        Assert.That(HazardFloorView.LeaveProgress(0f, 0f), Is.EqualTo(0f), "0초면 예전처럼 바로 사라진다");
+        float last = 1f;
+        for (int i = 1; i <= 35; i++)
+        {
+            float p = HazardFloorView.LeaveProgress(i * 0.01f, d);
+            Assert.That(p, Is.LessThanOrEqualTo(last), "커지지 않는다");
+            last = p;
+        }
+        foreach (float f in new[] { 0f, 0.2f, 0.5f, 0.9f, 1f })
+            Assert.That(HazardFloorView.AppearProgress(HazardFloorView.AppearElapsedFor(f, d), d), Is.EqualTo(f).Within(1e-4f), $"크기 {f}에서 이어서 커진다");
+    }
 }

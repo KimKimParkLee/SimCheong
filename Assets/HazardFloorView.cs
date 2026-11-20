@@ -69,10 +69,12 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private float nearVehicleHideDistance = 4f; // 이 안으로 들어오면 숨긴다 (m, 수평)
     [SerializeField] private float nearVehicleShowDistance = 4.3f; // 이 밖으로 나가야 다시 보인다 (경계에서 깜빡이지 않게)
 
-    // A-31 (11/21 성운): 원·모형·라벨이 처음 뜰 때 한 프레임에 "뾱" 나타나서 어색했다. 작게 시작해 커지며(모형·원·횡단보도)
-    // 글자는 투명에서 진해지며 나타난다. 재질은 안 바꿔서(크기·글자 투명도만) 폰 부담이 없다. 놓쳤다가 다시 보이는 모형도 같다.
-    [Header("처음 나타날 때 (A-31)")]
-    [SerializeField, Min(0f)] private float appearSeconds = 0.35f; // 0이면 예전처럼 바로 나타난다
+    // A-31 (11/21 성운): 원·모형·라벨이 처음 뜰 때 한 프레임에 "뾱" 나타나고, 사라질 때도 "휙" 없어져서 어색했다.
+    // 나타날 때는 투명(0%)에서 점점 진해지고, 사라질 때는 거꾸로 점점 투명해진 뒤 지운다. 놓쳤다가 다시 보이거나 숨기는 모형(C-37)도 같다.
+    // 원·라벨·횡단보도는 원래 반투명 재질이라 색의 알파만 바꾼다. 모형은 불투명 재질이라, 투명해지는 동안만
+    // 투명 재질(Resources/Materials/HazardModelFadeMat)로 바꿔 끼우고 다 나타나면 원래 재질로 돌려놓는다(평소 그리기 비용 그대로).
+    [Header("나타나고 사라질 때 (A-31)")]
+    [SerializeField, Min(0f)] private float appearSeconds = 0.35f; // 0이면 예전처럼 바로 나타나고 바로 사라진다
 
     // 진하게(불투명도 85~90%) 칠한다. 연하면 바닥·복도 색에 묻혀 저시력 사용자가 알아보기 어렵다.
     // A-26: 검정·회색 화면에 맞춘 색 (UiTheme). 어두운 바닥 위라 조금 밝은 빨강·주황을 쓴다.
@@ -113,6 +115,10 @@ public class HazardFloorView : MonoBehaviour
         public bool nearHidden; // C-37: 가까운 차라 모형을 숨긴 상태
         public float appearStart; // A-31: 원·라벨이 처음 뜬 시각
         public float modelAppearStart; // A-31: 모형이 붙거나 다시 보이기 시작한 시각
+        public float leaveStart = -1f; // A-31: 대상이 사라져 투명해지기 시작한 시각 (아니면 -1)
+        public float modelLeaveStart = -1f; // A-31: 모형만 숨기려고 투명해지기 시작한 시각 (아니면 -1)
+        public float modelAlpha = 1f; // A-31: 지금 모형 불투명도
+        public Color baseColor; // A-31: 원의 원래 색 (알파를 곱하기 전)
         public float baseDiameter;
         public TextMeshPro label;
         public string lastText;
@@ -133,6 +139,21 @@ public class HazardFloorView : MonoBehaviour
     private readonly Dictionary<object, Stack<GameObject>> modelPool = new Dictionary<object, Stack<GameObject>>();
     private readonly Dictionary<object, Vector4> modelFootprints = new Dictionary<object, Vector4>(); // C-37: 모델 종류별 바닥 크기 (한 번만 잰다)
     private int activeModels;
+
+    // A-31: 모형을 투명하게 할 때 잠깐 바꿔 끼우는 재질. 불투명 재질마다 같은 색의 투명 재질을 하나씩 만들어 둔다.
+    private const string FadeTemplatePath = "Materials/HazardModelFadeMat";
+    private Material fadeTemplate;
+    private bool fadeTemplateTried;
+    private readonly Dictionary<Material, Material> fadeVariants = new Dictionary<Material, Material>();
+    private class ModelFade
+    {
+        public Renderer[] renderers;
+        public Material[][] opaque; // 원래 재질 (렌더러마다)
+        public bool faded;
+    }
+    private readonly Dictionary<GameObject, ModelFade> modelFades = new Dictionary<GameObject, ModelFade>();
+    private MaterialPropertyBlock fadeBlock;
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
     private Material uniformMaterial; // 모든 모델이 같이 쓰는 단색 머티리얼 (처음 필요할 때 만든다)
     private readonly Dictionary<Color, Material> partMaterials = new Dictionary<Color, Material>(); // 기본 도형 부품 색별 머티리얼
 
@@ -180,14 +201,17 @@ public class HazardFloorView : MonoBehaviour
                 marker = CreateMarker(e);
                 markers[e.TrackId] = marker;
             }
+            else if (marker.leaveStart >= 0f) CancelLeave(marker); // A-31: 줄어들던 중 다시 오면 지금 크기에서 다시 커진다
             UpdateMarker(marker, e, ground.Value, origin);
         }
 
-        // 사라진 대상의 원 지우기
+        // 사라진 대상의 원 지우기. A-31: 바로 지우지 않고 appearSeconds 동안 줄어든 뒤 지운다
         toRemove.Clear();
-        foreach (var id in markers.Keys)
+        foreach (var kv in markers)
         {
-            if (!seen.Contains(id)) toRemove.Add(id);
+            if (seen.Contains(kv.Key)) continue;
+            if (kv.Value.leaveStart < 0f) kv.Value.leaveStart = Time.time;
+            if (ShrinkLeaving(kv.Value)) toRemove.Add(kv.Key);
         }
         foreach (var id in toRemove) DestroyMarker(id);
 
@@ -261,6 +285,7 @@ public class HazardFloorView : MonoBehaviour
         public Vector3 shownGround;
         public bool hasShown;
         public float appearStart; // A-31
+        public float leaveStart = -1f; // A-31
     }
 
     private readonly Dictionary<int, CrosswalkMark> crosswalkMarks = new Dictionary<int, CrosswalkMark>();
@@ -287,6 +312,12 @@ public class HazardFloorView : MonoBehaviour
             }
             if (Time.time - mark.lastUpdate > GuideTimeoutSeconds) continue; // seen에 안 넣으면 아래에서 지운다
             seenGuides.Add(e.TrackId);
+            if (mark.leaveStart >= 0f) // A-31: 줄어들던 중 다시 오면 지금 크기에서 다시 커진다
+            {
+                float now = Mathf.Min(AppearProgress(Time.time - mark.appearStart, appearSeconds), LeaveProgress(Time.time - mark.leaveStart, appearSeconds));
+                mark.appearStart = Time.time - AppearElapsedFor(now, appearSeconds);
+                mark.leaveStart = -1f;
+            }
 
             Vector3 g = SnapToTerrain(ground.Value);
             mark.shownGround = mark.hasShown ? Vector3.Lerp(mark.shownGround, g, 1f - Mathf.Exp(-FollowSharpness * Time.deltaTime)) : g;
@@ -303,8 +334,8 @@ public class HazardFloorView : MonoBehaviour
             Transform t = mark.quad.transform;
             t.position = mark.shownGround + dir * (length * 0.5f - CrosswalkArrowDepth) + Vector3.up * 0.04f;
             t.rotation = Quaternion.LookRotation(Vector3.down, dir); // 앞면이 위, 텍스처 세로(v)가 앞쪽
-            t.localScale = new Vector3(CrosswalkWidth, length, 1f) * appear;
-            if (mark.label.alpha != appear) mark.label.alpha = appear;
+            t.localScale = new Vector3(CrosswalkWidth, length, 1f);
+            SetCrosswalkAlpha(mark, appear);
 
             mark.labelAnchor = mark.shownGround + dir * (CrosswalkStripeDepth * 0.5f) + Vector3.up * 0.6f;
             mark.label.transform.position = mark.labelAnchor;
@@ -316,12 +347,26 @@ public class HazardFloorView : MonoBehaviour
             }
         }
 
+        // A-31: 안 보이게 된 횡단보도도 점점 투명해진 뒤 지운다
         toRemove.Clear();
-        foreach (var id in crosswalkMarks.Keys)
+        foreach (var kv in crosswalkMarks)
         {
-            if (!seenGuides.Contains(id)) toRemove.Add(id);
+            if (seenGuides.Contains(kv.Key)) continue;
+            CrosswalkMark mark = kv.Value;
+            if (mark.leaveStart < 0f) mark.leaveStart = Time.time;
+            float f = Mathf.Min(AppearProgress(Time.time - mark.appearStart, appearSeconds), LeaveProgress(Time.time - mark.leaveStart, appearSeconds));
+            if (f <= 0f) { toRemove.Add(kv.Key); continue; }
+            SetCrosswalkAlpha(mark, f);
         }
         foreach (var id in toRemove) DestroyCrosswalk(id);
+    }
+
+    // A-31: 횡단보도 그림(흰 줄무늬 텍스처 x 흰색)과 글자의 불투명도
+    private static void SetCrosswalkAlpha(CrosswalkMark mark, float alpha)
+    {
+        Color c = mark.material.color;
+        if (c.a != alpha) mark.material.color = new Color(c.r, c.g, c.b, alpha);
+        if (mark.label.alpha != alpha) mark.label.alpha = alpha;
     }
 
     private CrosswalkMark CreateCrosswalk(HazardEvent e)
@@ -430,6 +475,136 @@ public class HazardFloorView : MonoBehaviour
         return 1f - u * u * u;
     }
 
+    /// <summary>A-31: 사라질 때 남은 크기(1 → 0). 처음엔 천천히, 끝에서 빠르게 줄어든다(나타날 때를 거꾸로). duration이 0 이하이면 바로 0.</summary>
+    public static float LeaveProgress(float elapsed, float duration)
+    {
+        if (duration <= 0f || elapsed >= duration) return 0f;
+        if (elapsed <= 0f) return 1f;
+        return AppearProgress(duration - elapsed, duration);
+    }
+
+    /// <summary>A-31: AppearProgress가 progress가 되는 경과 시간. 줄어들던 것을 그 크기에서 다시 키울 때 쓴다.</summary>
+    public static float AppearElapsedFor(float progress, float duration)
+    {
+        if (duration <= 0f) return 0f;
+        float u = Mathf.Pow(1f - Mathf.Clamp01(progress), 1f / 3f);
+        return (1f - u) * duration;
+    }
+
+    // A-31: 지금 원·라벨 크기(나타나는 중·사라지는 중 모두 반영)
+    private float MarkerFade(Marker marker)
+    {
+        float f = AppearProgress(Time.time - marker.appearStart, appearSeconds);
+        if (marker.leaveStart >= 0f) f = Mathf.Min(f, LeaveProgress(Time.time - marker.leaveStart, appearSeconds));
+        return f;
+    }
+
+    // A-31: 사라지던 대상이 다시 왔다. 지금 진하기에서 이어서 진해지게 시작 시각을 되돌린다(모형도 같이).
+    private void CancelLeave(Marker marker)
+    {
+        float now = MarkerFade(marker);
+        marker.appearStart = Time.time - AppearElapsedFor(now, appearSeconds);
+        marker.leaveStart = -1f;
+        if (marker.model != null && marker.model.activeSelf && marker.modelLeaveStart < 0f)
+            marker.modelAppearStart = Time.time - AppearElapsedFor(marker.modelAlpha, appearSeconds);
+    }
+
+    // A-31: 사라지는 대상을 한 프레임 더 투명하게 한다. 다 투명해졌으면 true(지워도 됨). 위치는 마지막 자리 그대로.
+    private bool ShrinkLeaving(Marker marker)
+    {
+        float f = MarkerFade(marker);
+        if (f <= 0f) return true;
+        SetDiscAlpha(marker, f);
+        marker.label.alpha = f;
+        if (marker.pulse.activeSelf) marker.pulse.SetActive(false);
+        if (marker.model != null && marker.model.activeSelf) SetModelAlpha(marker, Mathf.Min(marker.modelAlpha, f));
+        return false;
+    }
+
+    // A-31: 원 색에 불투명도를 곱한다 (원래 색의 알파 0.6~0.9 x 나타난 정도)
+    private static void SetDiscAlpha(Marker marker, float alpha)
+    {
+        Color shown = marker.baseColor;
+        shown.a *= alpha;
+        if (shown != marker.lastColor)
+        {
+            marker.discMaterial.color = shown;
+            marker.lastColor = shown;
+        }
+    }
+
+    // A-31: 모형 불투명도. 1이면 원래(불투명) 재질, 1보다 작으면 같은 색의 투명 재질로 바꿔 끼우고 렌더러마다 알파를 준다.
+    private void SetModelAlpha(Marker marker, float alpha)
+    {
+        marker.modelAlpha = alpha;
+        GameObject model = marker.model;
+        if (model == null) return;
+        if (!modelFades.TryGetValue(model, out ModelFade fade))
+        {
+            var renderers = model.GetComponentsInChildren<Renderer>(true);
+            fade = new ModelFade { renderers = renderers, opaque = new Material[renderers.Length][] };
+            for (int i = 0; i < renderers.Length; i++) fade.opaque[i] = renderers[i].sharedMaterials;
+            modelFades[model] = fade;
+        }
+
+        if (alpha >= 1f)
+        {
+            if (!fade.faded) return;
+            for (int i = 0; i < fade.renderers.Length; i++)
+            {
+                if (fade.renderers[i] == null) continue;
+                fade.renderers[i].sharedMaterials = fade.opaque[i];
+                for (int k = 0; k < fade.opaque[i].Length; k++) fade.renderers[i].SetPropertyBlock(null, k);
+            }
+            fade.faded = false;
+            return;
+        }
+
+        if (!fadeTemplateTried)
+        {
+            fadeTemplateTried = true;
+            fadeTemplate = Resources.Load<Material>(FadeTemplatePath);
+            if (fadeTemplate == null) Debug.LogWarning($"[HazardFloorView] {FadeTemplatePath} 없음 - 모형은 투명해지지 않고 바로 나타나고 사라진다");
+        }
+        if (fadeTemplate == null) return;
+
+        if (fadeBlock == null) fadeBlock = new MaterialPropertyBlock();
+        for (int i = 0; i < fade.renderers.Length; i++)
+        {
+            Renderer r = fade.renderers[i];
+            if (r == null) continue;
+            Material[] opaque = fade.opaque[i];
+            if (!fade.faded)
+            {
+                var mats = new Material[opaque.Length];
+                for (int k = 0; k < opaque.Length; k++) mats[k] = GetFadeVariant(opaque[k]);
+                r.sharedMaterials = mats;
+            }
+            for (int k = 0; k < opaque.Length; k++)
+            {
+                Color c = opaque[k] != null ? opaque[k].color : Color.white;
+                c.a = alpha;
+                fadeBlock.Clear();
+                fadeBlock.SetColor(BaseColorId, c);
+                r.SetPropertyBlock(fadeBlock, k);
+            }
+        }
+        fade.faded = true;
+    }
+
+    // A-31: 불투명 재질과 같은 색의 투명 재질 (재질마다 한 번만 만든다)
+    private Material GetFadeVariant(Material opaque)
+    {
+        if (opaque == null) return fadeTemplate;
+        if (!fadeVariants.TryGetValue(opaque, out Material variant))
+        {
+            variant = new Material(fadeTemplate) { name = opaque.name + "_Fade" };
+            variant.color = opaque.color;
+            fadeVariants[opaque] = variant;
+        }
+        return variant;
+    }
+
     /// <summary>카메라에서 거리(m)에 따른 라벨 크기 배율. 거리에 비례하고 위아래 한계가 있다.</summary>
     public static float LabelScaleFor(float distance)
     {
@@ -483,8 +658,8 @@ public class HazardFloorView : MonoBehaviour
         marker.hasShown = true;
 
         float diameter = marker.baseDiameter * discSizeMultiplier; // 매 프레임 적용 - 재생 중에 Inspector에서 바꿔 보며 맞출 수 있게
-        float appear = AppearProgress(Time.time - marker.appearStart, appearSeconds); // A-31: 원은 작게 시작해 커지고 글자는 진해진다
-        marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f) * appear; // 눕힌 사각형이라 x·y가 바닥의 가로·세로
+        float appear = AppearProgress(Time.time - marker.appearStart, appearSeconds); // A-31: 원·글자는 투명에서 점점 진해진다
+        marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f); // 눕힌 사각형이라 x·y가 바닥의 가로·세로
         if (marker.label.alpha != appear) marker.label.alpha = appear;
         marker.disc.transform.position = marker.shownGround + Vector3.up * 0.05f; // 지면에 묻히거나 깜빡이지 않게 살짝 띄운다
         UpdateModel(marker, origin, e.Label, e.IsStatic);
@@ -496,11 +671,8 @@ public class HazardFloorView : MonoBehaviour
         Color color = e.Evidence == HazardEvidence.Stale ? StaleColor
                     : e.Level == HazardLevel.Imminent ? ImminentColor
                     : CautionColor;
-        if (color != marker.lastColor)
-        {
-            marker.discMaterial.color = color;
-            marker.lastColor = color;
-        }
+        marker.baseColor = color;
+        SetDiscAlpha(marker, appear); // A-31
 
         UpdatePulse(marker, e, diameter, color);
 
@@ -573,15 +745,39 @@ public class HazardFloorView : MonoBehaviour
 
         // C-37 ①③: 놓친 트랙과 가까운 차는 모형만 숨긴다. 붙여 둔 채 숨겨서 다시 보일 때 방향·자세가 이어진다
         bool visible = !HiddenAsNotSeen(marker) && !HiddenAsNearVehicle(marker, label, origin);
-        if (marker.model.activeSelf != visible)
-        {
-            marker.model.SetActive(visible);
-            if (visible) marker.modelAppearStart = Time.time; // A-31: 다시 보일 때도 스르륵
-        }
 
-        // A-31: 모형은 바닥 가운데(pivot)를 기준으로 작게 시작해 커진다. 바닥 크기(footprint)는 pivot 공간에서 재서 크기와 상관없다.
-        float grow = AppearProgress(Time.time - marker.modelAppearStart, appearSeconds);
-        if (t.localScale.x != grow) t.localScale = Vector3.one * grow;
+        // A-31: 모형은 투명에서 점점 진해지고, 숨길 때는 점점 투명해진 뒤 끈다.
+        float alpha;
+        if (visible)
+        {
+            if (!marker.model.activeSelf)
+            {
+                marker.model.SetActive(true);
+                marker.modelAppearStart = Time.time; // 다시 보일 때도 스르륵
+            }
+            else if (marker.modelLeaveStart >= 0f) // 투명해지던 중 다시 보이면 지금 진하기에서 이어서 진해진다
+            {
+                marker.modelAppearStart = Time.time - AppearElapsedFor(marker.modelAlpha, appearSeconds);
+            }
+            marker.modelLeaveStart = -1f;
+            alpha = AppearProgress(Time.time - marker.modelAppearStart, appearSeconds);
+        }
+        else
+        {
+            if (!marker.model.activeSelf) return;
+            if (marker.modelLeaveStart < 0f) marker.modelLeaveStart = Time.time;
+            alpha = Mathf.Min(AppearProgress(Time.time - marker.modelAppearStart, appearSeconds),
+                              LeaveProgress(Time.time - marker.modelLeaveStart, appearSeconds));
+            if (alpha <= 0f)
+            {
+                SetModelAlpha(marker, 1f); // 원래 재질로 돌려놓고 끈다 (다시 보일 때 처음부터 진해진다)
+                marker.modelAlpha = 0f;
+                marker.model.SetActive(false);
+                marker.modelLeaveStart = -1f;
+                return;
+            }
+        }
+        if (alpha != marker.modelAlpha || (alpha < 1f)) SetModelAlpha(marker, alpha);
     }
 
     // C-37 ①: 놓친(Lost·Predicted·Stale) 상태가 notSeenHideSeconds 넘게 이어지면 숨긴다.
@@ -709,7 +905,7 @@ public class HazardFloorView : MonoBehaviour
         marker.footprint = GetFootprint(key, model); // C-37 ②
         marker.nearHidden = false;
         marker.modelAppearStart = Time.time; // A-31
-        model.transform.localScale = Vector3.zero; // 첫 프레임에 원래 크기로 번쩍 보이지 않게 (UpdateModel이 키운다)
+        marker.modelAlpha = 0f; // 첫 프레임에 불투명하게 번쩍 보이지 않게 (같은 프레임에 UpdateModel이 투명하게 시작한다)
         marker.pose = model.GetComponent<HazardPersonPose>();
         marker.modelHeight = factory ? HazardModelFactory.HeightOf(label)
                            : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
@@ -720,7 +916,8 @@ public class HazardFloorView : MonoBehaviour
     {
         if (marker.model == null) return;
         marker.model.SetActive(false);
-        marker.model.transform.localScale = Vector3.one; // A-31: 커지던 중에 돌려줘도 다음에 원래 크기로 재게
+        SetModelAlpha(marker, 1f); // A-31: 투명하던 중에 돌려줘도 다음에는 원래(불투명) 재질로 시작하게
+        marker.modelLeaveStart = -1f;
         if (!modelPool.TryGetValue(marker.modelKey, out Stack<GameObject> pool))
         {
             pool = new Stack<GameObject>();
