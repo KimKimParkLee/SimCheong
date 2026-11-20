@@ -138,6 +138,36 @@ public class ParkedCarMotionTests
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
     }
 
+    // 11/18 밤 car#61: 서 있는 먼 주차 차. 1.7초 동안 거리가 14.0 → 9.0m로 줄었는데 상자 높이는 0.08 → 0.09로 그대로였다
+    // (높이 × 거리 비 0.72). 상자를 모르면 예전처럼 "다가오는 차" 위험이다. 로그의 상자·거리·시간을 그대로 넣는다.
+    // 위치는 광선 거리와 폰 높이 1.3m로 구한 수평 거리, 사용자는 원점에 서 있다(사용자가 걸은 몫도 차가 온 것으로 본다).
+    [TestCase(false, HazardDecision.Imminent)]
+    [TestCase(true, HazardDecision.LowTone)]
+    public void FarCarWhoseBoxDoesNotGrowIsNotApproaching(bool withBoxes, HazardDecision expected)
+    {
+        (float ago, float range, Rect box)[] logged =
+        {
+            (1.7f, 14.0f, Rect.MinMaxRect(0.45f, 0.38f, 0.60f, 0.46f)),
+            (1.3f, 13.0f, Rect.MinMaxRect(0.46f, 0.37f, 0.62f, 0.45f)),
+            (0.9f, 11.7f, Rect.MinMaxRect(0.39f, 0.34f, 0.54f, 0.43f)),
+            (0.4f, 10.3f, Rect.MinMaxRect(0.52f, 0.33f, 0.67f, 0.41f)),
+            (0.0f, 9.0f, Rect.MinMaxRect(0.57f, 0.34f, 0.73f, 0.43f)),
+        };
+        float start = now;
+        WorldTrack track = null;
+        foreach (var (ago, range, box) in logged)
+        {
+            now = start + 1.7f - ago;
+            float ahead = Mathf.Sqrt(range * range - 1.3f * 1.3f);
+            track = withBoxes
+                ? tracker.Update(DetectionLabels.Car, new Vector3(0.3f, 0f, ahead), false, player.position, 0f, box, range).track
+                : tracker.Update(DetectionLabels.Car, new Vector3(0.3f, 0f, ahead), false, player.position).track;
+        }
+
+        Assert.AreEqual(5, track.hitCount, "한 트랙으로 이어진다(연속 두 관측의 크기 검사는 통과)");
+        Assert.AreEqual(expected, Evaluate(track));
+    }
+
     private WorldTrack Observe(Vector3 start, Vector3 step, float interval, int count)
     {
         WorldTrack track = null;
