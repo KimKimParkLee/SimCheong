@@ -127,11 +127,12 @@ public class ParkedCarMotionTests
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
     }
 
-    // 탐지가 빠른 폰(0.2초 간격)에서 빠른 차(7.5m/s)도 관측 3번(0.4초에 3m)이면 위험이다.
+    // 탐지가 빠른 폰(0.2초 간격)에서 빠른 차(6.5m/s)도 관측 3번(0.4초에 2.6m)이면 위험이다.
+    // 예전에는 7.5m/s였는데 11/20부터 7m/s(HazardEvaluator.MaxCarApproachSpeed)보다 빠른 차는 주의다.
     [Test]
     public void FastCarWithShortIntervalsIsImminentOnThirdSighting()
     {
-        WorldTrack track = Observe(new Vector3(0.3f, 0f, 12f), new Vector3(0f, 0f, -1.5f), 0.2f, 3);
+        WorldTrack track = Observe(new Vector3(0.3f, 0f, 12f), new Vector3(0f, 0f, -1.3f), 0.2f, 3);
 
         Assert.AreEqual(3, track.hitCount);
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));

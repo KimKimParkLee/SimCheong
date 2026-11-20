@@ -102,10 +102,27 @@ public static class HazardEvaluator
     // 주변 조건이 없으면 주차 통로 오탐이 약 4배가 됐다. 이 조건이면 오탐은 그대로이고 10m/s 놓침 6 → 0, 14m/s 11 → 4번이다.
     public const float FastVehicleTwoHitSpeed = 5f; // m/s, 약 18km/h
 
+    // 11/20 찬빈: 차는 주차장·골목에서 천천히 움직이는 차를 대상으로 한다. 이보다 빠르게 보이는 차는 다가옴으로 보지 않고,
+    // 복도 안이면 주의(비프)로만 알린다. 경고에서 빼지는 않는다. 서 있는 차가 복도 안 5m 안이면 위험인 것(Evaluate)도 그대로다.
+    //   - 빠르게 보이는 차는 대부분 옆 주차 차로 옮겨 붙었거나 바닥 지점이 튄 것이었다(11/13 주차 오탐 2~15m/s, #145·#170·#229).
+    //   - 진짜 빠른 차는 15m 안에서만 보고 10m 안에 배치돼야 판정해서, 위험을 알려도 부딪히기까지 남는 시간이
+    //     0.5초(7m/s)·0.2초(10m/s)였다(CarSpeedScopeSimulationTests, 탐지 간격 0.4초). 미리 알릴 여유가 원래 거의 없었다.
+    //   - 그 시뮬레이션에서 주차 통로 오탐이 0.4초 간격 2.5 → 1.85번(폰이 10° 돌아 있으면 2.8 → 1.85번), 0.3초 간격 3.75 → 1.95번으로 준다.
+    //     3·5m/s 차의 위험 시점은 거의 그대로다.
+    //   - 5m 안에서는 예전 기준대로 위험으로 알리는 안도 봤다. 빠른 차는 탐지 지연 동안 3~4m를 와서 그때 위험이 떠도 남은 시간이 약 0초였고,
+    //     복도로 끌려온 옆 주차 차의 위치가 튈 때 위험이 돼서 오탐이 덜 줄었다(0.4초 간격 2.05·2.55번). 그래서 하지 않았다.
+    //   - 조금씩 줄인다. 6m/s면 오탐이 조금 더 줄지만 위치가 크게 흔들릴 때 5m/s 차가 빠르게 찍혀
+    //     첫 위험이 더 늦어졌다(TurningParkedCarTests 5m/s 7.7 → 6.3m). 걷기로 확인한 뒤 더 줄일지 정한다.
+    //   - 같은 차로 이어 붙이는 범위(WorldTracker maxVehicleSpeed)는 그대로 둔다. 같이 줄여도 오탐이 더 줄지 않았다.
+    // 관측 2번 예외(FastVehicleTwoHitSpeed)는 이제 5~7m/s에서만 쓰인다.
+    // 자전거·오토바이는 인도·골목에서 이보다 빠를 수 있어서 넣지 않는다.
+    public const float MaxCarApproachSpeed = 7f; // m/s, 약 25km/h
+
     private static bool HasTrustedVehicleMotion(WorldTrack track, Vector3 playerPos)
     {
         Vector3 velocity = track.velocity;
         velocity.y = 0f;
+        if (IsCar(track.label) && LooksFasterThan(track, velocity, MaxCarApproachSpeed)) return false;
         if (IsFastLoneVehicleOnSecondSighting(track, playerPos)) return true;
         if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
         // #229: 아래 속도·이동은 모두 폰이 빨리 돌지 않을 때 찍은 관측끼리만 본다. 돌 때 관측이 섞이면 주의로만 알린다.
@@ -133,17 +150,37 @@ public static class HazardEvaluator
     // #229: 구간은 폰이 빨리 돌지 않을 때 찍은 마지막 관측들(WorldTracker.SteadyObservationCount)이다.
     private static bool MovedBeyondNoise(WorldTrack track, Vector3 playerPos)
     {
-        int n = track.measuredHistory.Count;
-        int first = n - Mathf.Min(n, WorldTracker.SteadyObservationCount(track));
-        if (n - first < 2) return false;
-        float span = track.measuredHistoryTimes[n - 1] - track.measuredHistoryTimes[first];
-        if (span < 0.001f) return false;
-        Vector3 oldest = track.measuredHistory[first];
-        Vector3 newest = track.measuredHistory[n - 1];
+        if (!TryGetSteadySpan(track, out Vector3 oldest, out Vector3 newest, out float span)) return false;
         float moved = HorizontalDistance(oldest, newest);
         if (moved / span < MinVehicleApproachSpeed) return false;
         return moved > 2f * WorldTracker.PositionNoise(HorizontalDistance(newest, playerPos));
     }
+
+    // 스무딩한 속도나 최근 관측 구간(MovedBeyondNoise와 같은 구간)의 평균 속도 중 하나라도 maxSpeed를 넘는지.
+    private static bool LooksFasterThan(WorldTrack track, Vector3 horizontalVelocity, float maxSpeed)
+    {
+        if (horizontalVelocity.magnitude > maxSpeed) return true;
+        return TryGetSteadySpan(track, out Vector3 oldest, out Vector3 newest, out float span)
+            && HorizontalDistance(oldest, newest) / span > maxSpeed;
+    }
+
+    // 폰이 빨리 돌지 않을 때 찍은 마지막 관측들(WorldTracker.SteadyObservationCount)의 처음·끝 위치와 걸린 시간. 두 개 미만이면 false.
+    private static bool TryGetSteadySpan(WorldTrack track, out Vector3 oldest, out Vector3 newest, out float span)
+    {
+        oldest = newest = default;
+        span = 0f;
+        int n = track.measuredHistory.Count;
+        int first = n - Mathf.Min(n, WorldTracker.SteadyObservationCount(track));
+        if (n - first < 2) return false;
+        span = track.measuredHistoryTimes[n - 1] - track.measuredHistoryTimes[first];
+        if (span < 0.001f) return false;
+        oldest = track.measuredHistory[first];
+        newest = track.measuredHistory[n - 1];
+        return true;
+    }
+
+    // 자동차·트럭·버스. 자전거·오토바이는 WorldTracker.IsFastVehicle이지만 MaxCarApproachSpeed를 쓰지 않는다.
+    private static bool IsCar(string label) => label == DetectionLabels.Car || label == DetectionLabels.Truck || label == DetectionLabels.Bus;
 
     // #170 리뷰: 혼자 서 있는 차도 두 관측이 위치 흔들림(PositionNoise, 최대 0.8m)만큼 반대로 튀면 0.3초 사이 5m/s처럼 보인다.
     // 그래서 두 관측 사이 이동이 흔들림의 2배보다 확실히 커야 한다. 10m/s 차는 0.3초에 3m라 통과하고, 5m/s 차는 예전처럼 3번째에 본다.

@@ -121,12 +121,13 @@ public class TurningParkedCarTests
         Obs(53.10f, "car#10", -14.5f, -1.1f, 0.38f, 0.58f, 0.56f, 0.69f, 7.6f),
     };
 
-    // 회전을 모르면(예전) 네 트랙 모두 위험이 된다 — 로그를 그대로 재현하는지 확인.
+    // 회전을 모르면(예전) 네 트랙 모두 위험이 됐다(로그). 11/20부터 car#7~9는 회전을 몰라도 위험이 아니다.
+    // 7m/s(HazardEvaluator.MaxCarApproachSpeed)보다 빠르게(약 10~17m/s) 보였기 때문이다. car#10만 재현된다.
     [Test]
     public void LoggedTurnReproducesFalseApproachesWithoutTurnInfo()
     {
         HashSet<string> imminent = ReplayLoggedTurn(useTurn: false);
-        Assert.That(imminent, Is.EquivalentTo(new[] { "car#7", "car#8", "car#9", "car#10" }));
+        Assert.That(imminent, Is.EquivalentTo(new[] { "car#10" }));
     }
 
     [Test]
@@ -218,6 +219,7 @@ public class TurningParkedCarTests
     //   초당 60°: 돌 때 0.45 → 0.10번, 초당 35°: 0.35 → 0.10번, 그 뒤 3초는 둘 다 0 → 0번
     // 남은 0.10번(20번 중 2번)은 돌기 전 서 있을 때 두 번 본 12m 차가 거리 흔들림으로 2.4m 뛰어 "혼자 빠른 차"(#169)가 된 것이다.
     // 돌기 시작하며 복도가 그 차 쪽으로 가서 위험이 됐다. 돌 때 찍은 관측 때문이 아니다(먼 거리 흔들림은 따로 다룬다).
+    // 11/20 MaxCarApproachSpeed(7m/s) 뒤: 초당 60° 0.10 → 0.00번, 35° 0.15 → 0.05번. 회전 정보가 없을 때의 오탐도 그만큼 줄었다.
     [TestCase(60f)]
     [TestCase(35f)]
     public void TurningInPlaceRarelyStartsImminent(float degreesPerSecond)
@@ -295,10 +297,10 @@ public class TurningParkedCarTests
     // 돌 때 관측은 다가옴 근거로 쓰지 않으므로, 멈춘 뒤 관측 3번(빠르고 혼자면 2번)이 필요하다. 그동안 복도 안이면 주의다.
     // 2026-11-19 결과: 초당 60°·35° 모두 5m/s 9.7·9.8m, 10m/s 7.4·7.8m로 그대로다(놓침 1/20도 그대로).
     // 차가 화면에 들어오는 건 돌기 끝 무렵이고, 멈춘 뒤 0.3초면 0.7초 창 안의 회전이 15° 아래로 내려간다.
+    // 11/20: 7m/s(HazardEvaluator.MaxCarApproachSpeed)보다 빠르게 보이면 주의로만 알려서 5m/s 7.7m(놓침 3)다.
+    //   위치 흔들림(8%)으로 5m/s 차가 빠르게 찍힐 때가 있어서 5m/s도 조금 늦어졌다. 10m/s는 위험이 아니라서 뺐다.
     [TestCase(5f, 60f, 6f)]
-    [TestCase(10f, 60f, 6f)]
     [TestCase(5f, 35f, 6f)]
-    [TestCase(10f, 35f, 5f)]
     public void OncomingCarAfterTurnIsStillImminent(float speed, float degreesPerSecond, float minDistance)
     {
         var (before, missedBefore) = OncomingAfterTurn(speed, degreesPerSecond, useTurn: false);

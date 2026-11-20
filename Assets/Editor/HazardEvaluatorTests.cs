@@ -119,11 +119,35 @@ public class HazardEvaluatorTests
         Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
     }
 
+    // 0.3초에 1.5m = 5m/s.
     [Test]
     public void ApproachingVehicleInHallwayIsImminent()
     {
         WorldTrack track = null;
-        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(0f, 0f, 15f - 2.5f * i));
+        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(0f, 0f, 15f - 1.5f * i));
+
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
+    }
+
+    // 11/20: MaxCarApproachSpeed(7m/s)보다 빠르게 보이는 차는 다가옴으로 보지 않고 주의로만 알린다. 0.3초에 2.5m(8.3m/s).
+    // 마지막 관측 10m(5m 밖)와 3.5m(스무딩한 위치 약 4.1m, 5m 안) 모두 같다.
+    [TestCase(15f)]
+    [TestCase(8.5f)]
+    public void FastApproachingCarIsOnlyLowTone(float startZ)
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(0f, 0f, startZ - 2.5f * i));
+
+        Assert.That(track.velocity.magnitude, Is.GreaterThan(HazardEvaluator.MaxCarApproachSpeed));
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
+    }
+
+    // 자전거는 인도에서 빠를 수 있어서 속도 상한을 쓰지 않는다.
+    [Test]
+    public void FastApproachingBicycleIsStillImminent()
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 3; i++) track = Observe("bicycle", new Vector3(0f, 0f, 15f - 2.5f * i));
 
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
     }
