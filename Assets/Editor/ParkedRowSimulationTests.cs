@@ -63,6 +63,8 @@ public class ParkedRowSimulationTests
     // #169(빠르고 주변에 차가 없으면 관측 2번): 주차 오탐 그대로, 5m/s 9.4m(놓침 1), 10m/s 6.8 → 9.4m(놓침 6 → 0), 14m/s 놓침 11 → 4
     // 뒤따라오는 차를 근거에서 빼기 전(#158 1차)은 4.4번·2.2번이었다. 그 대신 앞차를 놓치지 않는다(WorldTrackerTests.FollowingCarDoesNotHideLeadingCar).
     // 빠른 차는 15m 안에서 세 번 보기 전에 가까워져서, 주변에 차가 없으면 관측 2번으로 본다(#169). 남은 놓침은 두 번도 못 본 경우다.
+    // 11/20: 7m/s(HazardEvaluator.MaxCarApproachSpeed)보다 빠르게 보이는 차는 위험 없이 주의로만 알려서 10·14m/s 케이스를 뺐다.
+    //   5m/s 첫 위험은 8.4m(놓침 1)다. 빠른 차는 CarSpeedScopeSimulationTests가 앱 흐름대로 본다.
     [TestCase(0.5f, 0.08f, 6f)]
     [TestCase(0.75f, 0.04f, 3f)]
     public void ParkedRowRarelyLooksLikeAnApproachingCar(float detectProbability, float radialNoise, float maxAverage)
@@ -74,9 +76,8 @@ public class ParkedRowSimulationTests
         Assert.That(average, Is.LessThanOrEqualTo(maxAverage));
     }
 
+    [TestCase(3f, 8f, 1)]
     [TestCase(5f, 8f, 1)]
-    [TestCase(10f, 8f, 1)]
-    [TestCase(14f, 4f, 5)]
     public void OncomingCarIsStillImminent(float speed, float minDistance, int maxMissed)
     {
         DetectProbability = 0.75f;

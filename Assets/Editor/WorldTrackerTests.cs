@@ -847,7 +847,7 @@ public class WorldTrackerTests
         }
     }
 
-    // #169: 혼자 빠르게 다가오는 차는 관측 2번에 위험이다.
+    // #169: 혼자 빠르게 다가오는 차는 관측 2번에 위험이다. 11/20부터 7m/s(HazardEvaluator.MaxCarApproachSpeed)까지만이라 6.5m/s로 본다.
     [Test]
     public void LoneFastCarIsImminentOnSecondSighting()
     {
@@ -855,7 +855,7 @@ public class WorldTrackerTests
         try
         {
             RunCycle(("car", new Vector3(0.3f, 0f, 12f)));
-            RunCycle(("car", new Vector3(0.3f, 0f, 9f))); // 10m/s
+            RunCycle(("car", new Vector3(0.3f, 0f, 10.05f))); // 6.5m/s
             WorldTrack track = SingleTrack();
             Assert.IsFalse(track.startedNearOtherVehicle);
             Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(track, playerObject.transform, 15f, 2f, 5f));
@@ -898,14 +898,14 @@ public class WorldTrackerTests
             for (int i = 0; i < 3; i++) RunCycle(("car", parked));
 
             RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 12f)));
-            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 9f)));
+            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 10.05f))); // 6.5m/s
             WorldTrack moving = null;
             foreach (WorldTrack t in tracker.GetAllTracks()) if (Mathf.Abs(t.lastMeasuredPosition.x - 0.3f) < 0.01f) moving = t;
             Assert.IsNotNull(moving);
             Assert.IsTrue(moving.startedNearOtherVehicle);
             Assert.AreNotEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(moving, playerObject.transform, 15f, 2f, 5f), "관측 2번으로는 아직 아니다.");
 
-            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 6f)));
+            RunCycle(("car", parked), ("car", new Vector3(0.3f, 0f, 8.1f)));
             Assert.AreEqual(HazardDecision.Imminent, HazardEvaluator.Evaluate(moving, playerObject.transform, 15f, 2f, 5f), "관측 3번째에 위험이다.");
         }
         finally
