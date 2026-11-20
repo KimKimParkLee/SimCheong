@@ -69,6 +69,11 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private float nearVehicleHideDistance = 4f; // 이 안으로 들어오면 숨긴다 (m, 수평)
     [SerializeField] private float nearVehicleShowDistance = 4.3f; // 이 밖으로 나가야 다시 보인다 (경계에서 깜빡이지 않게)
 
+    // A-31 (11/21 성운): 원·모형·라벨이 처음 뜰 때 한 프레임에 "뾱" 나타나서 어색했다. 작게 시작해 커지며(모형·원·횡단보도)
+    // 글자는 투명에서 진해지며 나타난다. 재질은 안 바꿔서(크기·글자 투명도만) 폰 부담이 없다. 놓쳤다가 다시 보이는 모형도 같다.
+    [Header("처음 나타날 때 (A-31)")]
+    [SerializeField, Min(0f)] private float appearSeconds = 0.35f; // 0이면 예전처럼 바로 나타난다
+
     // 진하게(불투명도 85~90%) 칠한다. 연하면 바닥·복도 색에 묻혀 저시력 사용자가 알아보기 어렵다.
     // A-26: 검정·회색 화면에 맞춘 색 (UiTheme). 어두운 바닥 위라 조금 밝은 빨강·주황을 쓴다.
     private static readonly Color ImminentColor = UiTheme.WithAlpha(UiTheme.Danger, 0.9f); // #EF4444
@@ -106,6 +111,8 @@ public class HazardFloorView : MonoBehaviour
         public Vector4 footprint; // C-37: 모델 바닥 크기 (x·y = 바닥 가운데의 로컬 x·z, z·w = 반폭·반길이)
         public float notSeenSince = -1f; // C-37: Observed가 아니게 된 시각 (보이는 중이면 -1)
         public bool nearHidden; // C-37: 가까운 차라 모형을 숨긴 상태
+        public float appearStart; // A-31: 원·라벨이 처음 뜬 시각
+        public float modelAppearStart; // A-31: 모형이 붙거나 다시 보이기 시작한 시각
         public float baseDiameter;
         public TextMeshPro label;
         public string lastText;
@@ -253,6 +260,7 @@ public class HazardFloorView : MonoBehaviour
         public float lastUpdate;
         public Vector3 shownGround;
         public bool hasShown;
+        public float appearStart; // A-31
     }
 
     private readonly Dictionary<int, CrosswalkMark> crosswalkMarks = new Dictionary<int, CrosswalkMark>();
@@ -291,10 +299,12 @@ public class HazardFloorView : MonoBehaviour
             dir.Normalize();
 
             float length = CrosswalkArrowDepth + CrosswalkStripeDepth;
+            float appear = AppearProgress(Time.time - mark.appearStart, appearSeconds); // A-31
             Transform t = mark.quad.transform;
             t.position = mark.shownGround + dir * (length * 0.5f - CrosswalkArrowDepth) + Vector3.up * 0.04f;
             t.rotation = Quaternion.LookRotation(Vector3.down, dir); // 앞면이 위, 텍스처 세로(v)가 앞쪽
-            t.localScale = new Vector3(CrosswalkWidth, length, 1f);
+            t.localScale = new Vector3(CrosswalkWidth, length, 1f) * appear;
+            if (mark.label.alpha != appear) mark.label.alpha = appear;
 
             mark.labelAnchor = mark.shownGround + dir * (CrosswalkStripeDepth * 0.5f) + Vector3.up * 0.6f;
             mark.label.transform.position = mark.labelAnchor;
@@ -321,6 +331,7 @@ public class HazardFloorView : MonoBehaviour
         mark.quad = CreateFlatQuad($"Crosswalk_{e.TrackId}", crosswalkTexture, DiscRenderQueue, out mark.material);
         mark.material.color = Color.white; // 색은 텍스처가 정한다 (흰 줄무늬 + 주황 꺾쇠)
         mark.label = CreateLabel($"CrosswalkLabel_{e.TrackId}");
+        mark.appearStart = Time.time;
         return mark;
     }
 
@@ -407,6 +418,18 @@ public class HazardFloorView : MonoBehaviour
         return tex;
     }
 
+    /// <summary>
+    /// A-31: 처음 나타날 때 진행도(0~1). 처음엔 빠르게 커지고 끝에서 천천히 멈춘다(ease-out cubic).
+    /// duration이 0 이하이면 바로 1(예전처럼 한 번에 나타남).
+    /// </summary>
+    public static float AppearProgress(float elapsed, float duration)
+    {
+        if (duration <= 0f || elapsed >= duration) return 1f;
+        if (elapsed <= 0f) return 0f;
+        float u = 1f - elapsed / duration;
+        return 1f - u * u * u;
+    }
+
     /// <summary>카메라에서 거리(m)에 따른 라벨 크기 배율. 거리에 비례하고 위아래 한계가 있다.</summary>
     public static float LabelScaleFor(float distance)
     {
@@ -426,6 +449,7 @@ public class HazardFloorView : MonoBehaviour
         marker.pulse.SetActive(false);
 
         marker.label = CreateLabel($"HazardFloorLabel_{e.TrackId}");
+        marker.appearStart = Time.time;
         return marker;
     }
 
@@ -459,7 +483,9 @@ public class HazardFloorView : MonoBehaviour
         marker.hasShown = true;
 
         float diameter = marker.baseDiameter * discSizeMultiplier; // 매 프레임 적용 - 재생 중에 Inspector에서 바꿔 보며 맞출 수 있게
-        marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f); // 눕힌 사각형이라 x·y가 바닥의 가로·세로
+        float appear = AppearProgress(Time.time - marker.appearStart, appearSeconds); // A-31: 원은 작게 시작해 커지고 글자는 진해진다
+        marker.disc.transform.localScale = new Vector3(diameter, diameter, 1f) * appear; // 눕힌 사각형이라 x·y가 바닥의 가로·세로
+        if (marker.label.alpha != appear) marker.label.alpha = appear;
         marker.disc.transform.position = marker.shownGround + Vector3.up * 0.05f; // 지면에 묻히거나 깜빡이지 않게 살짝 띄운다
         UpdateModel(marker, origin, e.Label, e.IsStatic);
         bool modelShown = marker.model != null && marker.model.activeSelf;
@@ -547,7 +573,15 @@ public class HazardFloorView : MonoBehaviour
 
         // C-37 ①③: 놓친 트랙과 가까운 차는 모형만 숨긴다. 붙여 둔 채 숨겨서 다시 보일 때 방향·자세가 이어진다
         bool visible = !HiddenAsNotSeen(marker) && !HiddenAsNearVehicle(marker, label, origin);
-        if (marker.model.activeSelf != visible) marker.model.SetActive(visible);
+        if (marker.model.activeSelf != visible)
+        {
+            marker.model.SetActive(visible);
+            if (visible) marker.modelAppearStart = Time.time; // A-31: 다시 보일 때도 스르륵
+        }
+
+        // A-31: 모형은 바닥 가운데(pivot)를 기준으로 작게 시작해 커진다. 바닥 크기(footprint)는 pivot 공간에서 재서 크기와 상관없다.
+        float grow = AppearProgress(Time.time - marker.modelAppearStart, appearSeconds);
+        if (t.localScale.x != grow) t.localScale = Vector3.one * grow;
     }
 
     // C-37 ①: 놓친(Lost·Predicted·Stale) 상태가 notSeenHideSeconds 넘게 이어지면 숨긴다.
@@ -674,6 +708,8 @@ public class HazardFloorView : MonoBehaviour
         marker.modelKey = key;
         marker.footprint = GetFootprint(key, model); // C-37 ②
         marker.nearHidden = false;
+        marker.modelAppearStart = Time.time; // A-31
+        model.transform.localScale = Vector3.zero; // 첫 프레임에 원래 크기로 번쩍 보이지 않게 (UpdateModel이 키운다)
         marker.pose = model.GetComponent<HazardPersonPose>();
         marker.modelHeight = factory ? HazardModelFactory.HeightOf(label)
                            : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
@@ -684,6 +720,7 @@ public class HazardFloorView : MonoBehaviour
     {
         if (marker.model == null) return;
         marker.model.SetActive(false);
+        marker.model.transform.localScale = Vector3.one; // A-31: 커지던 중에 돌려줘도 다음에 원래 크기로 재게
         if (!modelPool.TryGetValue(marker.modelKey, out Stack<GameObject> pool))
         {
             pool = new Stack<GameObject>();
