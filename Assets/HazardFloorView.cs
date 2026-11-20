@@ -525,7 +525,7 @@ public class HazardFloorView : MonoBehaviour
         Transform t = marker.model.transform;
         t.position = marker.shownGround;
 
-        // 방향 (A-28): 처음 방향은 InitialYaw(#237, C-38) - 탈것은 사용자를 등지고, 사람·고정물은 사용자 쪽.
+        // 방향 (A-28): 처음 방향은 InitialYaw(#237, C-38) - 모두 사용자 쪽. 11/21부터 탈것도 고정물처럼 다시는 안 돈다(IsFixedLabel).
         // 서 있는 차가 사용자를 보고 달려오는 것처럼 보이지 않게 한다. 그 뒤로는 HazardHeading이 정한다
         // (고정 물체는 안 돈다, 움직이는 것은 확실히 움직일 때만 천천히, 처음 움직일 때는 가는 방향으로 바로).
         if (marker.heading == null)
