@@ -160,4 +160,43 @@ public class HazardModelFactoryTests
         Assert.That(HazardFloorView.LabelScaleFor(0.5f), Is.EqualTo(0.2f).Within(1e-5f), "아주 가까워도 너무 작아지지 않게");
         Assert.That(HazardFloorView.LabelScaleFor(100f), Is.EqualTo(4f).Within(1e-5f), "아주 멀어도 너무 커지지 않게");
     }
+
+    // A-31: 처음 나타날 때 0에서 1까지 끊김 없이 늘고, 처음엔 빠르게(절반 시간에 87.5%) 끝에서 천천히 멈춘다
+    [Test]
+    public void AppearProgress_EasesFromZeroToOne()
+    {
+        const float d = 0.35f;
+        Assert.That(HazardFloorView.AppearProgress(0f, d), Is.EqualTo(0f));
+        Assert.That(HazardFloorView.AppearProgress(d * 0.5f, d), Is.EqualTo(0.875f).Within(1e-4f));
+        Assert.That(HazardFloorView.AppearProgress(d, d), Is.EqualTo(1f));
+        Assert.That(HazardFloorView.AppearProgress(5f, d), Is.EqualTo(1f), "다 나타난 뒤엔 1");
+        Assert.That(HazardFloorView.AppearProgress(0f, 0f), Is.EqualTo(1f), "0초면 예전처럼 바로");
+        float last = 0f;
+        for (int i = 1; i <= 35; i++)
+        {
+            float p = HazardFloorView.AppearProgress(i * 0.01f, d);
+            Assert.That(p, Is.GreaterThanOrEqualTo(last), "줄어들지 않는다");
+            last = p;
+        }
+    }
+
+    // A-31: 사라질 때는 1에서 0으로 끊김 없이 줄고(처음엔 천천히), 줄어들던 크기에서 다시 커질 시작 시각을 되돌려 찾는다
+    [Test]
+    public void LeaveProgress_ShrinksToZero_AndAppearElapsedForInverts()
+    {
+        const float d = 0.35f;
+        Assert.That(HazardFloorView.LeaveProgress(0f, d), Is.EqualTo(1f));
+        Assert.That(HazardFloorView.LeaveProgress(d * 0.5f, d), Is.EqualTo(0.875f).Within(1e-4f), "절반 시간에 아직 크게 남는다");
+        Assert.That(HazardFloorView.LeaveProgress(d, d), Is.EqualTo(0f));
+        Assert.That(HazardFloorView.LeaveProgress(0f, 0f), Is.EqualTo(0f), "0초면 예전처럼 바로 사라진다");
+        float last = 1f;
+        for (int i = 1; i <= 35; i++)
+        {
+            float p = HazardFloorView.LeaveProgress(i * 0.01f, d);
+            Assert.That(p, Is.LessThanOrEqualTo(last), "커지지 않는다");
+            last = p;
+        }
+        foreach (float f in new[] { 0f, 0.2f, 0.5f, 0.9f, 1f })
+            Assert.That(HazardFloorView.AppearProgress(HazardFloorView.AppearElapsedFor(f, d), d), Is.EqualTo(f).Within(1e-4f), $"크기 {f}에서 이어서 커진다");
+    }
 }
