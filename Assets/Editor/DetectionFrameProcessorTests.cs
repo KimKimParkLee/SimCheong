@@ -243,6 +243,24 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(6f, counts.LastAcceptedDistance, Tolerance);
     }
 
+    // #123: "가까움"으로 버린 관측 중 사람 수와 가장 짧은 광선 길이·수평 거리를 남긴다. 바로 앞 사람이 실제로 버려지는지 걷기에서 본다.
+    [Test]
+    public void TooNearCountsPeopleAndNearestRange()
+    {
+        Rect box = new Rect(0.2f, 0.3f, 0.4f, 0.5f);
+        EnqueueDistances(1.2f, 1.2f, 1.2f, 1.2f);
+        EnqueueDistances(1.0f, 1.0f, 1.0f, 1.0f);
+
+        Process(Stock(DetectionLabels.Person, box), Stock(DetectionLabels.Car, box));
+
+        DetectionFrameProcessor.StageCounts counts = processor.TakeCounts();
+        Assert.AreEqual(2, counts.TooNear);
+        Assert.AreEqual(1, counts.TooNearPerson);
+        Assert.AreEqual(1.0f, counts.TooNearMinRange, Tolerance);
+        Assert.That(counts.TooNearMinHorizontal, Is.InRange(1.0f, 1.2f)); // 가짜 광선은 화면 x를 옆 거리로 쓴다
+        Assert.AreEqual(0, processor.TakeCounts().TooNearPerson, "가져가면 0부터 다시 센다");
+    }
+
     [Test]
     public void TakingCountsStartsAgainFromZero()
     {

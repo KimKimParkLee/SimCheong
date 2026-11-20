@@ -71,6 +71,16 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     }
 
     /// <summary>
+    /// #123: [B 진단]의 "가까움" 부분. 버린 관측이 있으면 그중 사람 수와 가장 짧은 광선 길이·수평 거리를 붙인다.
+    /// 예: "가까움 0", "가까움 3(사람 2, 가장 가까운 광선 1.2m·수평 0.6m)". 앞의 "가까움 N"은 예전과 같다.
+    /// </summary>
+    public static string FormatTooNear(in DetectionFrameProcessor.StageCounts s)
+    {
+        if (s.TooNear == 0) return "가까움 0";
+        return $"가까움 {s.TooNear}(사람 {s.TooNearPerson}, 가장 가까운 광선 {s.TooNearMinRange:F1}m·수평 {s.TooNearMinHorizontal:F1}m)";
+    }
+
+    /// <summary>
     /// 위험 시작 로그 끝에 붙이는 복도 방향. 예: "복도 걷는 방향(폰 +12°) 대상 복도 기준 -3°", "복도 폰 방향(서 있음)".
     /// 11/20 규민: 이벤트 방향(BearingDegrees, 줄 앞쪽 "방향 N°")은 폰 기준이라 걷는 방향 복도와 최대 30° 다를 수 있다.
     /// C는 ±15°만 "정면"이라 걷는 방향 정면의 차를 "왼쪽 앞"으로 말할 수 있다. 그래서 대상의 복도 기준 각도도 남긴다(오른쪽 +).
@@ -365,7 +375,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         // #155: 허공 중 "가파름"은 아래를 충분히 봤는데도 안 맞은 샘플이다. 많으면 지도 지형이 실제 땅과 어긋났다.
         // #155 2단계: 허공 중 "평면"은 지형 대신 바닥 높이 평면으로 위치를 찾은 샘플이다.
         sb.Append($" → 크기 {s.BoxSize}, 아래 잘림 {s.EdgeHidden}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
-        sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, 가까움 {s.TooNear} → 추적 {s.Accepted}");
+        sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, {FormatTooNear(s)} → 추적 {s.Accepted}");
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         // #229: 이 구간에서 폰이 가장 많이 돈 각도(0.7초 안)와, 빨리 돈 것으로 본 프레임 수. 걸을 때 흔들림이 기준(15°)에 걸리는지 본다.
         sb.Append($" | 폰 회전 최대 {s.MaxCameraTurn:F0}°(빠름 {s.FastTurnFrames}프레임)");

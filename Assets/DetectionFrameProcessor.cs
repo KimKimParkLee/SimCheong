@@ -51,6 +51,11 @@ public class DetectionFrameProcessor
         public int Spread; // 샘플 거리가 크게 엇갈려 버림
         public int TooFar;
         public int TooNear;
+        // #123: "가까움"으로 버린 관측 중 사람 수와, 가장 짧은 바닥 광선 길이(m)·그때 사용자와 수평 거리(m). 0이면 없음.
+        // 기준(MinDistanceMeters 1.5m)은 광선 길이라 폰 높이 1.3m면 수평 약 0.75m 안이다. 바로 앞 사람이 실제로 버려지는지 걷기에서 본다.
+        public int TooNearPerson;
+        public float TooNearMinRange;
+        public float TooNearMinHorizontal;
         public int Accepted; // 모든 기준을 지나 트래커에 넣음
         public float LastAcceptedDistance; // 마지막으로 넣은 관측의 거리(m)
         public float MaxCameraTurn; // #229: 프레임마다 잰 폰 회전(CameraTurnMeter) 중 가장 큰 값(도)
@@ -143,7 +148,7 @@ public class DetectionFrameProcessor
             }
 
             SampleGround(frame, result.Bounds, heightPixels, result.Label == DetectionLabels.Crosswalk);
-            if (!TryPickGroundPoint(result.Label, out Vector3 ground)) continue;
+            if (!TryPickGroundPoint(result.Label, playerPosition, out Vector3 ground)) continue;
 
             var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
                 result.Bounds, counts.LastAcceptedDistance, result.Confidence, cameraTurn);
@@ -188,7 +193,7 @@ public class DetectionFrameProcessor
     }
 
     // 거리의 중앙값을 고른다. 샘플끼리 거리가 크게 엇갈리면 이 관측 자체를 믿을 수 없다고 보고 버린다.
-    private bool TryPickGroundPoint(string label, out Vector3 ground)
+    private bool TryPickGroundPoint(string label, Vector3 playerPosition, out Vector3 ground)
     {
         ground = default;
         if (hits.Count == 0) // 모두 지형에 안 맞았다 (허공 등)
@@ -220,6 +225,14 @@ public class DetectionFrameProcessor
         if (distance < MinDistanceMeters)
         {
             counts.TooNear++;
+            if (label == DetectionLabels.Person) counts.TooNearPerson++;
+            if (counts.TooNearMinRange <= 0f || distance < counts.TooNearMinRange)
+            {
+                counts.TooNearMinRange = distance;
+                Vector3 offset = hits[median] - playerPosition;
+                offset.y = 0f;
+                counts.TooNearMinHorizontal = offset.magnitude;
+            }
             return false;
         }
 
