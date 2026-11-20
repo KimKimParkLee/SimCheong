@@ -36,8 +36,14 @@ public class HazardHeadingTests
     public void SteadyMovement_TurnsSmoothly_ThenHoldsWhenStopped()
     {
         var h = new HazardHeading(0f, false);
-        float maxStep = 0f, last = 0f;
-        for (int i = 0; i < 120; i++) // 4초 동안 동쪽(+X)으로 1.5m/s
+        // 처음 움직임은 바로 맞추므로(FirstMovement_SnapsFromGuessedHeading), 북쪽(+Z)으로 한 번 움직였다가 완전히 멈춘 뒤 돌기를 본다
+        for (int i = 0; i < 60; i++) h.Step(new Vector3(0f, 0f, 1.5f), Dt);
+        Assert.That(h.IsMoving, Is.True);
+        for (int i = 0; i < 300; i++) h.Step(Vector3.zero, Dt);
+        Assert.That(h.IsMoving, Is.False);
+        Assert.That(h.Yaw, Is.EqualTo(0f).Within(1f));
+        float maxStep = 0f, last = h.Yaw;
+        for (int i = 0; i < 120; i++) // 그다음 4초 동안 동쪽(+X)으로 1.5m/s
         {
             float y = h.Step(new Vector3(1.5f, 0f, 0f), Dt);
             maxStep = Mathf.Max(maxStep, Mathf.Abs(Mathf.DeltaAngle(last, y)));
@@ -68,6 +74,37 @@ public class HazardHeadingTests
         for (int i = 0; i < 9; i++) h.Step(new Vector3(3f, 0f, 0f), Dt); // 0.3초만 튐
         for (int i = 0; i < 60; i++) h.Step(Vector3.zero, Dt);
         Assert.That(h.Yaw, Is.EqualTo(0f).Within(0.01f), "잠깐 튄 값으로는 돌지 않는다");
+    }
+
+    // 11/21 찬빈: 서 있는 차가 사용자를 보고 서서 달려오는 것처럼 보였다. 탈것은 처음에 등지고 선다.
+    [Test]
+    public void InitialYaw_VehiclesFaceAway_OthersFaceUser()
+    {
+        Assert.That(HazardHeading.InitialYaw("car", 30f), Is.EqualTo(-150f).Within(1e-3f));
+        Assert.That(HazardHeading.InitialYaw("Truck", -170f), Is.EqualTo(10f).Within(1e-3f));
+        Assert.That(HazardHeading.InitialYaw("bus", 0f), Is.EqualTo(180f).Within(1e-3f));
+        foreach (string label in new[] { "motorcycle", "bicycle", "kickboard" })
+            Assert.That(HazardHeading.FacesAwayAtFirst(label), Is.True, label);
+        Assert.That(HazardHeading.InitialYaw("person", 30f), Is.EqualTo(30f), "사람은 예전처럼 사용자 쪽");
+        Assert.That(HazardHeading.InitialYaw("bollard", 30f), Is.EqualTo(30f), "고정물도 사용자 쪽");
+        Assert.That(HazardHeading.InitialYaw(null, 30f), Is.EqualTo(30f));
+    }
+
+    // 등지고 선 차가 정말 다가오면, 처음 움직임을 확인하는 순간 바로 사용자 쪽(가는 방향)을 본다. 천천히 돌며 후진하는 것처럼 보이지 않게.
+    [Test]
+    public void FirstMovement_SnapsFromGuessedHeading()
+    {
+        var h = new HazardHeading(HazardHeading.InitialYaw("car", 0f), false); // 사용자는 북쪽(+Z), 차는 남쪽을 보고 서 있다
+        var toUser = new Vector3(0f, 0f, 3f); // 3m/s로 사용자 쪽으로
+        bool wasMoving = false;
+        for (int i = 0; i < 90; i++)
+        {
+            h.Step(toUser, Dt);
+            if (!h.IsMoving) Assert.That(Mathf.Abs(Mathf.DeltaAngle(h.Yaw, 180f)), Is.LessThan(0.01f), "움직임 확인 전에는 돌지 않는다");
+            else if (!wasMoving) Assert.That(Mathf.Abs(Mathf.DeltaAngle(h.Yaw, 0f)), Is.LessThan(1f), "확인되는 순간 바로 가는 방향");
+            wasMoving = h.IsMoving;
+        }
+        Assert.That(wasMoving, Is.True);
     }
 
     [Test]
