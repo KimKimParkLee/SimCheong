@@ -18,14 +18,29 @@ public enum HazardDecision { None, LowTone, Imminent }
 /// </summary>
 public static class HazardEvaluator
 {
+    /// <summary>복도가 폰 방향(player.forward)인 판정. 걷는 방향 복도는 아래 오버로드에 hallwayForward로 넘긴다.</summary>
     public static HazardDecision Evaluate(WorldTrack track, Transform player, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
     {
-        bool inHallway = IsInHallway(track.position, player, hallwayLength, hallwayHalfWidth);
-        bool closeInHallway = inHallway && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
+        return Evaluate(track, player, player.forward, hallwayLength, hallwayHalfWidth, staticImminentDistance);
+    }
 
+    /// <summary>
+    /// hallwayForward: 복도 방향. HazardEventPublisher는 걷고 있으면 걷는 방향, 아니면 폰 방향을 넘긴다(WalkingDirection).
+    /// 횡단보도 안내만은 폰을 비춰 찾는 것이라 항상 폰 방향(player.forward)으로 본다.
+    /// </summary>
+    public static HazardDecision Evaluate(WorldTrack track, Transform player, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
+    {
         // #202: 횡단보도는 부딪힐 물체가 아니라 "앞에 횡단보도가 있다"는 안내다. 정면(복도 안) 5m 안이면 주의로만 알린다.
         // C는 횡단보도 주의를 트랙마다 음성 한 번 + 가벼운 진동으로 내고 비프는 내지 않는다(C-30). 신호 색은 모른다.
-        if (track.label == DetectionLabels.Crosswalk) return closeInHallway ? HazardDecision.LowTone : HazardDecision.None;
+        if (track.label == DetectionLabels.Crosswalk)
+        {
+            bool crosswalkAhead = IsInHallway(track.position, player.position, player.forward, hallwayLength, hallwayHalfWidth)
+                && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
+            return crosswalkAhead ? HazardDecision.LowTone : HazardDecision.None;
+        }
+
+        bool inHallway = IsInHallway(track.position, player.position, hallwayForward, hallwayLength, hallwayHalfWidth);
+        bool closeInHallway = inHallway && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
 
         // 정적 물체: "복도 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
         // (안 움직이니까) - 대신 사용자가 그 자리로 다가가고 있는 셈이므로 거리로만 판단.
@@ -35,14 +50,16 @@ public static class HazardEvaluator
         // 가깝지 않으면 아래 판정대로 낮은 톤을 유지한다.
         // #158 리뷰: 주차 자리 근처에서 움직이기 시작한 차도 같다. 바로 앞 주차 차가 출발해 사용자 쪽으로 나오는 경우다.
         // 움직임을 믿지 않는 동안(WorldTracker.IsNearParkedSpot)에도 5m 안이면 서 있을 때처럼 위험이다.
-        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track)) && closeInHallway) return HazardDecision.Imminent;
+        // 11/20: 차 정지 판정(WorldTracker, 관측 3번 연속 0.3m 안)은 흔들림에 자주 깨져서, 차·오토바이·자전거는 흔들림 안에서만 움직였으면 서 있는 것으로 본다.
+        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track) || LooksStoppedVehicle(track, player.position)) && closeInHallway
+            && (!WorldTracker.IsFastVehicle(track.label) || IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth)))) return HazardDecision.Imminent;
 
         // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
         if (inHallway && IsApproaching(track, player)) return HazardDecision.Imminent;
 
         // 복도 안이지만 안 다가옴(스쳐 지나감) / 복도 밖이지만 궤적상 다가올 수 있음
         // - 두 경우 모두 "낮은 톤으로 존재만 알림" 수준으로 통일 처리
-        if (inHallway || IsApproachingHallway(track, player, hallwayLength, hallwayHalfWidth)) return HazardDecision.LowTone;
+        if (inHallway || IsApproachingHallway(track, player.position, hallwayForward, hallwayLength, hallwayHalfWidth)) return HazardDecision.LowTone;
 
         return HazardDecision.None;
     }
@@ -212,7 +229,7 @@ public static class HazardEvaluator
     // 지금은 복도 밖에 있는 동적 물체가, 최근 이동 방향을 그대로 5m 더 연장했을 때
     // 복도 안에 들어오는지를 미리 내다본다. 이걸로 "아직 안 보이지만 곧 다가올 차"를
     // 복도 진입 전에 미리 낮은 톤으로 알릴 수 있다.
-    private static bool IsApproachingHallway(WorldTrack track, Transform player, float hallwayLength, float hallwayHalfWidth)
+    private static bool IsApproachingHallway(WorldTrack track, Vector3 playerPos, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth)
     {
         if (track.positionHistory.Count < 2) return false;
 
@@ -223,13 +240,40 @@ public static class HazardEvaluator
         // 거의 안 움직였으면 방향 자체가 무의미하다. 사람은 위치 흔들림만큼은 움직여야 방향을 믿는다(#121).
         float minMovement = WorldTracker.IsFastVehicle(track.label)
             ? 0.3f
-            : Mathf.Max(0.3f, WorldTracker.PositionNoise(HorizontalDistance(newest, player.position)));
+            : Mathf.Max(0.3f, WorldTracker.PositionNoise(HorizontalDistance(newest, playerPos)));
         if (movement.magnitude < minMovement) return false;
 
         Vector3 dir = movement.normalized;
         Vector3 projectedPos = newest + dir * 5f;
 
-        return IsInHallway(projectedPos, player, hallwayLength, hallwayHalfWidth);
+        return IsInHallway(projectedPos, playerPos, hallwayForward, hallwayLength, hallwayHalfWidth);
+    }
+
+    // 11/20: 차·오토바이·자전거가 최근 관측 구간(약 1초)에서 위치 흔들림 안에서만 움직였는지. Evaluate는 복도 안 5m면 서 있는 차처럼 위험으로 본다.
+    // 정지 판정(WorldTracker, 직전 관측과 0.3m 안이 3번 연속)은 흔들림에 자주 깨진다. 11/18 밤·11/19 로그의 서 있던 차는
+    // 연속 관측 사이가 3m 앞에서 0.14~0.5m, 5m 앞에서 0.14~0.81m였다(car#80·#88·#99). 그래서 5m 안 멈춘 차를 3m쯤에서야 알리거나 놓쳤다
+    // (SideParkedCarSimulationTests: 길 가운데 멈춘 차 20번 중 6번 놓침).
+    // 흔들림은 오가므로 구간 처음과 끝을 보면 거의 안 움직인다(#220 MovedBeyondNoise와 같은 구간). 기준은 흔들림 크기(거리의 20%, 0.3~0.8m)다.
+    // WorldTracker의 정지 판정은 그대로 둔다. 거기서 정지로 보면 트랙 위치가 고정돼서, 천천히 다가오는 차를 잘못 정지로 보면 다가옴을 못 본다.
+    // 여기서는 판정만 바꾸고 위치는 그대로다. 그래서 초속 1m쯤 천천히 움직이는 차도 복도 안 5m면 위험이 된다(안전 쪽).
+    public const int MinStoppedObservations = 3;
+
+    // 11/20: 멈춘 차·오토바이·자전거는 복도 좌우 이 폭(m) 안일 때만 "서 있는 차" 위험이다(복도 폭보다 넓으면 복도 폭).
+    // 위 판정으로 멈춘 차를 잘 잡게 되면, 주차 줄 옆을 바짝 붙어 걸을 때 1m 옆 범퍼까지 위험이 된다(시뮬레이션 1.20 → 2.95번).
+    // 앱은 차 위치를 상자 아래 한 점(네 곳 거리 중앙값)으로 잡아서, 정면을 막은 넓은 차도 가운데에서 약 0.5m 옆으로,
+    // 길에 끝만 걸친 차는 약 1m 옆으로 잡힌다. 그래서 너무 좁히면 길을 막은 차를 놓친다.
+    // SideParkedCarSimulationTests(걷는 방향 복도): 0.8m는 끝만 걸친 차를 20번 중 1~2번 놓쳤고, 1.0m는 바짝 붙어 걸을 때 1.90번,
+    // 0.9m는 놓침 0에 1.35번이었다. 사람은 넣지 않는다(위치를 발밑으로 잡아 폭이 좁다).
+    public const float StoppedVehicleHalfWidth = 0.9f;
+    public const float MinStoppedSpanSeconds = 0.5f;
+
+    private static bool LooksStoppedVehicle(WorldTrack track, Vector3 playerPos)
+    {
+        if (!WorldTracker.IsFastVehicle(track.label) || track.state != WorldTrackState.Confirmed) return false;
+        if (WorldTracker.SteadyObservationCount(track) < MinStoppedObservations) return false;
+        if (!TryGetSteadySpan(track, out Vector3 oldest, out Vector3 newest, out float span) || span < MinStoppedSpanSeconds) return false;
+        float tolerance = Mathf.Max(0.3f, WorldTracker.PositionNoise(HorizontalDistance(newest, playerPos)));
+        return HorizontalDistance(oldest, newest) <= tolerance;
     }
 
     // 거리는 모두 수평으로 잰다. 위험 이벤트의 거리(HazardEventPublisher)와 같다(#132).
@@ -242,20 +286,19 @@ public static class HazardEvaluator
         return Vector3.Distance(a, b);
     }
 
-    // 월드 좌표 하나가, 사용자 정면 기준 복도(사각형) 안에 있는지 판정.
-    // 사용자의 forward/right를 기준 축으로 삼아, 그 좌표를 "앞으로 얼마나, 옆으로 얼마나"인지로
+    // 월드 좌표 하나가, 사용자 기준 복도(사각형) 안에 있는지 판정.
+    // 복도 방향(forward)과 그 수평 직각(right)을 기준 축으로 삼아, 그 좌표를 "앞으로 얼마나, 옆으로 얼마나"인지로
     // 투영(Dot product)한 뒤, 그 값이 복도의 길이/폭 범위 안인지 확인하는 방식.
-    private static bool IsInHallway(Vector3 worldPos, Transform player, float hallwayLength, float hallwayHalfWidth)
+    private static bool IsInHallway(Vector3 worldPos, Vector3 playerPos, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth)
     {
-        Vector3 offset = worldPos - player.position;
+        Vector3 offset = worldPos - playerPos;
 
-        Vector3 forward = player.forward;
+        Vector3 forward = hallwayForward;
         forward.y = 0f; // 위아래 기울기는 무시 - 평면상의 복도이므로
+        if (forward.sqrMagnitude < 0.0001f) return false; // 폰이 바로 위·아래를 봐서 방향을 모름
         forward.Normalize();
 
-        Vector3 right = player.right;
-        right.y = 0f;
-        right.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
 
         float forwardDist = Vector3.Dot(offset, forward);
         float sideDist = Vector3.Dot(offset, right);

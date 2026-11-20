@@ -77,8 +77,10 @@ public class CarSpeedScopeSimulationTests
         Object.DestroyImmediate(playerObject);
     }
 
-    [TestCase(0.4f, 1.9f, 1.9f)]
-    [TestCase(0.3f, 2.0f, 2.8f)]
+    // 11/20 걷는 방향 복도·멈춘 차 판정 보강(SideParkedCarSimulationTests) 뒤: 0.4초 간격 주차A 1.75·주차B 0.25번, 0.3초 간격 1.80·0.30번.
+    // 주차B는 폰이 걷는 방향보다 10° 돌아 있어서 걷는 방향 복도로 크게 줄었다.
+    [TestCase(0.4f, 1.9f, 0.4f)]
+    [TestCase(0.3f, 2.0f, 0.5f)]
     public void ParkedRowRarelyRaisesCarDanger(float detectionInterval, float maxFarStraight, float maxTurned)
     {
         interval = detectionInterval;

@@ -340,6 +340,66 @@ public class HazardEvaluatorTests
     }
 
     // 8m/s에서 서서히 감속해 z=4에 멈춘 차. 정차 판정이 날 때까지 계속 관측한다.
+    // 11/20: 서 있는 차도 관측마다 0.3m 넘게 흔들리면 정지 판정(stillFrameCount)이 계속 0이다(11/19 car#99, 5m에서 0.73~0.81m).
+    // 흔들림은 오가므로 구간 처음과 끝은 거의 같다. 복도 안 5m면 서 있는 차처럼 위험이다.
+    [TestCase("car")]
+    [TestCase("motorcycle")]
+    [TestCase("bicycle")]
+    public void JitteringStoppedVehicleWithin5mIsImminent(string label)
+    {
+        WorldTrack track = null;
+        foreach (float z in new[] { 4.0f, 4.4f, 4.0f, 4.4f, 4.05f }) track = Observe(label, new Vector3(0.3f, 0f, z));
+
+        Assert.That(track.stillFrameCount, Is.LessThan(3), "예전 정지 판정으로는 서 있는 차가 아니다");
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track));
+    }
+
+    [Test]
+    public void JitteringStoppedCarBeyond5mIsLowTone()
+    {
+        WorldTrack track = null;
+        foreach (float z in new[] { 7.0f, 7.5f, 7.0f, 7.5f, 7.05f }) track = Observe("car", new Vector3(0.3f, 0f, z));
+
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
+    }
+
+    // 복도 안 5m에서 옆으로 지나가는 차(초속 2.5m)는 흔들림보다 많이 움직여서 서 있는 차가 아니다.
+    [Test]
+    public void CarCrossingWithin5mIsNotStopped()
+    {
+        WorldTrack track = null;
+        foreach (float x in new[] { -1.0f, -0.25f, 0.5f, 1.25f }) track = Observe("car", new Vector3(x, 0f, 4f));
+
+        Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
+    }
+
+    // 11/20: 멈춘 차는 복도 ±0.9m(StoppedVehicleHalfWidth) 안일 때만 위험이다. 주차 줄 옆을 바짝 붙어 걸을 때 1m 옆 범퍼가 위험이 되지 않게 한다.
+    // 사람은 그대로 복도 폭이다.
+    [TestCase("car", 1.1f, HazardDecision.LowTone)]
+    [TestCase("car", 0.8f, HazardDecision.Imminent)]
+    [TestCase("person", 1.1f, HazardDecision.Imminent)]
+    public void StoppedVehicleUsesNarrowerHallway(string label, float side, HazardDecision expected)
+    {
+        WorldTrack track = ObserveTimes(label, new Vector3(side, 0f, 4f), 8);
+
+        Assert.IsTrue(track.BehavesStatic);
+        Assert.AreEqual(expected, Evaluate(track));
+    }
+
+    // 11/20: 복도 방향(hallwayForward)을 따로 받는다. 폰이 25° 오른쪽을 봐도 걷는 방향(+Z) 복도 밖의 볼라드는 위험이 아니다.
+    // 횡단보도 안내는 폰을 비춰 찾는 것이라 폰 방향 그대로다.
+    [Test]
+    public void HallwayFollowsGivenDirectionExceptCrosswalk()
+    {
+        player.rotation = Quaternion.Euler(0f, 25f, 0f);
+        WorldTrack bollard = ObserveTimes("bollard", new Vector3(2.5f, 0f, 3f), 3);
+        WorldTrack crosswalk = ObserveTimes(DetectionLabels.Crosswalk, new Vector3(2.5f, 0f, 3.2f), 3);
+
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(bollard), "폰 방향 복도에서는 안");
+        Assert.AreEqual(HazardDecision.None, HazardEvaluator.Evaluate(bollard, player, Vector3.forward, HallwayLength, HallwayHalfWidth, StaticImminentDistance));
+        Assert.AreEqual(HazardDecision.LowTone, HazardEvaluator.Evaluate(crosswalk, player, Vector3.forward, HallwayLength, HallwayHalfWidth, StaticImminentDistance));
+    }
+
     private WorldTrack BrakeToStopAt4Meters()
     {
         float[] positions = { 10f, 7.6f, 5.8f, 4.6f, 4f, 4f, 4f, 4f };

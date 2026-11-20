@@ -124,4 +124,14 @@ public class HazardWarningManagerTests
 
         Assert.AreEqual("[B 사람] person#110 거리 4.3m(측정 4.5m) 앞 4.3 옆 0.5m 측정 위치 (0.2, 4.5) 상태 Confirmed 멈춤 3회(정지) 속도 0.2m/s 마지막 관측 0.3초 전 경고 Caution", line);
     }
+
+    // 11/20: 위험 시작 줄 끝에 그때 복도 방향을 남긴다. 걷기에서 걷는 방향 복도가 맞게 동작했는지 본다.
+    [TestCase(true, true, 12f, "복도 걷는 방향(폰 +12°)")]
+    [TestCase(true, false, -40f, "복도 폰 방향(걷는 방향과 -40°)")]
+    [TestCase(true, false, null, "복도 폰 방향(서 있음)")]
+    [TestCase(false, false, null, "복도 폰 방향(스위치)")]
+    public void HallwayTextSaysWhichDirection(bool useWalking, bool followsWalking, float? phoneAngle, string expected)
+    {
+        Assert.AreEqual(expected, HazardWarningManager.FormatHallway(useWalking, followsWalking, phoneAngle));
+    }
 }

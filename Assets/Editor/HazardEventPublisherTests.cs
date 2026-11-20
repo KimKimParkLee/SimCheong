@@ -758,6 +758,61 @@ public class HazardEventPublisherTests
         Assert.AreEqual(HazardLevel.Imminent, e.Level);
     }
 
+    // 11/20: 걷고 있으면 복도는 걷는 방향이다. 폰이 25° 오른쪽을 봐도 걷는 방향(+Z) 복도 밖의 볼라드는 위험이 아니다.
+    [Test]
+    public void WalkingHallwayIgnoresObstacleOnlyInPhoneDirection()
+    {
+        player.rotation = Quaternion.Euler(0f, 25f, 0f);
+        WalkForward(2f);
+        AddTrack("bollard", player.position + new Vector3(2.5f, -1.5f, 3f));
+
+        Tick();
+
+        Assert.That(Vector3.Angle(publisher.HallwayForward, Vector3.forward), Is.LessThan(1f));
+        Assert.IsTrue(publisher.Walking.FollowsWalking);
+        Assert.IsEmpty(events);
+    }
+
+    // b_phone_hallway 스위치(UseWalkingDirection = false)면 예전처럼 폰 방향 복도다.
+    [Test]
+    public void PhoneHallwaySwitchUsesPhoneDirection()
+    {
+        publisher.UseWalkingDirection = false;
+        player.rotation = Quaternion.Euler(0f, 25f, 0f);
+        WalkForward(2f);
+        AddTrack("bollard", player.position + new Vector3(2.5f, -1.5f, 3f));
+
+        Tick();
+
+        Assert.That(Vector3.Angle(publisher.HallwayForward, player.rotation * Vector3.forward), Is.LessThan(1f));
+        Assert.AreEqual(HazardLevel.Imminent, events.Single().Level);
+    }
+
+    // AR 트래킹이 끊기면 사용자 위치를 믿을 수 없어 폰 방향으로 돌아간다.
+    [Test]
+    public void TrackingLostFallsBackToPhoneDirection()
+    {
+        player.rotation = Quaternion.Euler(0f, 25f, 0f);
+        WalkForward(2f);
+        trackingLost = true;
+        now += FrameTime;
+        Tick();
+
+        Assert.IsFalse(publisher.Walking.FollowsWalking);
+        Assert.That(Vector3.Angle(publisher.HallwayForward, player.rotation * Vector3.forward), Is.LessThan(1f));
+    }
+
+    // 1.3m/s로 +Z를 seconds초 걸으며 프레임마다 판정한다(트랙 없음).
+    private void WalkForward(float seconds)
+    {
+        for (float t = 0f; t < seconds; t += FrameTime)
+        {
+            now += FrameTime;
+            player.position += Vector3.forward * (1.3f * FrameTime);
+            Tick();
+        }
+    }
+
     private WorldTrack AddTrack(string label, Vector3 position)
     {
         var track = new WorldTrack

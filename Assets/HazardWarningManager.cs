@@ -45,10 +45,37 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
 
     public IReadOnlyCollection<HazardEvent> ActiveHazards => publisher.ActiveHazards;
 
+    /// <summary>
+    /// 11/20: 마지막 프레임 판정에 쓴 복도 방향(수평 단위 벡터). 걷고 있으면 걷는 방향, 아니면 폰 방향이다(WalkingDirection).
+    /// 화면의 복도 표시도 이 방향을 써야 판정과 맞는다. 0 벡터면(아직 판정 전, 폰이 바로 위·아래를 봄) 폰 방향을 쓰면 된다.
+    /// </summary>
+    public Vector3 HallwayForward => publisher.HallwayForward;
+
+    // 11/20: 이 파일이 persistentDataPath에 있으면 복도를 예전처럼 항상 폰 방향으로 둔다(걷는 방향 복도를 끔).
+    // 걷기에서 걷는 방향 복도가 문제를 일으키면 시연 때 끄려고 둔다. 배포 전에 지운다(#129).
+    public const string PhoneHallwaySwitchFileName = "b_phone_hallway";
+
     void Start()
     {
         worldTracker = onDeviceDetector.GetWorldTracker();
         publisher.HazardChanged += LogHazardStart;
+        try
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, PhoneHallwaySwitchFileName)))
+                publisher.UseWalkingDirection = false;
+        }
+        catch (System.Exception) { }
+        Debug.Log(publisher.UseWalkingDirection
+            ? "[B 복도] 걷고 있으면 걷는 방향, 서 있으면 폰 방향"
+            : $"[B 복도] 항상 폰 방향(스위치 {PhoneHallwaySwitchFileName})");
+    }
+
+    /// <summary>위험 시작 로그 끝에 붙이는 복도 방향. 예: "복도 걷는 방향(폰 +12°)", "복도 폰 방향(서 있음)".</summary>
+    public static string FormatHallway(bool useWalkingDirection, bool followsWalking, float? phoneAngle)
+    {
+        if (!useWalkingDirection) return "복도 폰 방향(스위치)";
+        if (followsWalking) return $"복도 걷는 방향(폰 {(phoneAngle ?? 0f):+0;-0;0}°)";
+        return phoneAngle.HasValue ? $"복도 폰 방향(걷는 방향과 {phoneAngle.Value:+0;-0;0}°)" : "복도 폰 방향(서 있음)";
     }
 
     void OnDestroy()
@@ -71,7 +98,9 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             if (t.id == e.TrackId) { track = t; break; }
         }
         float now = Time.realtimeSinceStartup;
-        Debug.Log(crosswalk ? FormatCrosswalkStart(e, track, now) : FormatImminentStart(e, track, now));
+        Debug.Log(crosswalk
+            ? FormatCrosswalkStart(e, track, now)
+            : FormatImminentStart(e, track, now) + " | " + FormatHallway(publisher.UseWalkingDirection, publisher.Walking.FollowsWalking, publisher.Walking.PhoneAngle));
     }
 
     /// <summary>위험(Imminent)이 새로 시작된 이벤트인지. 위험이 이어지는 동안의 값 갱신은 아니다.</summary>
