@@ -121,13 +121,14 @@ public class TurningParkedCarTests
         Obs(53.10f, "car#10", -14.5f, -1.1f, 0.38f, 0.58f, 0.56f, 0.69f, 7.6f),
     };
 
-    // 회전을 모르면(예전) 네 트랙 모두 위험이 됐다(로그). 11/20부터 car#7~9는 회전을 몰라도 위험이 아니다.
-    // 7m/s(HazardEvaluator.MaxCarApproachSpeed)보다 빠르게(약 10~17m/s) 보였기 때문이다. car#10만 재현된다.
+    // 회전을 모르면(예전) 네 트랙 모두 위험이 됐다(로그). 트랙 이어짐은 ReplayLoggedTurn이 로그와 같은지 확인한다.
+    // 11/20부터는 회전을 몰라도 넷 다 위험이 아니다. car#7~9는 7m/s(HazardEvaluator.MaxCarApproachSpeed)보다 빠르게(약 10~17m/s) 보였고,
+    // car#10은 12.5 → 7.6m 동안 상자 높이 × 거리가 1.32배로 바뀌어 같은 차의 움직임이 아니다(HazardEvaluator.MaxSpanSizeChange).
     [Test]
-    public void LoggedTurnReproducesFalseApproachesWithoutTurnInfo()
+    public void LoggedTurnWithoutTurnInfoIsBlockedBySpeedAndSize()
     {
         HashSet<string> imminent = ReplayLoggedTurn(useTurn: false);
-        Assert.That(imminent, Is.EquivalentTo(new[] { "car#10" }));
+        Assert.That(imminent, Is.Empty);
     }
 
     [Test]

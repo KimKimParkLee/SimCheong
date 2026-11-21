@@ -140,6 +140,7 @@ public static class HazardEvaluator
         Vector3 velocity = track.velocity;
         velocity.y = 0f;
         if (IsCar(track.label) && LooksFasterThan(track, velocity, MaxCarApproachSpeed)) return false;
+        if (!HasConsistentSizeOverSpan(track)) return false;
         if (IsFastLoneVehicleOnSecondSighting(track, playerPos)) return true;
         if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
         // #229: 아래 속도·이동은 모두 폰이 빨리 돌지 않을 때 찍은 관측끼리만 본다. 돌 때 관측이 섞이면 주의로만 알린다.
@@ -171,6 +172,42 @@ public static class HazardEvaluator
         float moved = HorizontalDistance(oldest, newest);
         if (moved / span < MinVehicleApproachSpeed) return false;
         return moved > 2f * WorldTracker.PositionNoise(HorizontalDistance(newest, playerPos));
+    }
+
+    // 11/20(11/18 밤 car#61): 같은 차라면 "상자 높이 × 바닥 광선 거리"가 거의 일정하다(가까워지면 상자가 그만큼 커진다).
+    // car#61은 1.7초 동안 거리가 14.0 → 9.0m로 줄었는데 상자 높이는 0.08 → 0.09로 그대로였다(비 0.72). 서 있는 먼 주차 차인데,
+    // 먼 곳은 광선이 거의 수평이라 바닥 높이가 조금만 달라도 거리가 몇 m씩 바뀌어서 걸어가는 동안 거리가 빨리 줄었다.
+    // #220(WorldTracker.HasConsistentApparentSize)은 연속 두 관측만 1.45배로 봐서(쌍마다 8%) 통과했다.
+    // 그래서 최근 관측 구간(MovedBeyondNoise와 같은 구간)의 처음과 끝도 비교한다. 11/18 밤·11/19 로그의 차 위험 시작에서
+    //   0.46~0.76(car#61·#103·#229, 11/19 #8)과 1.32~1.61(car#6·#80, 11/19 #10)은 모두 헛경고였고,
+    //   0.89~1.11(car#2·#13·#78, 11/19 #9·#17·#99)에는 맞은 경고(11/19 #17)도 있었다.
+    // 잘린 상자는 높이가 줄어 비교하지 않는다. 비교할 상자가 두 개 없으면(가까이 와서 잘림, 상자를 모름) 막지 않는다.
+    public const float MaxSpanSizeChange = 1.25f;
+
+    private static bool HasConsistentSizeOverSpan(WorldTrack track)
+    {
+        int n = Mathf.Min(track.measuredHistory.Count, Mathf.Min(track.measuredHistoryBoxes.Count, track.measuredHistoryRanges.Count));
+        int first = n - Mathf.Min(n, WorldTracker.SteadyObservationCount(track));
+        int oldest = -1, newest = -1;
+        for (int i = first; i < n; i++)
+        {
+            if (!IsUncutBox(track.measuredHistoryBoxes[i]) || track.measuredHistoryRanges[i] <= 0f) continue;
+            if (oldest < 0) oldest = i;
+            newest = i;
+        }
+        if (oldest < 0 || newest == oldest) return true;
+        float ratio = track.measuredHistoryBoxes[newest].height * track.measuredHistoryRanges[newest]
+            / (track.measuredHistoryBoxes[oldest].height * track.measuredHistoryRanges[oldest]);
+        return ratio <= MaxSpanSizeChange && ratio >= 1f / MaxSpanSizeChange;
+    }
+
+    // 화면 가장자리에 걸리지 않은 상자(WorldTracker.HasConsistentApparentSize와 같은 기준).
+    private static bool IsUncutBox(Rect box)
+    {
+        const float margin = 0.01f;
+        return box.width > 0f && box.height > 0f
+            && box.xMin > margin && box.xMax < 1f - margin
+            && box.yMin > margin && box.yMax < 1f - margin;
     }
 
     // 스무딩한 속도나 최근 관측 구간(MovedBeyondNoise와 같은 구간)의 평균 속도 중 하나라도 maxSpeed를 넘는지.
