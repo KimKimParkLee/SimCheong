@@ -44,6 +44,7 @@ public class HazardEventPublisher : IHazardEventSource
     private readonly WalkingDirection walking = new WalkingDirection();
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly HashSet<int> trackIdsThisTick = new HashSet<int>();
+    private readonly HashSet<int> loggedFarPersons = new HashSet<int>();
     private readonly List<int> idsToClear = new List<int>();
     private float nextUpdateTime = float.NegativeInfinity;
     private bool warnedNoSubscriber;
@@ -104,6 +105,7 @@ public class HazardEventPublisher : IHazardEventSource
         idsToClear.AddRange(active.Keys);
         foreach (int id in idsToClear) Clear(active[id], reason, realtimeNow);
         walking.Reset();
+        loggedFarPersons.Clear();
     }
 
     private static Vector3 FlatForward(Transform player)
@@ -126,6 +128,14 @@ public class HazardEventPublisher : IHazardEventSource
         HazardEvidence evidence = GetEvidence(track, inputStale, trackingLost, now);
         bool wasImminent = wasActive && last.Level == HazardLevel.Imminent;
         if (level == HazardLevel.Imminent && !wasImminent && !CanStartImminent(track.label, evidence)) level = HazardLevel.Caution;
+        // 우선순위 6: 상자에 비해 너무 가깝게 잡힌 사람(먼 사람을 5m로)은 위험을 새로 시작하지 않는다. 트랙마다 한 번 로그를 남긴다.
+        if (level == HazardLevel.Imminent && !wasImminent && HazardEvaluator.PersonLooksFartherThanMeasured(track))
+        {
+            level = HazardLevel.Caution;
+            if (loggedFarPersons.Add(track.id))
+                Debug.Log($"[B 사람 거리 의심] {track.label}#{track.id} 광선 {track.lastRange:F1}m 상자 높이 {track.lastBox.height:F2} " +
+                    $"높이×광선 {track.lastBox.height * track.lastRange:F2}(기준 {HazardEvaluator.MinPersonSizeRange:F1}) → 위험 대신 주의");
+        }
         if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence) return;
 
         // 수평 거리다. 사용자 위치가 눈높이라 3D 거리는 1.5m 아래로 내려가지 않아서, "바로 앞" 안내가 나오지 않는다.
