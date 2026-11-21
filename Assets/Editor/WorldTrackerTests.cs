@@ -925,6 +925,66 @@ public class WorldTrackerTests
         Assert.AreEqual(4, track.rawVelocityCount);
     }
 
+    // #240(11/21 필로티 주차장): 가까운 차 관측이 잇는 범위(1.2m) 밖으로 튀어도, 3m 안에 같은 라벨 차 트랙이 있으면 새 트랙을 만들지 않고 유지한다.
+    // 속도·관측 기록은 그대로 두고 위치만 반 옮긴다. 기본은 꺼져 있고 걷기에서 b_car_keep 스위치로 켠다.
+    [Test]
+    public void CloseCarJumpKeepsTrackWithoutNewVelocity()
+    {
+        bool keep = WorldTracker.KeepCloseCars;
+        WorldTracker.KeepCloseCars = true;
+        WorldTrack parked = ObserveCarTimes(new Vector3(0f, 0f, 3f), 4, 3f);
+        Vector3 before = parked.position;
+        Vector3 velocity = parked.velocity;
+        int measured = parked.measuredHistory.Count;
+
+        now += InferInterval;
+        Vector3 jump = new Vector3(2.0f, 0f, 3.5f);
+        var (track, isNew) = tracker.Update(DetectionLabels.Car, jump, false, Vector3.zero, 0f, default, 3.2f);
+        WorldTracker.KeepCloseCars = keep;
+
+        Assert.IsFalse(isNew);
+        Assert.AreSame(parked, track);
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+        Assert.That(Vector3.Distance(Vector3.Lerp(before, jump, 0.5f), parked.position), Is.LessThan(0.001f), "위치만 반 옮긴다");
+        Assert.AreEqual(velocity, parked.velocity, "속도는 그대로");
+        Assert.AreEqual(measured, parked.measuredHistory.Count, "관측 기록에 넣지 않는다");
+        Assert.AreEqual(now, parked.lastUpdateTime, 0.0001f, "아직 보이는 것으로 유지한다");
+    }
+
+    // 멀거나(6m 넘게), 3m 넘게 떨어졌거나, 차가 아니거나, 스위치로 끄면 예전처럼 새 트랙이다.
+    [TestCase("car", 3.0f, 3.5f, 8f, true)]
+    [TestCase("car", 3.5f, 3.0f, 3.2f, true)]
+    [TestCase("person", 2.5f, 3.0f, 3.2f, true)]
+    [TestCase("car", 2.0f, 3.5f, 3.2f, false)]
+    public void CloseCarKeepOnlyForNearCarJumps(string label, float jumpX, float jumpZ, float range, bool keepOn)
+    {
+        bool keep = WorldTracker.KeepCloseCars;
+        WorldTracker.KeepCloseCars = keepOn;
+        ObserveTimes(label, new Vector3(0f, 0f, 3f), 4, 3f);
+
+        now += InferInterval;
+        var (_, isNew) = tracker.Update(label, new Vector3(jumpX, 0f, jumpZ), false, Vector3.zero, 0f, default, range);
+        WorldTracker.KeepCloseCars = keep;
+
+        if (label == DetectionLabels.Car && keepOn && range < WorldTracker.CloseCarRange && jumpX < WorldTracker.CloseCarKeepRadius)
+            Assert.IsFalse(isNew);
+        else
+            Assert.IsTrue(isNew);
+    }
+
+    private WorldTrack ObserveCarTimes(Vector3 position, int times, float range) => ObserveTimes(DetectionLabels.Car, position, times, range);
+
+    private WorldTrack ObserveTimes(string label, Vector3 position, int times, float range)
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < times; i++)
+        {
+            now += InferInterval;
+            track = tracker.Update(label, position, false, Vector3.zero, 0f, default, range).track;
+        }
+        return track;
+    }
+
     private WorldTrack SingleTrack()
     {
         List<WorldTrack> tracks = tracker.GetAllTracks();
