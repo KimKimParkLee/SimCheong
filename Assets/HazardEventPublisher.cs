@@ -31,6 +31,17 @@ public class HazardEventPublisher : IHazardEventSource
     // HazardWarningManager가 WorldTracker.CrosswalkStillLostTimeoutSeconds로 채운다.
     public float CrosswalkObservedMaxAgeSeconds { get; set; } = 3f;
 
+    // 11/20: 걷고 있으면 복도를 걷는 방향으로 둔다(WalkingDirection). 끄면 예전처럼 항상 폰 방향이다.
+    // 폰에서 끄는 스위치는 HazardWarningManager가 읽는다(b_phone_hallway 파일).
+    public bool UseWalkingDirection { get; set; } = true;
+
+    /// <summary>마지막 Tick에서 판정에 쓴 복도 방향(수평 단위 벡터, 모르면 0). 화면의 복도 표시도 이 방향을 써야 판정과 맞는다.</summary>
+    public Vector3 HallwayForward { get; private set; }
+
+    /// <summary>마지막 Tick의 복도 방향 정보(걷는 방향을 썼는지, 폰 방향과의 차이). 로그용.</summary>
+    public WalkingDirection Walking => walking;
+
+    private readonly WalkingDirection walking = new WalkingDirection();
     private readonly Dictionary<int, HazardEvent> active = new Dictionary<int, HazardEvent>();
     private readonly HashSet<int> trackIdsThisTick = new HashSet<int>();
     private readonly List<int> idsToClear = new List<int>();
@@ -59,6 +70,12 @@ public class HazardEventPublisher : IHazardEventSource
         bool sendValues = now >= nextUpdateTime;
         if (sendValues) nextUpdateTime = now + UpdateIntervalSeconds;
 
+        // AR 트래킹이 끊기면 사용자 위치를 믿을 수 없어 걷는 방향도 처음부터 다시 잰다.
+        if (trackingLost || !UseWalkingDirection) walking.Reset();
+        HallwayForward = UseWalkingDirection && !trackingLost
+            ? walking.Update(now, player.position, player.forward)
+            : FlatForward(player);
+
         trackIdsThisTick.Clear();
         for (int i = 0; i < tracks.Count; i++)
         {
@@ -66,7 +83,7 @@ public class HazardEventPublisher : IHazardEventSource
             if (!track.visualsSpawned) continue; // 아직 멀어서 내부적으로만 추적 중인 트랙은 판단 대상이 아니다
             trackIdsThisTick.Add(track.id);
 
-            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, hallwayLength, hallwayHalfWidth, staticImminentDistance);
+            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, HallwayForward, hallwayLength, hallwayHalfWidth, staticImminentDistance);
             HazardDecision decision = HazardEvaluator.ApplyImminentHold(track, evaluated, now, holdSeconds);
             Publish(track, ToLevel(decision), player, sendValues, inputStale, trackingLost, now, realtimeNow);
         }
@@ -86,6 +103,14 @@ public class HazardEventPublisher : IHazardEventSource
         idsToClear.Clear();
         idsToClear.AddRange(active.Keys);
         foreach (int id in idsToClear) Clear(active[id], reason, realtimeNow);
+        walking.Reset();
+    }
+
+    private static Vector3 FlatForward(Transform player)
+    {
+        Vector3 forward = player.forward;
+        forward.y = 0f;
+        return forward.sqrMagnitude > 0.0001f ? forward.normalized : Vector3.zero;
     }
 
     private void Publish(WorldTrack track, HazardLevel level, Transform player, bool sendValues, bool inputStale, bool trackingLost, float now, double realtimeNow)

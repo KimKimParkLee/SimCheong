@@ -124,4 +124,28 @@ public class HazardWarningManagerTests
 
         Assert.AreEqual("[B 사람] person#110 거리 4.3m(측정 4.5m) 앞 4.3 옆 0.5m 측정 위치 (0.2, 4.5) 상태 Confirmed 멈춤 3회(정지) 속도 0.2m/s 마지막 관측 0.3초 전 경고 Caution", line);
     }
+
+    // 11/20: 위험 시작 줄 끝에 그때 복도 방향을 남긴다. 걷기에서 걷는 방향 복도가 맞게 동작했는지 본다.
+    [TestCase(true, true, 12f, "복도 걷는 방향(폰 +12°)")]
+    [TestCase(true, false, -40f, "복도 폰 방향(걷는 방향과 -40°)")]
+    [TestCase(true, false, null, "복도 폰 방향(서 있음)")]
+    [TestCase(false, false, null, "복도 폰 방향(스위치)")]
+    public void HallwayTextSaysWhichDirection(bool useWalking, bool followsWalking, float? phoneAngle, string expected)
+    {
+        Assert.AreEqual(expected, HazardWarningManager.FormatHallway(useWalking, followsWalking, phoneAngle));
+    }
+
+    // 11/20 규민: 대상의 복도 기준 각도도 남긴다. 폰이 걷는 방향보다 12° 오른쪽이면 폰 기준 -12°인 대상이 복도 기준으로는 정면(0°)이다.
+    [Test]
+    public void HallwayTextHasTargetBearingFromHallway()
+    {
+        Vector3 phone = Quaternion.Euler(0f, 12f, 0f) * Vector3.forward;
+        Vector3 target = Quaternion.Euler(0f, -12f, 0f) * phone * 6f;
+
+        float? bearing = HazardWarningManager.HallwayBearing(Vector3.forward, Vector3.zero, target);
+
+        Assert.That(bearing.Value, Is.EqualTo(0f).Within(0.01f));
+        Assert.AreEqual("복도 걷는 방향(폰 +12°) 대상 복도 기준 -3°", HazardWarningManager.FormatHallway(true, true, 12f, -3f));
+        Assert.IsNull(HazardWarningManager.HallwayBearing(Vector3.zero, Vector3.zero, target), "복도 방향을 모르면 없음");
+    }
 }
