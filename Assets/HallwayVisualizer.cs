@@ -20,6 +20,8 @@ public class HallwayVisualizer : MonoBehaviour
     [SerializeField] private float hallwayLength = 15f; // 사용자 정면으로 이만큼
     [SerializeField] private float hallwayWidth = 4f;    // 좌우로 이 폭만큼 (편도 2m)
     [SerializeField] private Material hallwayMaterial;   // 미리 만들어둔 반투명 Unlit 머티리얼
+    [SerializeField] private HazardWarningManager warningManager; // 판정 복도 방향(HallwayForward)을 받는다. 비우면 씬에서 찾는다 (C-36)
+    [SerializeField] private float turnSharpness = 8f; // 화면 복도가 새 방향으로 도는 빠르기. 판정 방향이 주기마다 바뀌어도 툭툭 끊기지 않게
 
     private const int TextureWidth = 64;
     private const int TextureLength = 256;
@@ -33,6 +35,8 @@ public class HallwayVisualizer : MonoBehaviour
     private Material laneMaterial;
     private Texture2D laneTexture;
     private bool? shownWarning;
+    private Vector3 shownForward; // 지금 화면 복도 방향 (부드럽게 따라간다). 0이면 아직 안 그림
+    private bool managerSearched;
 
     /// <summary>씬에 연결된 반투명 Unlit 머티리얼 원본. 다른 표시(내 위치 원 등)가 복제해서 쓴다(빌드에 셰이더가 들어가 있다).</summary>
     public Material SourceMaterial => hallwayMaterial;
@@ -69,19 +73,27 @@ public class HallwayVisualizer : MonoBehaviour
     }
 
     // 매 프레임, 사용자 위치/방향을 따라 복도(사각형 판)를 다시 배치한다.
-    // HazardWarningManager.IsInHallway가 쓰는 것과 동일한 "정면 forward" 기준이라야
-    // 판정 영역과 시각화가 정확히 일치한다.
+    // 판정 영역과 시각화가 일치하도록 판정에 쓴 복도 방향(HazardWarningManager.HallwayForward)을 쓴다 (C-36).
+    // #235부터 판정 복도는 걷는 동안 걷는 방향이고, 서 있거나 폰 방향과 30° 넘게 다르면 폰 방향이다.
+    // b_phone_hallway로 폰 방향 복도를 켜면 HallwayForward도 폰 방향이라 화면도 그대로 따라간다.
+    // 판정이 아직 방향을 정하지 않았으면(0 벡터) 예전처럼 폰 방향을 쓴다.
     void Update()
     {
         if (geoAnchorController == null || !geoAnchorController.IsAnchored) return;
         if (hallwayObj == null) return;
 
         Transform player = geoAnchorController.PlayerTransform;
-        Vector3 forward = player.forward;
+        Vector3 forward = GetHallwayForward(player);
         forward.y = 0f; // 위아래 기울기는 무시 - 평면 위의 가이드이므로
 
         if (forward.sqrMagnitude < 0.0001f) return; // 카메라가 완전히 위/아래를 보고 있으면 방향 계산 불가, 스킵
         forward.Normalize();
+
+        // 판정 방향은 판정 주기마다 바뀌므로, 화면 복도는 짧게 부드럽게 따라간다 (처음에는 바로 맞춘다)
+        shownForward = shownForward.sqrMagnitude < 0.0001f
+            ? forward
+            : Vector3.Slerp(shownForward, forward, 1f - Mathf.Exp(-turnSharpness * Time.deltaTime)).normalized;
+        forward = shownForward;
 
         // 사각형의 중심을, 사용자 앞으로 hallwayLength의 절반만큼 이동시킨 지점에 배치
         Vector3 center = player.position + forward * (hallwayLength / 2f);
@@ -91,6 +103,22 @@ public class HallwayVisualizer : MonoBehaviour
         // 사각형 앞면(-Z)이 위를 보게 눕히고, 텍스처 세로(v)가 앞쪽을 향하게 돌린다
         hallwayObj.transform.rotation = Quaternion.LookRotation(Vector3.down, forward);
         hallwayObj.transform.localScale = new Vector3(hallwayWidth, hallwayLength, 1f);
+    }
+
+    // 판정 복도 방향. HazardWarningManager가 없거나 아직 0 벡터면 폰 방향.
+    private Vector3 GetHallwayForward(Transform player)
+    {
+        if (warningManager == null && !managerSearched)
+        {
+            warningManager = FindAnyObjectByType<HazardWarningManager>();
+            managerSearched = true;
+        }
+        if (warningManager != null)
+        {
+            Vector3 hallway = warningManager.HallwayForward;
+            if (hallway.sqrMagnitude > 0.0001f) return hallway;
+        }
+        return player.forward;
     }
 
     void OnDestroy()
