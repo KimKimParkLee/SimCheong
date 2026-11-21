@@ -55,7 +55,9 @@ public static class HazardEvaluator
             && (!WorldTracker.IsFastVehicle(track.label) || IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth)))) return HazardDecision.Imminent;
 
         // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
-        if (inHallway && IsApproaching(track, player)) return HazardDecision.Imminent;
+        // 11/21: 걷는 길 한가운데(좌우 StoppedVehicleHalfWidth 안)의 차는 더 느린 속도부터 다가옴으로 본다(SlowCarApproachSpeed).
+        bool inNarrowPath = inHallway && IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth));
+        if (inHallway && IsApproaching(track, player, inNarrowPath)) return HazardDecision.Imminent;
 
         // 복도 안이지만 안 다가옴(스쳐 지나감) / 복도 밖이지만 궤적상 다가올 수 있음
         // - 두 경우 모두 "낮은 톤으로 존재만 알림" 수준으로 통일 처리
@@ -83,10 +85,10 @@ public static class HazardEvaluator
     // 최근 위치 이력(최대 5개, WorldTracker가 관리) 중 가장 오래된 것과 가장 최신 것을 비교해,
     // 플레이어와의 거리가 실제로 줄어들고 있는지를 판단한다. 여유값은 관측 노이즈로
     // 인한 미세한 거리 변화를 "다가옴"으로 오판하지 않기 위한 완충(ApproachMargin).
-    private static bool IsApproaching(WorldTrack track, Transform player)
+    private static bool IsApproaching(WorldTrack track, Transform player, bool inNarrowPath)
     {
         if (track.positionHistory.Count < 2) return false;
-        if (WorldTracker.IsFastVehicle(track.label) && !HasTrustedVehicleMotion(track, player.position)) return false;
+        if (WorldTracker.IsFastVehicle(track.label) && !HasTrustedVehicleMotion(track, player.position, inNarrowPath)) return false;
 
         Vector3 oldest = track.positionHistory[0];
         Vector3 newest = track.positionHistory[track.positionHistory.Count - 1];
@@ -106,6 +108,16 @@ public static class HazardEvaluator
     // 2m/s보다 느린 차는 복도 안에서 주의(낮은 톤)로만 알린다. 서 있는 차가 가까우면 정적 물체처럼 위험이다(Evaluate).
     public const int MinVehicleApproachHits = 3;
     public const float MinVehicleApproachSpeed = 2f; // m/s, 약 7km/h
+
+    // 11/21: 걷는 길 한가운데(복도 좌우 StoppedVehicleHalfWidth 안)에 있는 차는 사용자 쪽으로 이 속도 이상 오면 다가옴으로 본다(m/s, 약 4.3km/h).
+    // 주차장에서 천천히 오는 차(시속 5km 안팎)가 위 기준(7km/h)에 걸려 비프만 났다. 시뮬레이션(SideParkedCarSimulationTests, 폭 5m 주차 통로)에서
+    // 1.5m/s(5.4km/h)로 오는 차를 20번 중 17번 위험으로 못 알렸다. 이 기준이면 3번이다(첫 위험 약 5m).
+    //   - 모든 차에 낮추면 옆 주차 줄 헛경고가 크게 늘었다(범퍼 1m·폰 10°에서 40m에 0.65 → 2.20번). 그래서 길 한가운데 차에만 쓴다.
+    //   - 길 한가운데만으로도 범퍼 1m 옆을 걸을 때 1.35 → 2.05번이었다. 늘어난 것은 거의 다 바닥 지점이 사용자와 같은 방향(앞쪽)으로
+    //     1.2~2m/s 미끄러진 주차 차였다. 그래서 속도 크기가 아니라 사용자 쪽으로 오는 성분(ClosingSpeed)을 본다. 1.35 → 1.45번.
+    //   - 관측을 5번 요구하는 안도 봤는데 헛경고가 거의 안 줄고(2.00번) 느린 차 놓침만 늘었다(3 → 4번).
+    //   - 1.0m/s 차는 아직 20번 중 13번 놓친다. 1.0m/s로 더 낮추면 헛경고가 늘었다(방향 조건 전 1.30번). 걷기로 확인한 뒤 정한다.
+    public const float SlowCarApproachSpeed = 1.2f;
 
     // 11/13 실외 15분 걷기에서는 이 기준으로도 주차 차 "위험"이 약 31번 나왔다(대부분 주차장 통로, 2~15m/s).
     // 그래서 두 가지를 더 본다(ParkedRowSimulationTests: 주차 통로 오탐 약 70% 감소, 다가오는 차 첫 위험 거리는 거의 같음).
@@ -135,19 +147,37 @@ public static class HazardEvaluator
     // 자전거·오토바이는 인도·골목에서 이보다 빠를 수 있어서 넣지 않는다.
     public const float MaxCarApproachSpeed = 7f; // m/s, 약 25km/h
 
-    private static bool HasTrustedVehicleMotion(WorldTrack track, Vector3 playerPos)
+    private static bool HasTrustedVehicleMotion(WorldTrack track, Vector3 playerPos, bool inNarrowPath)
     {
         Vector3 velocity = track.velocity;
         velocity.y = 0f;
         if (IsCar(track.label) && LooksFasterThan(track, velocity, MaxCarApproachSpeed)) return false;
         if (!HasConsistentSizeOverSpan(track)) return false;
         if (IsFastLoneVehicleOnSecondSighting(track, playerPos)) return true;
-        if (track.hitCount < MinVehicleApproachHits || velocity.magnitude < MinVehicleApproachSpeed) return false;
+        if (HasSteadyMotion(track, playerPos, velocity, MinVehicleApproachSpeed, MinVehicleApproachHits)) return true;
+        // 11/21: 길 한가운데 차는 느린 다가옴도 본다. 사용자 쪽으로 오는 속도가 SlowCarApproachSpeed 이상이어야 한다.
+        if (!inNarrowPath || ClosingSpeed(track, playerPos, velocity) < SlowCarApproachSpeed) return false;
+        return HasSteadyMotion(track, playerPos, velocity, SlowCarApproachSpeed, MinVehicleApproachHits);
+    }
+
+    // 차 속도가 사용자 쪽으로 향하는 성분(m/s). 멀어지거나 옆으로 가면 0 이하다.
+    private static float ClosingSpeed(WorldTrack track, Vector3 playerPos, Vector3 horizontalVelocity)
+    {
+        Vector3 toPlayer = playerPos - track.position;
+        toPlayer.y = 0f;
+        if (toPlayer.sqrMagnitude < 0.0001f) return 0f;
+        return Vector3.Dot(horizontalVelocity, toPlayer.normalized);
+    }
+
+    // 관측 수·속도·흔들림·방향 일관성으로 차가 실제로 minSpeed 이상 움직이는지 본다.
+    private static bool HasSteadyMotion(WorldTrack track, Vector3 playerPos, Vector3 velocity, float minSpeed, int minHits)
+    {
+        if (track.hitCount < minHits || velocity.magnitude < minSpeed) return false;
         // #229: 아래 속도·이동은 모두 폰이 빨리 돌지 않을 때 찍은 관측끼리만 본다. 돌 때 관측이 섞이면 주의로만 알린다.
-        if (WorldTracker.SteadyObservationCount(track) < MinVehicleApproachHits) return false;
+        if (WorldTracker.SteadyObservationCount(track) < minHits) return false;
         if (track.motionContradicted || track.rawVelocityCount < 2) return false;
         if (WorldTracker.IsNearParkedSpot(track)) return false; // 멈췄던 차는 주차 자리에서 3m 벗어나야 움직임을 믿는다
-        if (!MovedBeyondNoise(track, playerPos)) return false;
+        if (!MovedBeyondNoise(track, playerPos, minSpeed)) return false;
 
         Vector3 last = track.lastRawVelocity;
         Vector3 previous = track.previousRawVelocity;
@@ -166,11 +196,11 @@ public static class HazardEvaluator
     // 구간 평균 속도도 MinVehicleApproachSpeed 이상이어야 한다. 다가오는 차는 관측 3번(0.3초 간격이면 0.6초)에 5m/s면 3m를 가서 늦어지지 않는다.
     // 구간 길이는 따로 보지 않는다. 탐지가 빠른 폰(0.2초 간격)에서 빠른 차를 한 관측 늦게 잡게 된다.
     // #229: 구간은 폰이 빨리 돌지 않을 때 찍은 마지막 관측들(WorldTracker.SteadyObservationCount)이다.
-    private static bool MovedBeyondNoise(WorldTrack track, Vector3 playerPos)
+    private static bool MovedBeyondNoise(WorldTrack track, Vector3 playerPos, float minSpeed)
     {
         if (!TryGetSteadySpan(track, out Vector3 oldest, out Vector3 newest, out float span)) return false;
         float moved = HorizontalDistance(oldest, newest);
-        if (moved / span < MinVehicleApproachSpeed) return false;
+        if (moved / span < minSpeed) return false;
         return moved > 2f * WorldTracker.PositionNoise(HorizontalDistance(newest, playerPos));
     }
 

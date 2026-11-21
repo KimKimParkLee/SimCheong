@@ -400,6 +400,20 @@ public class HazardEvaluatorTests
         Assert.AreEqual(HazardDecision.LowTone, HazardEvaluator.Evaluate(crosswalk, player, Vector3.forward, HallwayLength, HallwayHalfWidth, StaticImminentDistance));
     }
 
+    // 11/21: 걷는 길 한가운데(좌우 0.9m 안)로 천천히(1.5m/s, 시속 5.4km) 다가오는 차는 위험이다(SlowCarApproachSpeed 1.2m/s).
+    // 같은 속도라도 길 가장자리(1.1m 옆, 복도 안)면 예전처럼 2m/s 기준이라 주의다. 옆 주차 차 흔들림 헛경고를 늘리지 않으려고 나눴다.
+    // 0.3초마다 0.45m, 관측 6번(1.5초에 2.25m)이라 7.5m 거리 흔들림(1.5m)의 기준을 넘는다.
+    [TestCase(0.3f, HazardDecision.Imminent)]
+    [TestCase(1.1f, HazardDecision.LowTone)]
+    public void SlowCarIsImminentOnlyInMiddleOfPath(float side, HazardDecision expected)
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 6; i++) track = Observe("car", new Vector3(side, 0f, 9.5f - 0.45f * i));
+
+        Assert.That(track.velocity.magnitude, Is.InRange(HazardEvaluator.SlowCarApproachSpeed, HazardEvaluator.MinVehicleApproachSpeed));
+        Assert.AreEqual(expected, Evaluate(track));
+    }
+
     private WorldTrack BrakeToStopAt4Meters()
     {
         float[] positions = { 10f, 7.6f, 5.8f, 4.6f, 4f, 4f, 4f, 4f };
