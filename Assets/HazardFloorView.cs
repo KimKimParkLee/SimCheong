@@ -179,7 +179,7 @@ public class HazardFloorView : MonoBehaviour
         // 원기둥은 개발자 모드에서만 (씬에 DevModeToggle이 없으면 항상 보임).
         // 3D 모델을 쓰는 동안에는 원기둥이 모델과 겹쳐 보이므로 숨긴다 (C-34). Use Models를 끄면 다시 보인다.
         bool dev = devModeToggle == null || DevModeToggle.IsOn;
-        bool showCylinders = dev && !useModels;
+        bool showCylinders = dev && !ModelsOn;
         if (lastShowCylinders != showCylinders)
         {
             HazardView.SetVisualsVisible(showCylinders);
@@ -704,10 +704,14 @@ public class HazardFloorView : MonoBehaviour
 
     // ---------- 3D 모델 (C-34) ----------
 
-    // 모델을 원 위에 세우고 방향을 맞춘다. Use Models를 끄면 바로 치운다.
+    // 3D 모델을 쓰는지. Use Models가 켜져 있고 시각장애인 모드가 아닐 때만 (C-39).
+    // 시각장애인 모드는 화면을 못 보는 사용자용이라 모형 없이 바닥 원·라벨만 둔다 (그리기도 가벼워진다).
+    private bool ModelsOn => useModels && !UserModes.BlindMode;
+
+    // 모델을 원 위에 세우고 방향을 맞춘다. Use Models를 끄거나 시각장애인 모드면 바로 치운다.
     private void UpdateModel(Marker marker, Transform origin, string label, bool reportedStatic)
     {
-        if (!useModels)
+        if (!ModelsOn)
         {
             ReleaseModel(marker);
             marker.modelTried = false; // 다시 켜면 붙인다

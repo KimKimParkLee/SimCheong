@@ -401,6 +401,7 @@ public class HazardPresenter : MonoBehaviour
     }
 
     // "{방향} {거리} {대상}" (C-1 7.1). 1.5m 안이면 "바로 앞 {대상}", 방향·거리를 모르면 "{대상} 주의".
+    // 짧은 음성이면 "{방향} {대상}" (C-39).
     public string BuildDangerPhrase(HazardEvent e, float? distance)
     {
         string target = GetSpokenLabel(e.Label);
@@ -408,7 +409,8 @@ public class HazardPresenter : MonoBehaviour
 
         var parts = new List<string>();
         if (e.BearingDegrees.HasValue) parts.Add(GetDirectionWord(e.BearingDegrees.Value));
-        if (distance.HasValue) parts.Add(GetDistanceWord(distance.Value));
+        // 짧은 음성(C-39, 오른쪽 아래 3번 터치)은 거리를 뺀다: "정면 자동차". 거리는 비프 빠르기로 알 수 있다
+        if (distance.HasValue && !UserModes.ShortVoice) parts.Add(GetDistanceWord(distance.Value));
         if (parts.Count == 0) return $"{target} 주의";
 
         parts.Add(target);

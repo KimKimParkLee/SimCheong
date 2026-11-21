@@ -1,19 +1,24 @@
+using System.IO;
 using UnityEngine;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
 /// <summary>
-/// 디버그용 화면 요소(방향 확정 버튼, 녹화 버튼, YOLO 미리보기, 성능 HUD 등)를
-/// 개발자 모드일 때만 보이게 하는 컴포넌트. 실제 사용자(시각장애인)에게는 필요 없는
-/// 버튼이 화면에 남아 있으면, 손으로 더듬다가 잘못 눌릴 수 있어서 기본으로 숨긴다.
+/// 화면 모서리 터치로 모드를 바꾸고, 개발자 모드일 때만 디버그용 화면 요소(방향 확정 버튼, 녹화 버튼, YOLO 미리보기,
+/// 성능 HUD, 가짜 위험 버튼 등)를 보이게 하는 컴포넌트. 시각장애인은 화면 버튼을 찾기 어려워서 버튼 대신 터치 횟수를 쓴다 (C-39).
 ///
-/// 켜고 끄는 방법: 화면 왼쪽 위 구석을 짧은 시간 안에 여러 번 탭 (기본 2초 안에 5번).
-/// 일부러 숨은 동작으로 만든 이유는, 사용자가 우연히 켜게 되는 일을 막기 위해서다.
-/// (UI 버튼 대신 입력을 직접 읽는 방식이라, 씬에 투명 버튼을 따로 만들 필요가 없다)
+/// 터치 (손을 떼고 tapGapSeconds 동안 더 안 누르면 그때 횟수를 센다):
+///   - 왼쪽 위 정확히 3번: 시각장애인 모드 ↔ 일반 모드 (UserModes.BlindMode, 3D 모형 끄기/켜기)
+///   - 오른쪽 아래 정확히 3번: 음성 길게 ↔ 짧게 (UserModes.ShortVoice)
+///   - 오른쪽 위 정확히 5번: 개발자 모드 켜기/끄기. 폰 앱 폴더에 c_dev_unlock 파일이 있을 때만 (에디터는 항상)
+///   - 그 밖의 횟수(4번, 6번 이상), 다른 모서리를 섞은 터치, 모서리 밖 터치는 무시한다.
+/// 끝난 뒤에 세는 이유: 바로 세면 5번 누르는 도중 3번째에 다른 동작이 먼저 실행된다.
+/// 개발자 모드를 잠금 파일로 막는 이유: 실제 사용자가 실수로 켜면 가짜 위험 버튼이 눌려 가짜 경고가 날 수 있다.
+/// 바뀔 때마다 음성으로 알린다 - 화면을 못 보는 사용자가 무엇이 바뀌었는지 알아야 한다.
 ///
-/// 마지막 상태는 PlayerPrefs에 저장해서 앱을 다시 켜도 유지된다. 저장된 값이 없으면
-/// 에디터에서는 켜진 상태, 폰 빌드에서는 꺼진 상태로 시작한다.
+/// 개발자 모드의 마지막 상태는 PlayerPrefs에 저장한다. 저장된 값이 없으면 에디터는 켜진 상태, 폰은 꺼진 상태로 시작한다.
+/// 잠금 파일이 없는 폰에서 예전에 켜 둔 상태가 남아 있으면 시작할 때 끈다.
 ///
 /// 이 오브젝트는 항상 켜져 있어야 한다 (씬 최상위에 두기). 대상 오브젝트들을 직접
 /// SetActive로 켜고 끄기만 하므로, 대상 스크립트(PerformanceHUD 등)는 수정할 필요가 없다.
@@ -21,47 +26,99 @@ using UnityEngine.InputSystem;
 public class DevModeToggle : MonoBehaviour
 {
     [SerializeField] private GameObject[] devOnlyObjects; // 개발자 모드에서만 보일 오브젝트들
-    [SerializeField] private int tapsToToggle = 5;
-    [SerializeField] private float tapWindowSeconds = 2f; // 이 시간 안에 tapsToToggle번 탭해야 전환
+    [SerializeField] private int tapsToToggle = 5; // 개발자 모드 (오른쪽 위)
+    [SerializeField] private int modeTaps = 3; // 시각장애인·일반 모드 (왼쪽 위), 음성 길이 (오른쪽 아래)
+    [SerializeField] private float tapGapSeconds = 0.5f; // 탭 사이가 이보다 길면 한 묶음이 끝난 것으로 보고 횟수를 센다
     [SerializeField] private float cornerSizeRatio = 0.15f; // 화면 짧은 변 대비 구석 영역 크기
     [SerializeField] private bool defaultOnInEditor = true;
 
+    public const string DevUnlockFileName = "c_dev_unlock"; // 폰 앱 폴더(Application.persistentDataPath)에 이 파일이 있어야 개발자 모드를 켤 수 있다
     private const string PrefsKey = "SimCheong.DevMode";
+
+    private enum Corner { None, TopLeft, TopRight, BottomRight }
 
     public static bool IsOn { get; private set; }
 
-    private int tapCount = 0;
-    private float firstTapTime = 0f;
+    private bool devUnlocked;
+    private Corner tapCorner = Corner.None;
+    private int tapCount;
+    private float lastTapTime;
 
     void Awake()
     {
+        devUnlocked = IsDevUnlocked();
         bool defaultOn = Application.isEditor && defaultOnInEditor;
         IsOn = PlayerPrefs.GetInt(PrefsKey, defaultOn ? 1 : 0) == 1;
+        if (IsOn && !devUnlocked)
+        {
+            // 잠금 파일 없이 개발자 모드가 남아 있으면 끈다 (실제 사용자 폰에 가짜 버튼이 보이지 않게)
+            IsOn = false;
+            PlayerPrefs.SetInt(PrefsKey, 0);
+            PlayerPrefs.Save();
+        }
         Apply();
+        Debug.Log($"[DevModeToggle] 개발자 모드 {(IsOn ? "ON" : "OFF")}, 잠금 {(devUnlocked ? "풀림" : $"걸림({DevUnlockFileName} 없음)")}, " +
+                  $"시각장애인 모드 {(UserModes.BlindMode ? "ON" : "OFF")}, 짧은 음성 {(UserModes.ShortVoice ? "ON" : "OFF")}");
     }
 
     void Update()
     {
+        // 마지막 탭 뒤 tapGapSeconds 동안 더 안 누르면 한 묶음이 끝났다 → 횟수로 정한다
+        if (tapCount > 0 && Time.unscaledTime - lastTapTime > tapGapSeconds) FinishTaps();
+
         if (!TryGetPressPosition(out Vector2 pos)) return;
-        if (!IsInCorner(pos)) return;
-
-        // 첫 탭 이후 제한 시간이 지났으면 처음부터 다시 센다
-        if (tapCount == 0 || Time.unscaledTime - firstTapTime > tapWindowSeconds)
+        Corner corner = CornerOf(pos);
+        if (tapCount > 0 && corner != tapCorner)
         {
+            // 다른 곳을 누르면 그 묶음은 버린다 (모서리를 섞은 터치는 무시)
             tapCount = 0;
-            firstTapTime = Time.unscaledTime;
         }
+        if (corner == Corner.None) return;
 
+        tapCorner = corner;
         tapCount++;
-        if (tapCount >= tapsToToggle)
+        lastTapTime = Time.unscaledTime;
+    }
+
+    private void FinishTaps()
+    {
+        Corner corner = tapCorner;
+        int count = tapCount;
+        tapCount = 0;
+        tapCorner = Corner.None;
+
+        if (corner == Corner.TopLeft && count == modeTaps)
         {
-            tapCount = 0;
-            SetDevMode(!IsOn);
+            bool blind = !UserModes.BlindMode;
+            UserModes.SetBlindMode(blind);
+            Announce(blind ? "시각장애인 모드" : "일반 모드, 3D 모형이 보여요");
+        }
+        else if (corner == Corner.BottomRight && count == modeTaps)
+        {
+            bool shortVoice = !UserModes.ShortVoice;
+            UserModes.SetShortVoice(shortVoice);
+            Announce(shortVoice ? "음성 짧게" : "음성 길게");
+        }
+        else if (corner == Corner.TopRight && count == tapsToToggle)
+        {
+            if (!devUnlocked) devUnlocked = IsDevUnlocked(); // 앱을 켠 뒤 파일을 넣었을 수도 있다
+            if (devUnlocked) SetDevMode(!IsOn);
+            else Debug.Log($"[DevModeToggle] 개발자 모드 잠김 - {DevUnlockFileName} 파일이 없어 무시");
+        }
+        else
+        {
+            Debug.Log($"[DevModeToggle] {corner} {count}번 터치는 정해진 동작이 없어 무시");
         }
     }
 
     [ContextMenu("개발자 모드 전환")]
     private void ToggleFromInspector() => SetDevMode(!IsOn);
+
+    [ContextMenu("시각장애인 모드 전환")]
+    private void ToggleBlindFromInspector() => UserModes.SetBlindMode(!UserModes.BlindMode);
+
+    [ContextMenu("음성 길이 전환")]
+    private void ToggleVoiceFromInspector() => UserModes.SetShortVoice(!UserModes.ShortVoice);
 
     public void SetDevMode(bool on)
     {
@@ -70,8 +127,14 @@ public class DevModeToggle : MonoBehaviour
         PlayerPrefs.Save();
         Apply();
 
-        TTSBridge.Speak(on ? "개발자 모드 켜짐" : "개발자 모드 꺼짐");
-        Debug.Log($"[DevModeToggle] 개발자 모드 {(on ? "ON" : "OFF")}");
+        Announce(on ? "개발자 모드 켜짐, 가짜 위험 버튼이 보여요" : "개발자 모드 꺼짐");
+    }
+
+    // 모드 안내는 사용자가 직접 바꾼 것이라 바로 말한다 (말하던 것을 끊는다)
+    private static void Announce(string text)
+    {
+        TTSBridge.Speak(text, TTSBridge.Priority.Urgent);
+        Debug.Log($"[DevModeToggle] {text}");
     }
 
     private void Apply()
@@ -80,6 +143,20 @@ public class DevModeToggle : MonoBehaviour
         foreach (var obj in devOnlyObjects)
         {
             if (obj != null) obj.SetActive(IsOn);
+        }
+    }
+
+    // 에디터는 항상 풀림. 폰은 앱 폴더에 잠금 해제 파일이 있어야 한다 (B의 b_ 스위치 파일과 같은 방식)
+    private static bool IsDevUnlocked()
+    {
+        if (Application.isEditor) return true;
+        try
+        {
+            return File.Exists(Path.Combine(Application.persistentDataPath, DevUnlockFileName));
+        }
+        catch (System.Exception)
+        {
+            return false;
         }
     }
 
@@ -104,11 +181,18 @@ public class DevModeToggle : MonoBehaviour
         return false;
     }
 
-    // 노치 등을 피하려고 safeArea 기준으로 왼쪽 위 구석인지 판정
-    private bool IsInCorner(Vector2 pos)
+    // 노치 등을 피하려고 safeArea 기준으로 어느 구석인지 판정 (왼쪽 아래는 쓰지 않는다)
+    private Corner CornerOf(Vector2 pos)
     {
         Rect safe = Screen.safeArea;
         float size = Mathf.Min(Screen.width, Screen.height) * cornerSizeRatio;
-        return pos.x <= safe.xMin + size && pos.y >= safe.yMax - size;
+        bool left = pos.x <= safe.xMin + size;
+        bool right = pos.x >= safe.xMax - size;
+        bool top = pos.y >= safe.yMax - size;
+        bool bottom = pos.y <= safe.yMin + size;
+        if (top && left) return Corner.TopLeft;
+        if (top && right) return Corner.TopRight;
+        if (bottom && right) return Corner.BottomRight;
+        return Corner.None;
     }
 }
