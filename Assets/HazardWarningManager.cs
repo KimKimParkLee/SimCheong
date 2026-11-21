@@ -54,6 +54,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     // 11/20: 이 파일이 persistentDataPath에 있으면 복도를 예전처럼 항상 폰 방향으로 둔다(걷는 방향 복도를 끔).
     // 걷기에서 걷는 방향 복도가 문제를 일으키면 시연 때 끄려고 둔다. 배포 전에 지운다(#129).
     public const string PhoneHallwaySwitchFileName = "b_phone_hallway";
+    public const string CarKeepSwitchFileName = "b_car_keep";
 
     void Start()
     {
@@ -68,6 +69,17 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         Debug.Log(publisher.UseWalkingDirection
             ? "[B 복도] 걷고 있으면 걷는 방향, 서 있으면 폰 방향"
             : $"[B 복도] 항상 폰 방향(스위치 {PhoneHallwaySwitchFileName})");
+
+        // #240: 이 파일이 있으면 가까운 차 트랙 유지(WorldTracker.KeepCloseCars)를 켠다. 걷기에서 확인한 뒤 기본값을 정한다(#129).
+        try
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, CarKeepSwitchFileName)))
+                WorldTracker.KeepCloseCars = true;
+        }
+        catch (System.Exception) { }
+        Debug.Log(WorldTracker.KeepCloseCars
+            ? $"[B 차 유지] 켜짐(스위치 {CarKeepSwitchFileName}): 6m 안 차 관측이 3m 안 차 트랙을 유지(새 트랙 안 만듦)"
+            : "[B 차 유지] 꺼짐");
     }
 
     /// <summary>

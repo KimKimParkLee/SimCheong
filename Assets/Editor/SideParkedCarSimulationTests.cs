@@ -253,11 +253,122 @@ public class SideParkedCarSimulationTests
     private float elapsed;
     private int imminentStartCount;
 
+    // #240 가까운 차 트랙 유지(WorldTracker.KeepCloseCars) 끔 → 켬: 트랙 27.9 → 6.6개, 위험 시작 10.3 → 6.1번, 화면 동시 5.6 → 3.2개.
     [Test]
     public void PanningAtCloseParkedCarsKeepsOneTrackPerCar()
     {
+        bool keep = WorldTracker.KeepCloseCars;
+        WorldTracker.KeepCloseCars = false;
+        var (oldTracks, oldStarts, oldShown) = PanAtParkedCars(2.5f, 2.5f);
+        WorldTracker.KeepCloseCars = true;
         var (tracks, starts, maxShown) = PanAtParkedCars(2.5f, 2.5f);
-        Debug.Log($"[필로티 주차] 차 3대 앞 2.5m에서 폰 좌우 30초: 차 트랙 {tracks:F1}개, 위험 시작 {starts:F1}번, 화면에 동시에 {maxShown:F1}개");
+        WorldTracker.KeepCloseCars = keep;
+        Debug.Log($"[필로티 주차] 차 3대 앞 2.5m에서 폰 좌우 30초: 차 트랙 {oldTracks:F1} → {tracks:F1}개, 위험 시작 {oldStarts:F1} → {starts:F1}번, " +
+            $"화면에 동시에 {oldShown:F1} → {maxShown:F1}개");
+        Assert.That(tracks, Is.LessThanOrEqualTo(10f));
+        Assert.That(starts, Is.LessThanOrEqualTo(7f));
+        Assert.That(maxShown, Is.InRange(2.5f, 4f), "차 3대가 대략 3개로 보인다(옆 차끼리 합쳐지지 않는다)");
+    }
+
+    // #240 유지 규칙의 안전 확인: 멀리서 먼저 잡힌 차는 자기 트랙이 있어서 그대로다.
+    // 나란히 선 차 3대 중 정면 가운데 차로 걸어갈 때, 그 차를 몇 m에서 처음 위험으로 알리는지(유지 규칙 끔과 같아야 한다).
+    [TestCase(2.3f)]
+    [TestCase(2.5f)]
+    public void WalkingToMiddleOfThreeCarsIsImminent(float spacing)
+    {
+        bool keep = WorldTracker.KeepCloseCars;
+        WorldTracker.KeepCloseCars = false;
+        var (offDistance, offMissed) = WalkToMiddleCar(spacing);
+        WorldTracker.KeepCloseCars = true;
+        var (distance, missed) = WalkToMiddleCar(spacing);
+        WorldTracker.KeepCloseCars = keep;
+        Debug.Log($"[가운데 차] 간격 {spacing:F1}m: 첫 위험 유지 끔 {offDistance:F1}m(놓침 {offMissed}) → 켬 {distance:F1}m(놓침 {missed})/{Seeds}");
+        Assert.That(missed, Is.LessThanOrEqualTo(offMissed));
+        Assert.That(distance, Is.GreaterThanOrEqualTo(offDistance - 0.3f));
+    }
+
+    // #240 유지 규칙의 안전 확인: 폭 5m 주차 통로 가운데로 마주 오는 차가 옆 주차 차 트랙에 흡수되지 않는다.
+    [TestCase(3f)]
+    [TestCase(5f)]
+    public void CarComingThroughParkingAisleIsImminent(float speed)
+    {
+        bool keep = WorldTracker.KeepCloseCars;
+        WorldTracker.KeepCloseCars = false;
+        var (offDistance, offMissed) = AisleOncoming(speed);
+        WorldTracker.KeepCloseCars = true;
+        var (distance, missed) = AisleOncoming(speed);
+        WorldTracker.KeepCloseCars = keep;
+        Debug.Log($"[통로 다가오는 차] {speed:F0}m/s: 첫 위험 유지 끔 {offDistance:F1}m(놓침 {offMissed}) → 켬 {distance:F1}m(놓침 {missed})/{Seeds}");
+        Assert.That(missed, Is.LessThanOrEqualTo(offMissed));
+        Assert.That(distance, Is.GreaterThanOrEqualTo(offDistance - 0.5f));
+    }
+
+    private (float distance, int missed) WalkToMiddleCar(float spacing)
+    {
+        detectProbability = 0.75f;
+        radialNoise = 0.04f;
+        float sum = 0f;
+        int missed = 0;
+        for (int seed = 0; seed < Seeds; seed++)
+        {
+            var cars = new List<Footprint>();
+            for (int i = -1; i <= 1; i++) cars.Add(new Footprint(i * spacing - CarWidth / 2f, i * spacing + CarWidth / 2f, 12f, 12f + CarLength));
+            Reset(1500 + seed, 0f, true, false);
+            var started = new HashSet<int>();
+            float first = -1f;
+            while (12f - player.position.z > 1f && first < 0f)
+            {
+                started.Clear();
+                RunCycle(cars, started);
+                foreach (int id in started)
+                {
+                    WorldTrack t = tracker.GetAllTracks().Find(x => x.id == id);
+                    if (t != null && Mathf.Abs(t.position.x) < 1.2f) { first = 12f - player.position.z; break; }
+                }
+            }
+            if (first < 0f) missed++;
+            else sum += first;
+        }
+        return (sum / Mathf.Max(1, Seeds - missed), missed);
+    }
+
+    // 폭 5m 통로(양쪽 주차 차 범퍼가 ±2.5m), 사용자는 가운데를 걷고, 차가 통로 가운데로 마주 온다.
+    private (float distance, int missed) AisleOncoming(float speed)
+    {
+        detectProbability = 0.75f;
+        radialNoise = 0.04f;
+        float sum = 0f;
+        int missed = 0;
+        for (int seed = 0; seed < Seeds; seed++)
+        {
+            var cars = new List<Footprint>();
+            for (float z = 4f; z <= 40f; z += CarSpacing)
+            {
+                cars.Add(new Footprint(2.5f, 2.5f + CarLength, z - CarWidth / 2f, z + CarWidth / 2f));
+                cars.Add(new Footprint(-2.5f - CarLength, -2.5f, z - CarWidth / 2f, z + CarWidth / 2f));
+            }
+            float carZ = 22f;
+            cars.Add(new Footprint(-0.6f, 1.2f, carZ, carZ + CarLength));
+            int mover = cars.Count - 1;
+            Reset(1300 + seed, 0f, true, false);
+            var started = new HashSet<int>();
+            float first = -1f;
+            while (carZ - player.position.z > 1f && first < 0f)
+            {
+                started.Clear();
+                RunCycle(cars, started);
+                carZ -= speed * Interval;
+                cars[mover] = new Footprint(-0.6f, 1.2f, carZ, carZ + CarLength);
+                foreach (int id in started)
+                {
+                    WorldTrack t = tracker.GetAllTracks().Find(x => x.id == id);
+                    if (t != null && Mathf.Abs(t.position.x - 0.3f) < 1.2f && Mathf.Abs(t.position.z - carZ) < 3f) { first = carZ - player.position.z; break; }
+                }
+            }
+            if (first < 0f) missed++;
+            else sum += first;
+        }
+        return (sum / Mathf.Max(1, Seeds - missed), missed);
     }
 
     private (float tracks, float starts, float maxShown) PanAtParkedCars(float bumper, float spacing)

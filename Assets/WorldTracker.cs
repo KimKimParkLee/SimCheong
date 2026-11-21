@@ -405,6 +405,10 @@ public class WorldTracker
             return (best, false);
         }
 
+        // #240: 가까운 차 관측이 범위 밖으로 튀었으면 새 트랙을 만들지 않고 근처 차 트랙을 유지만 한다(KeepCloseCarAlive).
+        WorldTrack kept = KeepCloseCarAlive(label, measuredPos, range, now);
+        if (kept != null) return (kept, false);
+
         // 매칭되는 기존 트랙이 없으면 새로 생성
         var newTrack = new WorldTrack
         {
@@ -515,6 +519,48 @@ public class WorldTracker
         float ratio = box.height * range / (t.lastBox.height * t.lastRange);
         return ratio <= MaxApparentSizeChange && ratio >= 1f / MaxApparentSizeChange;
     }
+
+    /// <summary>
+    /// #240(11/21 필로티 주차장, 차 3대가 1~3m 앞): 가까운 차는 상자가 화면 끝에 잘리거나 크게 잡혀서, 폰을 돌릴 때마다 보이는 부분이 바뀌고
+    /// 바닥 지점이 1~3m씩 튄다. 같은 차로 잇는 범위(멈춘 차 1.2m)를 넘으면 새 트랙이 되어 3분에 차 트랙이 #90까지 갔고,
+    /// 같은 차들에 위험이 29번 다시 시작됐고, 화면 모형이 8개까지 떴다.
+    /// 그래서 CloseCarRange 안의 자동차·트럭·버스 관측이 어느 트랙에도 안 붙으면, CloseCarKeepRadius 안의 가장 가까운 같은 라벨 트랙을
+    /// "아직 보인다"로 유지하고 새 트랙을 만들지 않는다. 속도·관측 기록은 바꾸지 않고(튄 지점으로 속도가 생기면 움직이는 차로 보인다) 위치만 반 옮긴다.
+    /// SideParkedCarSimulationTests: 차 3대 앞에서 폰을 돌릴 때 30초에 트랙 27.9 → 6.6개, 위험 시작 10.3 → 6.1번, 화면 동시 5.6 → 3.2개.
+    /// 대신 길에 끝만 걸친 멈춘 차를 폰이 ±10° 돌아 있을 때 20번 중 1번 놓쳤고(예전 0번), 옆 주차 줄 헛경고가 40m에 0.2~0.4번 늘었다.
+    /// 그래서 기본은 끄고, 걷기에서 켜서(b_car_keep 스위치) 실제로 좋아지는지 본 뒤 정한다.
+    /// 반경 4m는 옆 차와 합쳐져(트랙 2.6개) 3m로 둔다. 잘린 상자만 유지하면 트랙 15.1개로 덜 줄었다.
+    /// 짝짓기(한 탐지의 관측을 거리순으로)는 트랙 27.2개로 효과가 없었고 위험 시작이 오히려 늘었다.
+    /// </summary>
+    private WorldTrack KeepCloseCarAlive(string label, Vector3 measuredPos, float range, float now)
+    {
+        if (!KeepCloseCars) return null;
+        if (label != DetectionLabels.Car && label != DetectionLabels.Truck && label != DetectionLabels.Bus) return null;
+        if (range <= 0f || range >= CloseCarRange) return null;
+        WorldTrack nearest = null;
+        float nearestDist = CloseCarKeepRadius;
+        foreach (var t in tracks)
+        {
+            if (t.label != label) continue;
+            float d = Mathf.Min(HorizontalDistance(t.position, measuredPos), HorizontalDistance(t.lastMeasuredPosition, measuredPos));
+            if (d < nearestDist) { nearestDist = d; nearest = t; }
+        }
+        if (nearest == null) return null;
+        // 위치만 새 관측 쪽으로 반 옮긴다. 다가가면 보이는 부분이 바뀌어 실제 위치도 바뀌는데, 그대로 두면 길에 걸친 차를 더 놓쳤다.
+        nearest.position = Vector3.Lerp(nearest.position, measuredPos, 0.5f);
+        nearest.lastUpdateTime = now;
+        if (nearest.state == WorldTrackState.Lost)
+        {
+            nearest.state = WorldTrackState.Confirmed;
+            nearest.lostSince = -1f;
+        }
+        return nearest;
+    }
+
+    public const float CloseCarRange = 6f; // 바닥 광선 거리(m)
+    public const float CloseCarKeepRadius = 3f;
+    // 기본은 꺼 둔다. 폰에서는 HazardWarningManager가 b_car_keep 스위치 파일이 있으면 켠다(걷기에서 확인용).
+    public static bool KeepCloseCars = false;
 
     private static bool IsUncutBox(Rect box)
     {
