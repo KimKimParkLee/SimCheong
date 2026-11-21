@@ -10,9 +10,8 @@ using UnityEngine.XR.ARSubsystems;
 /// 11/21 최종 미팅에서 멘토가 "3D 화면만 보면 실제로 무엇을 보고 안내하는지 알 수 없다"고 해서 만들었다.
 /// 시연 영상(눈 가리고 걷기)을 화면 녹화 한 번으로 찍을 수 있다.
 ///
-/// 켜고 끄기: 손 동작은 C(규민)의 터치 모드가 맡는다(11/22 공지). 거기서 DemoSplitView.SetOn/Toggle을 부른다.
-///   예: 좌상단 3번 '일반 모드'(보는 사람용)일 때 켜기. 마지막 상태는 앱을 다시 켜도 남는다.
-///   손 동작이 들어오기 전 시연·시험용으로, 앱 폴더에 a_demo_view 파일이 있으면 시작할 때 켠다(c_dev_unlock과 같은 방식).
+/// 켜고 끄기: 화면 왼쪽 아래 정확히 3번 (DevModeToggle, C-39의 터치 세는 방식 그대로). 일반 모드(3D 전체 화면)와는 따로 둬서
+///   찍을 때만 화면을 나눈다. 마지막 상태는 앱을 다시 켜도 남는다. 앱 폴더에 a_demo_view 파일이 있으면 시작할 때 켠다(시험용).
 /// 카메라 영상은 탐지용 영상(0.4~0.5초마다 바뀜)을 쓰지 않고, 초당 15번 작게(320x240) 따로 받아 끊기지 않게 한다.
 /// 90도 돌리기는 CPU로 하지 않고 화면(RawImage)을 돌려서 한다.
 /// 3D 화면은 MainDisplay를 아래 절반으로 옮기고, 찌그러지지 않게 가운데 아래쪽 절반만 잘라 보여 준다.
@@ -55,8 +54,20 @@ public class DemoSplitView : MonoBehaviour
 
     void Awake()
     {
-        IsOn = PlayerPrefs.GetInt(PrefsKey, 0) == 1 || HasUnlockFile();
-        if (IsOn) Debug.Log("[A 시연] 시연 화면 켬 (저장된 값 또는 a_demo_view 파일)");
+        IsOn = ShouldStartOn(PlayerPrefs.GetInt(PrefsKey, 0) == 1, HasUnlockFile());
+        Debug.Log($"[A 시연] 시연 화면 {(IsOn ? "켬" : "끔")} (시작, a_demo_view={HasUnlockFile()})");
+    }
+
+    /// <summary>앱을 켤 때 켤지: 지난번에 켜 두었거나, a_demo_view 파일이 있을 때</summary>
+    public static bool ShouldStartOn(bool savedOn, bool unlockFile) => savedOn || unlockFile;
+
+    /// <summary>시연 화면을 켜고 끈다. 왼쪽 아래 3번(DevModeToggle, C-39)이 부르고, 소리 안내도 거기서 한다.</summary>
+    public static void SetOn(bool on)
+    {
+        IsOn = on;
+        PlayerPrefs.SetInt(PrefsKey, on ? 1 : 0);
+        PlayerPrefs.Save();
+        Debug.Log($"[A 시연] 시연 화면 {(on ? "켬" : "끔")}");
     }
 
     private static bool HasUnlockFile()
@@ -64,19 +75,6 @@ public class DemoSplitView : MonoBehaviour
         try { return System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, UnlockFile)); }
         catch (System.Exception) { return false; }
     }
-
-    /// <summary>시연 화면을 켜고 끈다. announce면 "시연 화면 켜짐/꺼짐"이라고 말한다. C의 터치 모드가 부른다.</summary>
-    public static void SetOn(bool on, bool announce)
-    {
-        if (IsOn == on) return;
-        IsOn = on;
-        PlayerPrefs.SetInt(PrefsKey, on ? 1 : 0);
-        PlayerPrefs.Save();
-        if (announce) TTSBridge.Speak(on ? "시연 화면 켜짐" : "시연 화면 꺼짐");
-        Debug.Log($"[A 시연] 시연 화면 {(on ? "켬" : "끔")}");
-    }
-
-    public static void Toggle() => SetOn(!IsOn, announce: true);
 
     void OnDestroy()
     {

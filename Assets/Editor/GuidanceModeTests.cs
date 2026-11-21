@@ -1,37 +1,9 @@
 using NUnit.Framework;
 using UnityEngine;
 
-// A-33: 안내 모드(자세히/간단히), 초록불로 바뀜 알림, 시연 화면 자르기
+// A-33: 짧은 음성(C-39 UserModes.ShortVoice)일 때 신호 말, 초록불로 바뀜 알림, 시연 화면
 public class GuidanceModeTests
 {
-    [TearDown]
-    public void ResetMode() => GuidanceMode.Current = GuidanceMode.Mode.Detailed;
-
-    private static HazardEvent Car(float? bearing) => new HazardEvent(1, HazardChange.Raised, HazardLevel.Imminent, HazardLevel.None,
-        HazardEvidence.Observed, HazardClearReason.None, "car", false, 5f, bearing, 1f, null, 0.0, 0.0);
-
-    [Test]
-    public void BriefMode_SaysOnlyCoarseDirectionAndTarget()
-    {
-        var obj = new GameObject("presenter");
-        try
-        {
-            var presenter = obj.AddComponent<HazardPresenter>();
-            Assert.That(presenter.BuildDangerPhrase(Car(30f), 5f), Is.EqualTo("오른쪽 앞 5미터 자동차"), "자세히는 그대로");
-
-            GuidanceMode.Current = GuidanceMode.Mode.Brief;
-            Assert.That(presenter.BuildDangerPhrase(Car(30f), 5f), Is.EqualTo("오른쪽 자동차"));
-            Assert.That(presenter.BuildDangerPhrase(Car(-60f), 5f), Is.EqualTo("왼쪽 자동차"));
-            Assert.That(presenter.BuildDangerPhrase(Car(5f), 5f), Is.EqualTo("정면 자동차"));
-            Assert.That(presenter.BuildDangerPhrase(Car(30f), 1f), Is.EqualTo("바로 앞 자동차"), "바로 앞은 간단히도 꼭 말한다");
-            Assert.That(presenter.BuildDangerPhrase(Car(null), 5f), Is.EqualTo("자동차"));
-        }
-        finally
-        {
-            Object.DestroyImmediate(obj);
-        }
-    }
-
     [Test]
     public void BriefSignal_HasNoNumbers_ButStillWarnsNearTheEnd()
     {
@@ -67,13 +39,11 @@ public class GuidanceModeTests
     }
 
     [Test]
-    public void CoarseDirection_ThreeWords()
+    public void DemoView_StartsOnWhenSavedOrUnlockFile()
     {
-        Assert.That(GuidanceMode.CoarseDirection(0f), Is.EqualTo("정면"));
-        Assert.That(GuidanceMode.CoarseDirection(15f), Is.EqualTo("정면"));
-        Assert.That(GuidanceMode.CoarseDirection(16f), Is.EqualTo("오른쪽"));
-        Assert.That(GuidanceMode.CoarseDirection(-100f), Is.EqualTo("왼쪽"));
-        Assert.That(GuidanceMode.CoarseDirection(350f), Is.EqualTo("정면"), "-10도");
+        Assert.That(DemoSplitView.ShouldStartOn(savedOn: false, unlockFile: false), Is.False, "기본은 꺼짐");
+        Assert.That(DemoSplitView.ShouldStartOn(savedOn: true, unlockFile: false), Is.True, "지난번에 왼쪽 아래 3번으로 켜 둠");
+        Assert.That(DemoSplitView.ShouldStartOn(savedOn: false, unlockFile: true), Is.True, "a_demo_view 파일");
     }
 
     [Test]

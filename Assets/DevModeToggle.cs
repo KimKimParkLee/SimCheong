@@ -12,6 +12,7 @@ using UnityEngine.InputSystem;
 ///   - 왼쪽 위 정확히 3번: 시각장애인 모드 ↔ 일반 모드 (UserModes.BlindMode, 3D 모형 끄기/켜기)
 ///   - 오른쪽 아래 정확히 3번: 음성 길게 ↔ 짧게 (UserModes.ShortVoice)
 ///   - 오른쪽 위 정확히 5번: 개발자 모드 켜기/끄기. 폰 앱 폴더에 c_dev_unlock 파일이 있을 때만 (에디터는 항상)
+///   - 왼쪽 아래 정확히 3번: 시연 화면 켜기/끄기 (A-33, DemoSplitView: 위 절반 실제 카메라 + 아래 절반 3D, 시연 영상 찍을 때)
 ///   - 그 밖의 횟수(4번, 6번 이상), 다른 모서리를 섞은 터치, 모서리 밖 터치는 무시한다.
 /// 끝난 뒤에 세는 이유: 바로 세면 5번 누르는 도중 3번째에 다른 동작이 먼저 실행된다.
 /// 개발자 모드를 잠금 파일로 막는 이유: 실제 사용자가 실수로 켜면 가짜 위험 버튼이 눌려 가짜 경고가 날 수 있다.
@@ -27,7 +28,7 @@ public class DevModeToggle : MonoBehaviour
 {
     [SerializeField] private GameObject[] devOnlyObjects; // 개발자 모드에서만 보일 오브젝트들
     [SerializeField] private int tapsToToggle = 5; // 개발자 모드 (오른쪽 위)
-    [SerializeField] private int modeTaps = 3; // 시각장애인·일반 모드 (왼쪽 위), 음성 길이 (오른쪽 아래)
+    [SerializeField] private int modeTaps = 3; // 시각장애인·일반 모드 (왼쪽 위), 음성 길이 (오른쪽 아래), 시연 화면 (왼쪽 아래)
     [SerializeField] private float tapGapSeconds = 0.5f; // 탭 사이가 이보다 길면 한 묶음이 끝난 것으로 보고 횟수를 센다
     [SerializeField] private float cornerSizeRatio = 0.15f; // 화면 짧은 변 대비 구석 영역 크기
     [SerializeField] private bool defaultOnInEditor = true;
@@ -35,7 +36,7 @@ public class DevModeToggle : MonoBehaviour
     public const string DevUnlockFileName = "c_dev_unlock"; // 폰 앱 폴더(Application.persistentDataPath)에 이 파일이 있어야 개발자 모드를 켤 수 있다
     private const string PrefsKey = "SimCheong.DevMode";
 
-    private enum Corner { None, TopLeft, TopRight, BottomRight }
+    private enum Corner { None, TopLeft, TopRight, BottomRight, BottomLeft }
 
     public static bool IsOn { get; private set; }
 
@@ -98,6 +99,12 @@ public class DevModeToggle : MonoBehaviour
             bool shortVoice = !UserModes.ShortVoice;
             UserModes.SetShortVoice(shortVoice);
             Announce(shortVoice ? "음성 짧게" : "음성 길게");
+        }
+        else if (corner == Corner.BottomLeft && count == modeTaps)
+        {
+            bool demo = !DemoSplitView.IsOn;
+            DemoSplitView.SetOn(demo);
+            Announce(demo ? "시연 화면, 카메라가 보여요" : "시연 화면 꺼짐");
         }
         else if (corner == Corner.TopRight && count == tapsToToggle)
         {
@@ -181,7 +188,7 @@ public class DevModeToggle : MonoBehaviour
         return false;
     }
 
-    // 노치 등을 피하려고 safeArea 기준으로 어느 구석인지 판정 (왼쪽 아래는 쓰지 않는다)
+    // 노치 등을 피하려고 safeArea 기준으로 어느 구석인지 판정
     private Corner CornerOf(Vector2 pos)
     {
         Rect safe = Screen.safeArea;
@@ -193,6 +200,7 @@ public class DevModeToggle : MonoBehaviour
         if (top && left) return Corner.TopLeft;
         if (top && right) return Corner.TopRight;
         if (bottom && right) return Corner.BottomRight;
+        if (bottom && left) return Corner.BottomLeft;
         return Corner.None;
     }
 }

@@ -106,7 +106,7 @@ public class CrosswalkSignalGuide : MonoBehaviour
 
     private void AnnounceGreen(VirtualSignal.Crossing c, VirtualSignal.PedSignal s)
     {
-        string text = VirtualSignal.GreenStartedPhrase(s, GuidanceMode.IsBrief);
+        string text = VirtualSignal.GreenStartedPhrase(s, UserModes.ShortVoice);
         if (text == null) return;
         spokenId = null; // 한 번만
         if (presenter == null) presenter = FindAnyObjectByType<HazardPresenter>();
