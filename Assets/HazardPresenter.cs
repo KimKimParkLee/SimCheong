@@ -332,6 +332,9 @@ public class HazardPresenter : MonoBehaviour
             distance = Vector3.Distance(e.GroundPositionWorld.Value, origin.position);
 
         string text = BuildDangerPhrase(e, distance); // "정면 5미터 횡단보도" - 문장 모양은 위험 경고와 같다
+        // A-32: 측정한 가상 신호가 있으면 한 문장으로 붙인다. "정면 5미터 횡단보도, 빨간불, 23초 뒤 초록불"
+        string signal = CrosswalkSignalGuide.CurrentPhrase;
+        if (!string.IsNullOrEmpty(signal)) text += ", " + signal;
         TTSBridge.Speak(text, TTSBridge.Priority.Info); // 안내라서 다른 음성을 끊지 않는다
         if (!nearVibrating) HapticsBridge.Vibrate(HapticsBridge.Notice); // 바로 앞 진동(Near 반복)을 끊지 않게
         Debug.Log($"[C 음성] {text} | track {e.TrackId} | 멈춤={e.IsStatic} | 이유=횡단보도 안내");

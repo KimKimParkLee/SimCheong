@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using UnityEngine;
+
+/// <summary>
+/// A-32: 횡단보도 보행 신호(가상 신호 API).
+///
+/// 전국 통합 실시간 신호 API(행정안전부 한국지역정보개발원, data.go.kr 15157604)는 11/21 기준
+/// 서울·제주·울산만 들어 있고 전주는 없다. 그래서 멘토(11/21 최종 미팅) 제안대로
+/// 시연할 횡단보도의 신호 주기를 직접 재서 "가상 신호"로 만든다.
+///
+/// - 계획 파일: Resources/Maps/signals_jeonju.json. 횡단보도마다 주기, 초록불(고정)·깜빡임 길이,
+///   초록불이 켜진 한 시각(한국 시간)을 적는다. 그 뒤로는 주기마다 똑같이 반복된다고 본다.
+/// - measured=false인 것은 색을 말하지 않는다. 잘못된 "초록불"이 시각장애인에게 가장 위험하다.
+/// - 서버(tools/signal/virtual_signal_server.py)는 같은 파일로 전국 API와 같은 모양의 응답을 준다.
+///   앱은 서버 없이도 같은 계산을 직접 한다(밖에서 시연할 때 인터넷·서버에 기대지 않게).
+/// - 전국 API 응답을 읽는 것은 SignalFeed. 전주가 전국 API에 들어오면 그쪽으로 바꾸면 된다.
+/// </summary>
+public static class VirtualSignal
+{
+    public enum PedState { Unknown, Red, Green, Flashing }
+
+    public struct PedSignal
+    {
+        public PedState State;
+        /// <summary>
+        /// Red: 초록불까지 남은 초. Green·Flashing: 빨간불까지 남은 초(우리 신호등 숫자처럼 깜빡임까지 포함).
+        /// 모르면 음수.
+        /// </summary>
+        public float RemainingSeconds;
+    }
+
+    [Serializable]
+    public class Plan
+    {
+        public string stdgCd;
+        public string lclgvNm;
+        public Crossing[] crossings;
+    }
+
+    [Serializable]
+    public class Crossing
+    {
+        public string crsrdId;
+        public string name;
+        public double lat;
+        public double lon;
+        public string drct;          // 전국 API 방향 접두어: nt, et, st, wt, ne, se, sw, nw
+        public bool measured;        // 현장에서 잰 값인지. false면 색을 말하지 않는다
+        public float cycleSec;       // 한 주기(초)
+        public float greenSec;       // 초록불 고정(초)
+        public float flashSec;       // 초록불 깜빡임(초)
+        public string greenStartKst; // 초록불이 켜진 한 시각, "yyyy-MM-dd HH:mm:ss" (한국 시간)
+    }
+
+    private static readonly TimeSpan Kst = TimeSpan.FromHours(9);
+
+    public static Plan Parse(string json)
+    {
+        if (string.IsNullOrEmpty(json)) return new Plan { crossings = new Crossing[0] };
+        Plan plan = JsonUtility.FromJson<Plan>(json);
+        if (plan == null) plan = new Plan();
+        if (plan.crossings == null) plan.crossings = new Crossing[0];
+        return plan;
+    }
+
+    /// <summary>초록불이 켜진 시각(UTC). 형식이 틀리면 false.</summary>
+    public static bool TryGreenStartUtc(Crossing c, out DateTime utc)
+    {
+        utc = default;
+        if (c == null || string.IsNullOrEmpty(c.greenStartKst)) return false;
+        if (!DateTime.TryParseExact(c.greenStartKst.Trim(), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out DateTime local)) return false;
+        utc = DateTime.SpecifyKind(local - Kst, DateTimeKind.Utc);
+        return true;
+    }
+
+    /// <summary>주기 값이 말이 되는지 (주기 &gt; 0, 초록불 &gt; 0, 초록불+깜빡임 &lt; 주기).</summary>
+    public static bool IsValid(Crossing c)
+    {
+        return c != null && c.cycleSec > 0f && c.greenSec > 0f && c.flashSec >= 0f
+            && c.greenSec + c.flashSec < c.cycleSec && TryGreenStartUtc(c, out _);
+    }
+
+    /// <summary>utcNow 시각의 보행 신호. 값이 틀리면 Unknown.</summary>
+    public static PedSignal StateAt(Crossing c, DateTime utcNow)
+    {
+        if (!IsValid(c) || !TryGreenStartUtc(c, out DateTime start))
+            return new PedSignal { State = PedState.Unknown, RemainingSeconds = -1f };
+        double t = (utcNow - start).TotalSeconds % c.cycleSec;
+        if (t < 0) t += c.cycleSec;
+        float walk = c.greenSec + c.flashSec;
+        if (t < c.greenSec) return new PedSignal { State = PedState.Green, RemainingSeconds = (float)(walk - t) };
+        if (t < walk) return new PedSignal { State = PedState.Flashing, RemainingSeconds = (float)(walk - t) };
+        return new PedSignal { State = PedState.Red, RemainingSeconds = (float)(c.cycleSec - t) };
+    }
+
+    /// <summary>
+    /// 사용자 근처(maxMeters 안)에서 보는 방향 ±halfAngle 안에 있거나, 아주 가까운(nearMeters 안) 측정된 횡단보도 중 가장 가까운 것.
+    /// GPS가 6~12m 틀릴 수 있어서 아주 가까우면 방향은 안 본다.
+    /// </summary>
+    public static Crossing FindNearest(Plan plan, double lat, double lon, float heading, float maxMeters, float nearMeters, float halfAngle)
+    {
+        if (plan == null || plan.crossings == null) return null;
+        Crossing best = null;
+        float bestMeters = float.MaxValue;
+        foreach (Crossing c in plan.crossings)
+        {
+            if (c == null || !c.measured || !IsValid(c)) continue;
+            CrosswalkMap.Offset(lat, lon, c.lat, c.lon, out float meters, out float bearing);
+            if (meters > maxMeters) continue;
+            if (meters > nearMeters && Mathf.Abs(Mathf.DeltaAngle(heading, bearing)) > halfAngle) continue;
+            if (meters >= bestMeters) continue;
+            best = c;
+            bestMeters = meters;
+        }
+        return best;
+    }
+
+    /// <summary>횡단보도 안내 뒤에 붙일 말. 모르면 null. 예: "빨간불, 23초 뒤 초록불"</summary>
+    public static string Phrase(PedSignal s)
+    {
+        int sec = Mathf.Max(1, Mathf.RoundToInt(s.RemainingSeconds));
+        switch (s.State)
+        {
+            case PedState.Red:
+                return s.RemainingSeconds >= 0f ? $"빨간불, {sec}초 뒤 초록불" : "빨간불";
+            case PedState.Green:
+                // 초록불이어도 곧 바뀌면 건너라고 하지 않는다(깜빡임과 같게 본다)
+                if (s.RemainingSeconds >= 0f && s.RemainingSeconds < FlashLikeSeconds) return "초록불이 곧 바뀝니다, 다음 신호에 건너세요";
+                return s.RemainingSeconds >= 0f ? $"초록불, {sec}초 남음" : "초록불";
+            case PedState.Flashing:
+                return "초록불이 곧 바뀝니다, 다음 신호에 건너세요";
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>이보다 적게 남은 초록불은 건너기 시작하라고 하지 않는다.</summary>
+    public const float FlashLikeSeconds = 8f;
+}
