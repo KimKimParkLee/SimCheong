@@ -10,8 +10,9 @@ using UnityEngine.InputSystem;
 ///   - 간단히: "오른쪽 자동차"처럼 방향 세 가지(정면·왼쪽·오른쪽)와 대상만. 거리 숫자는 말하지 않고,
 ///     처음과 "바로 앞"일 때만 말한다(비프·진동은 그대로라 거리는 소리 간격으로 안다). 신호는 "빨간불"·"초록불"만.
 ///     곧 바뀌는 초록불은 간단히 모드에서도 "곧 빨간불, 기다리세요"라고 꼭 말한다.
-/// 바꾸는 법: 화면 아무 곳이나 2초 동안 누르고 있기. 바뀐 모드를 소리로 알려 준다. 마지막 모드는 앱을 다시 켜도 남는다.
-/// 버튼을 찾을 필요 없이 화면 전체가 스위치라서, 화면을 볼 수 없는 사용자도 바꿀 수 있다.
+/// 바꾸는 법: 화면 오른쪽 아래 구석을 1초 안에 3번 탭 (11/21 팀 단톡 제안 "음성은 우하단 세 번"). 바뀐 모드를 소리로 알려 준다.
+/// 버튼을 찾지 않아도 화면 구석만 찾으면 돼서 보지 않고도 바꿀 수 있다. 마지막 모드는 앱을 다시 켜도 남는다.
+/// 손 동작은 C(규민)가 최종으로 정하기로 해서, 바꾸기 쉽게 GuidanceModeToggle의 상수에만 두었다.
 /// </summary>
 public static class GuidanceMode
 {
@@ -47,18 +48,17 @@ public static class GuidanceMode
     }
 }
 
-/// <summary>A-33: 화면을 2초 동안 누르고 있으면 안내 모드를 바꾼다. 앱 시작 때 스스로 만든다.</summary>
+/// <summary>A-33: 화면 오른쪽 아래 구석을 1초 안에 3번 탭하면 안내 모드를 바꾼다. 앱 시작 때 스스로 만든다.</summary>
 public class GuidanceModeToggle : MonoBehaviour
 {
-    public const float HoldSeconds = 2f;
-    private const float MaxMoveRatio = 0.06f; // 화면 짧은 변 대비. 이보다 많이 움직이면(밀기) 누르고 있기가 아니다
+    public const int TapsToToggle = 3;
+    public const float TapWindowSeconds = 1f;
+    private const float CornerSizeRatio = 0.2f; // 화면 짧은 변 대비 구석 크기. 보지 않고 누르므로 개발자 모드 구석(0.15)보다 조금 크게
 
     private static GuidanceModeToggle instance;
 
-    private bool holding;
-    private bool fired;
-    private float holdStart;
-    private Vector2 holdStartPos;
+    private int tapCount;
+    private float firstTapTime;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void CreateOnStartup()
@@ -82,37 +82,16 @@ public class GuidanceModeToggle : MonoBehaviour
 
     void Update()
     {
-        if (!TryGetPointer(out bool pressed, out Vector2 pos))
-        {
-            holding = false;
-            return;
-        }
-        if (!pressed)
-        {
-            holding = false;
-            fired = false;
-            return;
-        }
-        if (!holding)
-        {
-            holding = true;
-            fired = false;
-            holdStart = Time.unscaledTime;
-            holdStartPos = pos;
-            return;
-        }
-        if (fired) return;
-        float maxMove = Mathf.Min(Screen.width, Screen.height) * MaxMoveRatio;
-        if ((pos - holdStartPos).sqrMagnitude > maxMove * maxMove)
-        {
-            // 밀었으면 처음부터 다시 잰다
-            holdStart = Time.unscaledTime;
-            holdStartPos = pos;
-            return;
-        }
-        if (Time.unscaledTime - holdStart < HoldSeconds) return;
+        if (!TryGetPressPosition(out Vector2 pos) || !IsInBottomRightCorner(pos)) return;
 
-        fired = true; // 손을 뗄 때까지 다시 바꾸지 않는다
+        if (tapCount == 0 || Time.unscaledTime - firstTapTime > TapWindowSeconds)
+        {
+            tapCount = 0;
+            firstTapTime = Time.unscaledTime;
+        }
+        tapCount++;
+        if (tapCount < TapsToToggle) return;
+        tapCount = 0;
         Toggle();
     }
 
@@ -126,39 +105,31 @@ public class GuidanceModeToggle : MonoBehaviour
         Debug.Log($"[A 모드] 안내 모드를 {GuidanceMode.Name(GuidanceMode.Current)}로 바꿈");
     }
 
-    // 지금 화면을 누르고 있는지와 위치 (터치·마우스 공통). 손가락이 둘 이상이면 누르고 있기로 보지 않는다
-    private static bool TryGetPointer(out bool pressed, out Vector2 pos)
+    // 이번 프레임에 화면을 새로 누른 위치 (터치/마우스 공통). 화면 좌표는 왼쪽 아래가 (0,0). DevModeToggle과 같은 방식
+    private static bool TryGetPressPosition(out Vector2 pos)
     {
 #if ENABLE_INPUT_SYSTEM
-        var touch = Touchscreen.current;
-        if (touch != null)
-        {
-            int down = 0;
-            Vector2 p = Vector2.zero;
-            foreach (var t in touch.touches)
-            {
-                if (!t.press.isPressed) continue;
-                down++;
-                p = t.position.ReadValue();
-            }
-            pressed = down == 1;
-            pos = p;
-            return true;
-        }
         var pointer = Pointer.current;
-        if (pointer != null)
+        if (pointer != null && pointer.press.wasPressedThisFrame)
         {
-            pressed = pointer.press.isPressed;
             pos = pointer.position.ReadValue();
             return true;
         }
 #else
-        pressed = Input.touchCount == 1 || (Input.touchCount == 0 && Input.GetMouseButton(0));
-        pos = Input.touchCount > 0 ? Input.GetTouch(0).position : (Vector2)Input.mousePosition;
-        return true;
+        if (Input.GetMouseButtonDown(0))
+        {
+            pos = Input.mousePosition;
+            return true;
+        }
 #endif
-        pressed = false;
         pos = Vector2.zero;
         return false;
+    }
+
+    private static bool IsInBottomRightCorner(Vector2 pos)
+    {
+        Rect safe = Screen.safeArea;
+        float size = Mathf.Min(Screen.width, Screen.height) * CornerSizeRatio;
+        return pos.x >= safe.xMax - size && pos.y <= safe.yMin + size;
     }
 }
