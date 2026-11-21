@@ -4,16 +4,15 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
 
 /// <summary>
 /// A-33: 시연 화면. 위에는 실제 카메라 영상, 아래에는 심청 3D 화면을 같이 보여 준다.
 /// 11/21 최종 미팅에서 멘토가 "3D 화면만 보면 실제로 무엇을 보고 안내하는지 알 수 없다"고 해서 만들었다.
 /// 시연 영상(눈 가리고 걷기)을 화면 녹화 한 번으로 찍을 수 있다.
 ///
-/// 켜고 끄기: 화면 오른쪽 위 구석을 2초 안에 5번 탭 (개발자 모드는 왼쪽 위). 마지막 상태는 앱을 다시 켜도 남는다.
+/// 켜고 끄기: 손 동작은 C(규민)의 터치 모드가 맡는다(11/22 공지). 거기서 DemoSplitView.SetOn/Toggle을 부른다.
+///   예: 좌상단 3번 '일반 모드'(보는 사람용)일 때 켜기. 마지막 상태는 앱을 다시 켜도 남는다.
+///   손 동작이 들어오기 전 시연·시험용으로, 앱 폴더에 a_demo_view 파일이 있으면 시작할 때 켠다(c_dev_unlock과 같은 방식).
 /// 카메라 영상은 탐지용 영상(0.4~0.5초마다 바뀜)을 쓰지 않고, 초당 15번 작게(320x240) 따로 받아 끊기지 않게 한다.
 /// 90도 돌리기는 CPU로 하지 않고 화면(RawImage)을 돌려서 한다.
 /// 3D 화면은 MainDisplay를 아래 절반으로 옮기고, 찌그러지지 않게 가운데 아래쪽 절반만 잘라 보여 준다.
@@ -21,9 +20,7 @@ using UnityEngine.InputSystem;
 public class DemoSplitView : MonoBehaviour
 {
     private const string PrefsKey = "SimCheong.DemoView";
-    private const int TapsToToggle = 5;
-    private const float TapWindowSeconds = 2f;
-    private const float CornerSizeRatio = 0.15f;
+    public const string UnlockFile = "a_demo_view";
     private const float CameraFps = 15f;
     private const int CameraWidth = 320; // 안드로이드 CPU 영상 640x480의 절반
     public const float CameraShare = 0.5f; // 화면 위쪽에서 카메라가 차지하는 비율
@@ -34,8 +31,6 @@ public class DemoSplitView : MonoBehaviour
 
     private static DemoSplitView instance;
 
-    private int tapCount;
-    private float firstTapTime;
     private ARCameraManager cameraManager;
     private RawImage mainDisplay;
     private RectTransform mainRect;
@@ -60,8 +55,28 @@ public class DemoSplitView : MonoBehaviour
 
     void Awake()
     {
-        IsOn = PlayerPrefs.GetInt(PrefsKey, 0) == 1;
+        IsOn = PlayerPrefs.GetInt(PrefsKey, 0) == 1 || HasUnlockFile();
+        if (IsOn) Debug.Log("[A 시연] 시연 화면 켬 (저장된 값 또는 a_demo_view 파일)");
     }
+
+    private static bool HasUnlockFile()
+    {
+        try { return System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, UnlockFile)); }
+        catch (System.Exception) { return false; }
+    }
+
+    /// <summary>시연 화면을 켜고 끈다. announce면 "시연 화면 켜짐/꺼짐"이라고 말한다. C의 터치 모드가 부른다.</summary>
+    public static void SetOn(bool on, bool announce)
+    {
+        if (IsOn == on) return;
+        IsOn = on;
+        PlayerPrefs.SetInt(PrefsKey, on ? 1 : 0);
+        PlayerPrefs.Save();
+        if (announce) TTSBridge.Speak(on ? "시연 화면 켜짐" : "시연 화면 꺼짐");
+        Debug.Log($"[A 시연] 시연 화면 {(on ? "켬" : "끔")}");
+    }
+
+    public static void Toggle() => SetOn(!IsOn, announce: true);
 
     void OnDestroy()
     {
@@ -72,8 +87,6 @@ public class DemoSplitView : MonoBehaviour
 
     void Update()
     {
-        if (TryGetPressPosition(out Vector2 pos) && IsInTopRightCorner(pos)) CountTap();
-
         if (IsOn) EnsureLayout();
         else RestoreLayout();
 
@@ -82,23 +95,6 @@ public class DemoSplitView : MonoBehaviour
             nextFrameTime = Time.unscaledTime + 1f / CameraFps;
             UpdateCameraFrame();
         }
-    }
-
-    private void CountTap()
-    {
-        if (tapCount == 0 || Time.unscaledTime - firstTapTime > TapWindowSeconds)
-        {
-            tapCount = 0;
-            firstTapTime = Time.unscaledTime;
-        }
-        tapCount++;
-        if (tapCount < TapsToToggle) return;
-        tapCount = 0;
-        IsOn = !IsOn;
-        PlayerPrefs.SetInt(PrefsKey, IsOn ? 1 : 0);
-        PlayerPrefs.Save();
-        TTSBridge.Speak(IsOn ? "시연 화면 켜짐" : "시연 화면 꺼짐");
-        Debug.Log($"[A 시연] 시연 화면 {(IsOn ? "켬" : "끔")}");
     }
 
     // MainDisplay를 찾으면 아래 절반으로 옮기고, 그 바로 위 형제로 카메라 화면을 만든다.
@@ -264,32 +260,5 @@ public class DemoSplitView : MonoBehaviour
         float shownW = area.width / crop.x;
         float shownH = area.height / crop.y;
         cameraImage.rectTransform.sizeDelta = new Vector2(shownH, shownW); // 돌리기 전에는 가로·세로가 바뀐다
-    }
-
-    private static bool TryGetPressPosition(out Vector2 pos)
-    {
-#if ENABLE_INPUT_SYSTEM
-        var pointer = Pointer.current;
-        if (pointer != null && pointer.press.wasPressedThisFrame)
-        {
-            pos = pointer.position.ReadValue();
-            return true;
-        }
-#else
-        if (Input.GetMouseButtonDown(0))
-        {
-            pos = Input.mousePosition;
-            return true;
-        }
-#endif
-        pos = Vector2.zero;
-        return false;
-    }
-
-    private static bool IsInTopRightCorner(Vector2 pos)
-    {
-        Rect safe = Screen.safeArea;
-        float size = Mathf.Min(Screen.width, Screen.height) * CornerSizeRatio;
-        return pos.x >= safe.xMax - size && pos.y >= safe.yMax - size;
     }
 }
