@@ -125,6 +125,17 @@ public class HazardWarningManagerTests
         Assert.AreEqual("[B 사람] person#110 거리 4.3m(측정 4.5m) 앞 4.3 옆 0.5m 측정 위치 (0.2, 4.5) 상태 Confirmed 멈춤 3회(정지) 속도 0.2m/s 마지막 관측 0.3초 전 경고 Caution", line);
     }
 
+    // #123: [B 진단]의 "가까움"은 예전처럼 개수로 시작하고, 버린 게 있으면 사람 수와 가장 가까운 거리를 붙인다.
+    [Test]
+    public void TooNearTextKeepsCountFirst()
+    {
+        var none = new DetectionFrameProcessor.StageCounts();
+        var some = new DetectionFrameProcessor.StageCounts { TooNear = 3, TooNearPerson = 2, TooNearMinRange = 1.23f, TooNearMinHorizontal = 0.61f };
+
+        Assert.AreEqual("가까움 0", HazardWarningManager.FormatTooNear(none));
+        Assert.AreEqual("가까움 3(사람 2, 가장 가까운 광선 1.2m·수평 0.6m)", HazardWarningManager.FormatTooNear(some));
+    }
+
     // 11/20: 위험 시작 줄 끝에 그때 복도 방향을 남긴다. 걷기에서 걷는 방향 복도가 맞게 동작했는지 본다.
     [TestCase(true, true, 12f, "복도 걷는 방향(폰 +12°)")]
     [TestCase(true, false, -40f, "복도 폰 방향(걷는 방향과 -40°)")]
