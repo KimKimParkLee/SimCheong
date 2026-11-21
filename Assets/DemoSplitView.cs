@@ -27,8 +27,8 @@ public class DemoSplitView : MonoBehaviour
     private const float CameraFps = 15f;
     private const int CameraWidth = 320; // 안드로이드 CPU 영상 640x480의 절반
     public const float CameraShare = 0.5f; // 화면 위쪽에서 카메라가 차지하는 비율
-    // 3D 화면(세로 전체)에서 보여 줄 세로 구간. 바닥의 위험 원과 복도가 보이게 가운데보다 조금 아래를 자른다
-    public const float ThreeDViewBottom = 0.12f;
+    // 3D 화면(세로 전체)에서 보여 줄 세로 구간의 아래 끝. 폰에서 보니 아래 절반에 바닥(복도·위험 원)이 다 들어오고 위쪽은 빈 하늘이라 맨 아래부터 자른다
+    public const float ThreeDViewBottom = 0f;
 
     public static bool IsOn { get; private set; }
 
