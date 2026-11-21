@@ -139,4 +139,49 @@ public static class VirtualSignal
 
     /// <summary>이보다 적게 남은 초록불은 건너기 시작하라고 하지 않는다.</summary>
     public const float FlashLikeSeconds = 8f;
+
+    /// <summary>
+    /// A-33 간단히 모드: 숫자 없이 색만. 곧 바뀌는 초록불은 짧아도 꼭 기다리라고 말한다.
+    /// </summary>
+    public static string BriefPhrase(PedSignal s)
+    {
+        switch (s.State)
+        {
+            case PedState.Red:
+                return "빨간불";
+            case PedState.Green:
+                if (s.RemainingSeconds >= 0f && s.RemainingSeconds < FlashLikeSeconds) return "곧 빨간불, 기다리세요";
+                return "초록불";
+            case PedState.Flashing:
+                return "곧 빨간불, 기다리세요";
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// A-33: 빨간불에서 초록불로 바뀌었을 때 한 번 하는 말. 건널 시간이 충분할 때만 말하고, 아니면 null.
+    /// 자세히: "초록불로 바뀌었습니다, 27초 남음" / 간단히: "초록불"
+    /// </summary>
+    public static string GreenStartedPhrase(PedSignal s, bool brief)
+    {
+        if (s.State != PedState.Green || s.RemainingSeconds < FlashLikeSeconds) return null;
+        if (brief) return "초록불";
+        return $"초록불로 바뀌었습니다, {Mathf.RoundToInt(s.RemainingSeconds)}초 남음";
+    }
+
+    /// <summary>
+    /// A-33: 초록불로 바뀌었다고 말할지. 아래가 모두 맞을 때만 말한다.
+    ///   - 바로 전(1초 전)에 같은 횡단보도가 빨간불이었고 지금 초록불이다
+    ///   - 그 횡단보도 신호를 카메라 횡단보도 안내에서 이미 말했고(spokenCrossingId), 그 뒤 maxSinceSpoken초가 안 지났다.
+    ///     = 사용자가 그 횡단보도 앞에서 기다리는 중이다. 지도·GPS만으로 아무 횡단보도의 초록불을 말하지 않게 한다.
+    /// </summary>
+    public static bool ShouldAnnounceGreen(string previousId, PedState previous, string currentId, PedSignal now,
+        string spokenCrossingId, float secondsSinceSpoken, float maxSinceSpoken)
+    {
+        if (string.IsNullOrEmpty(currentId) || currentId != previousId || currentId != spokenCrossingId) return false;
+        if (secondsSinceSpoken < 0f || secondsSinceSpoken > maxSinceSpoken) return false;
+        if (previous != PedState.Red) return false;
+        return GreenStartedPhrase(now, brief: true) != null;
+    }
 }
