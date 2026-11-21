@@ -303,6 +303,19 @@ public class SideParkedCarSimulationTests
         Assert.That(distance, Is.GreaterThanOrEqualTo(offDistance - 0.5f));
     }
 
+    // 11/21: 폭 5m 주차 통로 가운데로 천천히(1.5m/s, 시속 5.4km) 오는 차. 예전(다가옴 기준 2m/s)에는 20번 중 17번 위험으로 못 알렸다.
+    // 길 한가운데 차는 사용자 쪽으로 1.2m/s부터 다가옴으로 본다(HazardEvaluator.SlowCarApproachSpeed). 놓침 3번, 첫 위험 약 5m.
+    // 1.0m/s 차는 기록만 한다(놓침 18 → 13번).
+    [Test]
+    public void SlowCarInParkingAisleIsImminent()
+    {
+        var (distance, missed) = AisleOncoming(1.5f);
+        var (slowerDistance, slowerMissed) = AisleOncoming(1f);
+        Debug.Log($"[통로 느린 차] 1.5m/s: 첫 위험 {distance:F1}m(놓침 {missed}/{Seeds}), 1.0m/s: {slowerDistance:F1}m(놓침 {slowerMissed}/{Seeds})");
+        Assert.That(missed, Is.LessThanOrEqualTo(4));
+        Assert.That(distance, Is.GreaterThanOrEqualTo(4f));
+    }
+
     private (float distance, int missed) WalkToMiddleCar(float spacing)
     {
         detectProbability = 0.75f;
