@@ -30,7 +30,9 @@ using UnityEngine;
 ///     트래커가 계단을 새 대상으로 다시 잡을 때마다 "바로 앞 계단"이 다시 나왔다(+ 빠른 비프·0.5초 진동).
 ///     그래서 "바로 앞 계단"을 말하면 stairsQuietSeconds 동안 계단을 조용히 둔다(비프·진동·음성 없음, 1등·복도 주황에서도 뺀다).
 ///     끝나면 계단이 아직 있으면 다시 한 번 알린다 → 오르내리는 동안 5초에 한 번. 멀리서 처음 알리는 "정면 4미터 계단"은 그대로다.
-///     말할 때 지금의 stairs(올라가는 계단)는 "위쪽 계단"이라고 한다("바로 앞 위쪽 계단"). 내려가는 계단은 찬빈이 따로 맡는다.
+///     계단 이름은 B의 StairsDirection(#277)으로 "위쪽 계단"·"아래쪽 계단", 모르면 "계단"이다(GetSpokenTarget, C-44).
+///     C-44: 조용히는 시작한 방향과 같은 계단만이다. 위쪽 계단 끝에서 바로 아래쪽 계단이 이어지면(육교) 조용한 중이어도 바로 알린다.
+///     같은 이름 4초 대기도 계단은 방향별로 따로 세고, 같은 계단 트랙의 방향이 바뀌면 한 번 다시 알린다.
 ///     조용한 동안에도 다른 위험(계단에서 내려오는 사람 등)은 평소처럼 알린다. 판정(B)은 그대로이고 표현만 바꾼다.
 ///
 /// 이벤트 소스는 두 칸이다 (C-14).
@@ -68,6 +70,7 @@ public class HazardPresenter : MonoBehaviour
         public float time;
         public float distance;
         public bool near;
+        public StairsDirection stairs; // 계단이면 말할 때의 위쪽·아래쪽 (C-44: 같은 계단 방향이 바뀌면 다시 알린다)
     }
 
     private readonly List<IHazardEventSource> sources = new List<IHazardEventSource>();
@@ -90,7 +93,8 @@ public class HazardPresenter : MonoBehaviour
     private float pendingSideSince;
 
     // 계단 5초 조용히 (C-43). 0보다 크면 이 시각까지 계단은 비프·진동·음성을 내지 않는다
-    private float stairsQuietUntil = -1f;
+    // C-44: 방향마다 따로 둔다([Unknown, Up, Down]). 위쪽 계단이 조용한 중에 아래쪽 계단을 알려도 위쪽은 계속 조용하다
+    private readonly float[] stairsQuietUntil = { -1f, -1f, -1f };
     private readonly List<int> stairsIdsScratch = new List<int>(); // 조용히가 끝날 때 계단 track을 모으는 칸 (매번 새로 만들지 않게)
 
     private HazardBeeper beeper;
@@ -155,7 +159,7 @@ public class HazardPresenter : MonoBehaviour
         sideAnnounced.Clear();
         lastSideSpokenTime.Clear();
         pendingSideTrackId = null;
-        stairsQuietUntil = -1f;
+        for (int i = 0; i < stairsQuietUntil.Length; i++) stairsQuietUntil[i] = -1f;
         StopBeeper();
         StopNearVibration();
         CurrentTop = null;
@@ -279,8 +283,8 @@ public class HazardPresenter : MonoBehaviour
 
         if (!announced.TryGetValue(top.TrackId, out Announcement last))
         {
-            // 처음 안내. 같은 대상 이름을 방금 말했으면(쿨다운) 기다린다.
-            string label = top.Label ?? "";
+            // 처음 안내. 같은 대상 이름을 방금 말했으면(쿨다운) 기다린다. 계단은 위쪽·아래쪽을 따로 센다 (C-44)
+            string label = SpeechCooldownKey(top);
             if (lastSpokenTimeByLabel.TryGetValue(label, out float t) && Time.time - t < speechCooldownSeconds) return;
 
             Speak(top, distance, "처음");
@@ -296,7 +300,10 @@ public class HazardPresenter : MonoBehaviour
         bool observed = top.Evidence == HazardEvidence.Observed;
         bool timeToRepeat = !top.IsStatic && Time.time - last.time >= repeatSeconds;
         bool halved = distance.HasValue && distance.Value <= last.distance * 0.5f;
+        // C-44: 같은 계단 트랙의 위쪽·아래쪽이 바뀌면(B는 연속 3번 봐야 바꾼다) 한 번 다시 알린다. 모름(Unknown)으로 바뀐 것은 세지 않는다
+        bool stairsTurned = IsStairs(top.Label) && top.StairsDirection != StairsDirection.Unknown && top.StairsDirection != last.stairs;
         if (becameNear) Speak(top, distance, "바로 앞");
+        else if (stairsTurned) Speak(top, distance, "계단 방향 바뀜");
         else if (UserModes.ShortVoice) return; // A-33: 짧은 음성은 처음과 바로 앞만 말한다. 거리가 없어 "거리 절반" 반복은 같은 말만 되풀이한다
         else if (observed && halved) Speak(top, distance, "거리 절반");
         else if (observed && timeToRepeat) Speak(top, distance, "8초");
@@ -311,21 +318,22 @@ public class HazardPresenter : MonoBehaviour
         Debug.Log($"[C 음성] {text} | track {e.TrackId} | 멈춤={e.IsStatic} | 이유={reason}");
 
         lastSpeechTime = Time.time;
-        lastSpokenTimeByLabel[e.Label ?? ""] = Time.time;
+        lastSpokenTimeByLabel[SpeechCooldownKey(e)] = Time.time;
         bool spokeNear = distance.HasValue && distance.Value < nearDistance;
         announced[e.TrackId] = new Announcement
         {
             time = Time.time,
             distance = distance ?? float.MaxValue,
-            near = spokeNear
+            near = spokeNear,
+            stairs = e.StairsDirection
         };
         LastSpoken = text;
 
-        // "바로 앞 계단"을 말했으면 계단을 잠시 조용히 둔다 (C-43)
+        // "바로 앞 계단"을 말했으면 그 방향 계단을 잠시 조용히 둔다 (C-43, C-44: 같은 방향만)
         if (spokeNear && IsStairs(e.Label))
         {
-            stairsQuietUntil = Time.time + stairsQuietSeconds;
-            Debug.Log($"[C 음성] 계단 {stairsQuietSeconds:F0}초 조용히 시작 | track {e.TrackId}");
+            stairsQuietUntil[(int)e.StairsDirection] = Time.time + stairsQuietSeconds;
+            Debug.Log($"[C 음성] 계단 {stairsQuietSeconds:F0}초 조용히 시작 | {GetSpokenTarget(e)} | track {e.TrackId}");
         }
     }
 
@@ -334,26 +342,55 @@ public class HazardPresenter : MonoBehaviour
         return string.Equals(label, DetectionLabels.Stairs, System.StringComparison.OrdinalIgnoreCase);
     }
 
-    // 지금 조용히 둘 계단인지 (C-43)
+    // 같은 이름 대기(speechCooldownSeconds) 열쇠. 계단은 위쪽·아래쪽을 따로 둔다 (C-44: 위쪽 계단을 말한 직후 아래쪽 계단이 막히지 않게)
+    private static string SpeechCooldownKey(HazardEvent e)
+    {
+        string label = e.Label ?? "";
+        if (!IsStairs(label)) return label;
+        switch (e.StairsDirection)
+        {
+            case StairsDirection.Up: return "stairs/up";
+            case StairsDirection.Down: return "stairs/down";
+            default: return "stairs";
+        }
+    }
+
+    // 지금 조용히 둘 계단인지 (C-43). C-44: 그 방향의 계단을 "바로 앞"으로 말했을 때만 조용히 둔다.
+    // 다른 방향(예: 위쪽 계단 끝에서 바로 이어지는 아래쪽 계단, 육교)은 조용한 중이어도 바로 알린다.
+    // 방향을 모르는 계단(Unknown)은 어느 방향이든 조용한 중이면 같은 계단으로 보고 조용히 둔다(애매한 관측으로 다시 울리지 않게).
     private bool IsQuietStairs(HazardEvent e)
     {
-        return stairsQuietUntil > 0f && Time.time < stairsQuietUntil && IsStairs(e.Label);
+        if (!IsStairs(e.Label)) return false;
+        if (e.StairsDirection != StairsDirection.Unknown) return IsQuietDirection(e.StairsDirection);
+        return IsQuietDirection(StairsDirection.Unknown) || IsQuietDirection(StairsDirection.Up) || IsQuietDirection(StairsDirection.Down);
+    }
+
+    private bool IsQuietDirection(StairsDirection d)
+    {
+        float until = stairsQuietUntil[(int)d];
+        return until > 0f && Time.time < until;
     }
 
     // 조용히가 끝나면, 아직 있는 계단을 "말하지 않은 대상"으로 되돌려서 다음 Update에서 한 번 다시 알리게 한다.
     // 계단이 그대로 1.5m 안이면 다시 "바로 앞 계단" → 또 조용히. 그래서 오르내리는 동안 5초에 한 번 알린다.
+    // C-44: 방향마다 따로 끝난다. 끝난 방향의 계단만 되돌린다(방향을 모르는 계단은 Unknown 조용히가 끝날 때).
     private void UpdateStairsQuiet()
     {
-        if (stairsQuietUntil <= 0f || Time.time < stairsQuietUntil) return;
-        stairsQuietUntil = -1f;
-
-        stairsIdsScratch.Clear();
-        foreach (var e in active.Values)
+        for (int i = 0; i < stairsQuietUntil.Length; i++)
         {
-            if (IsStairs(e.Label)) stairsIdsScratch.Add(e.TrackId);
+            if (stairsQuietUntil[i] <= 0f || Time.time < stairsQuietUntil[i]) continue;
+            stairsQuietUntil[i] = -1f;
+            var direction = (StairsDirection)i;
+
+            stairsIdsScratch.Clear();
+            foreach (var e in active.Values)
+            {
+                if (IsStairs(e.Label) && e.StairsDirection == direction) stairsIdsScratch.Add(e.TrackId);
+            }
+            foreach (int id in stairsIdsScratch) announced.Remove(id);
+            Debug.Log($"[C 음성] 계단 조용히 끝 | {GetSpokenTarget(DetectionLabels.Stairs, direction)} {stairsIdsScratch.Count}개" +
+                      $"{(stairsIdsScratch.Count > 0 ? " → 다시 한 번 알림" : "")}");
         }
-        foreach (int id in stairsIdsScratch) announced.Remove(id);
-        Debug.Log($"[C 음성] 계단 조용히 끝 | 남은 계단 {stairsIdsScratch.Count}개{(stairsIdsScratch.Count > 0 ? " → 다시 한 번 알림" : "")}");
     }
 
     // 위험이 아니라 안내로 다루는 라벨. 지금은 횡단보도 하나 (C-30).
@@ -482,7 +519,7 @@ public class HazardPresenter : MonoBehaviour
     /// <summary>옆 안내 문장: "오른쪽 옆 자동차" / "왼쪽 옆 사람". 거리는 말하지 않는다(비프 빠르기로 안다).</summary>
     public static string BuildSidePhrase(HazardEvent e)
     {
-        return $"{(e.PathSide == PathSide.Left ? "왼쪽" : "오른쪽")} 옆 {GetSpokenLabel(e.Label)}";
+        return $"{(e.PathSide == PathSide.Left ? "왼쪽" : "오른쪽")} 옆 {GetSpokenTarget(e)}";
     }
 
     // 옆 안내 후보를 하나 기다리게 둔다. 한 대상에 한 번. 이미 위험으로 말한 대상은 빼고, 기다리는 것보다 가까우면 바꾼다.
@@ -601,7 +638,7 @@ public class HazardPresenter : MonoBehaviour
     // 짧은 음성이면 "{방향} {대상}" (C-39).
     public string BuildDangerPhrase(HazardEvent e, float? distance)
     {
-        string target = GetSpokenLabel(e.Label);
+        string target = GetSpokenTarget(e); // 계단은 "위쪽 계단"·"아래쪽 계단" (C-44)
         if (distance.HasValue && distance.Value < nearDistance) return $"바로 앞 {target}";
 
         var parts = new List<string>();
@@ -642,15 +679,32 @@ public class HazardPresenter : MonoBehaviour
             case "bicycle": case "bike": return "자전거";
             case "motorcycle": return "오토바이";
             case "bollard": return "볼라드";
-            // 11/23: 올라가는 계단과 내려가는 계단을 말로 구분한다. 지금 탐지되는 stairs는 올라가는 계단이라 "위쪽 계단"
-            // ("정면 4미터 위쪽 계단", "바로 앞 위쪽 계단"). 내려가는 계단("아래쪽 계단")은 찬빈이 따로 맡는다
-            case "stairs": return "위쪽 계단";
+            // 라벨만으로는 위쪽·아래쪽을 모른다. 위험 이벤트는 GetSpokenTarget(e)로 "위쪽 계단"·"아래쪽 계단"을 정한다 (C-44)
+            case "stairs": return "계단";
             case "kickboard": return "킥보드";
             case "pillar": return "기둥";
             case "hole": return "구멍";
             case "curb": return "턱";
             case "crosswalk": return "횡단보도";
             default: return "장애물";
+        }
+    }
+
+    /// <summary>
+    /// 위험 이벤트 대상의 이름 (C-44). 계단은 B가 보낸 위쪽·아래쪽(StairsDirection, #277)으로 "위쪽 계단"·"아래쪽 계단"이라고 하고,
+    /// 모르면 그냥 "계단"이다(방향을 모를 때 "위쪽"이라고 단정하지 않는다). 계단이 아니면 GetSpokenLabel과 같다.
+    /// 음성·위쪽 배너(HazardBanner)·바닥 라벨(HazardFloorView)이 모두 이것을 써서 같은 이름이 된다.
+    /// </summary>
+    public static string GetSpokenTarget(HazardEvent e) => GetSpokenTarget(e.Label, e.StairsDirection);
+
+    public static string GetSpokenTarget(string label, StairsDirection stairs)
+    {
+        if (!IsStairs(label)) return GetSpokenLabel(label);
+        switch (stairs)
+        {
+            case StairsDirection.Up: return "위쪽 계단";
+            case StairsDirection.Down: return "아래쪽 계단";
+            default: return "계단";
         }
     }
 
