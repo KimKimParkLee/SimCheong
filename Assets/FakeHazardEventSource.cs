@@ -38,6 +38,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         public HazardEvidence evidence = HazardEvidence.Observed;
         public float staleSince = -1f;
         public HazardLevel level = HazardLevel.None;
+        public PathSide pathSide = PathSide.OnPath; // 걷는 길 위인지 옆인지 (C-42, B #266과 같은 칸)
         public GameObject visual;
     }
 
@@ -139,6 +140,18 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         });
     }
 
+    private void ScenarioSideCar()
+    {
+        // 오른쪽 옆에서 다가오는 차 (C-42 옆 안내). 깔때기 밖·네모 안이라 B처럼 '주의' + PathSide.Right로 보낸다.
+        // 각도는 10°라 폰 방향 기준이면 "정면"이 되지만, PathSide로 "오른쪽 옆 자동차"라고 한 번만 말해야 한다. 진동은 없다.
+        // 8초 안에 다시 누르면 같은 옆 안내라 "(안 함)" 로그만 남는다.
+        Add(new FakeHazard
+        {
+            label = DetectionLabels.Car, bearing = 10f, distance = 9f, closingSpeed = 2.5f, minDistance = 4f,
+            levelRule = h => HazardLevel.Caution, pathSide = PathSide.Right, lifetime = 3f
+        });
+    }
+
     private void ClearAll()
     {
         for (int i = hazards.Count - 1; i >= 0; i--) Remove(hazards[i], HazardClearReason.Resolved);
@@ -214,7 +227,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             h.id, change, h.level, previous, h.evidence, reason, h.label, h.isStatic,
             h.distance, h.bearing, h.closingSpeed,
             origin != null ? GroundPosition(h, origin) : (Vector3?)null,
-            observed ? now : now - 0.5, now);
+            observed ? now : now - 0.5, now, h.pathSide);
 
         if (change == HazardChange.Cleared) lastEvents.Remove(h.id);
         else lastEvents[h.id] = e;
@@ -311,6 +324,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             ("6", "탐지 입력 끊김", ScenarioInputStale, false),
             ("8", "정면 횡단보도 (안내)", ScenarioCrosswalk, false),
             ("9", "정면 볼라드", ScenarioBollard, false),
+            ("10", "옆에서 차가 다가옴 (옆 안내)", ScenarioSideCar, false), // 버튼 폭에 맞게 짧게. 음성은 "오른쪽 옆 자동차"
             ("", "모두 해제", ClearAll, true),
         };
 
@@ -355,6 +369,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             sb.Append(isTop ? "<color=#FAFAFA>> " : "   ") // 1등(지금 안내하는 대상)은 흰 글씨
               .Append(HazardPresenter.GetSpokenLabel(hz.label)).Append(' ').Append(level).Append(' ')
               .Append(hz.distance.ToString("F1")).Append("m ").Append(hz.bearing.ToString("F0")).Append("° ").Append(hz.evidence);
+            if (hz.pathSide != PathSide.OnPath) sb.Append(hz.pathSide == PathSide.Left ? " 왼쪽 옆" : " 오른쪽 옆");
             if (isTop) sb.Append("</color>");
             sb.Append('\n');
         }

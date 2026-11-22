@@ -20,6 +20,12 @@ using UnityEngine;
 ///     track마다 한 번 "정면 5미터 횡단보도"라고 말하고(다른 경고를 끊지 않는 Info) 가벼운 진동(Notice)을 한 번 준다.
 ///   - 짧은 음성(C-39, UserModes.ShortVoice)이면 거리를 빼고(BuildDangerPhrase), A-33으로 처음과 "바로 앞"일 때만 말한다(거리 절반·8초 반복 없음).
 ///   - 다른 기능의 안내 한 문장(A-33, RequestInfo: "초록불로 바뀌었습니다")도 횡단보도 안내와 같은 규칙으로 여기서 말한다.
+///   - 옆 안내 (C-42, 11/22 깔때기 복도): 깔때기 밖·예전 네모 안이면 B가 '주의' + PathSide(Left/Right, 걷는 방향 기준)로 보낸다.
+///     그중 움직이며 다가오는 것만 "오른쪽 옆 자동차"처럼 거리 없이 한 번 말한다. 진동은 없고 위험 음성을 끊지 않는다(Info).
+///     서 있는 차·옆 볼라드는 비프만 낸다(주차 줄을 지날 때 계속 말하지 않게). 같은 쪽·같은 대상은 sideCooldownSeconds 안에 다시 말하지 않는다.
+///     "옆"을 넣는 이유: 위험 경고도 45°를 넘으면 "오른쪽 자동차"라서 소리만으로 구분이 안 된다.
+///     좌우를 bearing이 아니라 PathSide로 정하는 이유: bearing은 폰 기준이고, 5~8m 앞 옆 1m는 8~12°라 "정면"이 된다.
+///     안내끼리 같은 때 기다리면 옆 안내(다가오는 대상)를 횡단보도 안내·RequestInfo보다 먼저 말한다.
 ///
 /// 이벤트 소스는 두 칸이다 (C-14).
 ///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
@@ -46,6 +52,8 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float farVolume = 0.5f; // 멀리 있어도 이 비율 아래로는 줄이지 않는다 (위험 비프는 잘 들려야 함)
     [SerializeField] private float guideCooldownSeconds = 30f; // 횡단보도 안내를 말한 뒤 이 시간 안에는 다시 말하지 않는다 (track이 끊겼다 다시 생겨도)
     [SerializeField] private float guideMaxWaitSeconds = 3f; // 다른 음성 때문에 이보다 오래 못 말하면 버린다 (늦은 안내는 위치가 틀린다)
+    [SerializeField] private float sideCooldownSeconds = 8f; // 같은 쪽·같은 대상 옆 안내는 이 시간 안에 다시 말하지 않는다 (C-42, 차가 줄지어 올 때)
+    [SerializeField] private float sideMinClosingSpeed = 0.5f; // 이보다 빨리 다가와야 옆 안내 (m/s). 서 있거나 멀어지는 대상은 비프만
 
     // 트랙별 마지막 안내. 다시 안내할지(시간·거리) 판단하는 데 쓴다.
     private struct Announcement
@@ -67,6 +75,12 @@ public class HazardPresenter : MonoBehaviour
     private HazardEvent? pendingGuide;
     private float pendingGuideSince;
     private float lastGuideSpokenTime = -999f;
+
+    // 옆 안내 (C-42). 기다리는 대상은 track id만 두고, 말할 때 active의 최신 값으로 다시 확인한다
+    private readonly HashSet<int> sideAnnounced = new HashSet<int>();
+    private readonly Dictionary<string, float> lastSideSpokenTime = new Dictionary<string, float>();
+    private int? pendingSideTrackId;
+    private float pendingSideSince;
 
     private HazardBeeper beeper;
     private AudioSource beeperAudio;
@@ -127,6 +141,9 @@ public class HazardPresenter : MonoBehaviour
         activeGuides.Clear();
         pendingGuide = null;
         pendingInfo = null;
+        sideAnnounced.Clear();
+        lastSideSpokenTime.Clear();
+        pendingSideTrackId = null;
         StopBeeper();
         StopNearVibration();
         CurrentTop = null;
@@ -144,6 +161,12 @@ public class HazardPresenter : MonoBehaviour
         {
             active.Remove(e.TrackId);
             announced.Remove(e.TrackId);
+            sideAnnounced.Remove(e.TrackId);
+            if (pendingSideTrackId == e.TrackId)
+            {
+                pendingSideTrackId = null;
+                Debug.Log($"[C 음성] (안 함) 옆 안내 | track {e.TrackId} | 이유=말하기 전에 해제됨({e.ClearReason})");
+            }
             HazardView.Show(e.TrackId, HazardLevel.None);
             if (beepingTrackId == e.TrackId) StopBeeper();
             return;
@@ -151,6 +174,7 @@ public class HazardPresenter : MonoBehaviour
 
         active[e.TrackId] = e;
         HazardView.Show(e.TrackId, e.Level);
+        ConsiderSide(e);
     }
 
     void Update()
@@ -171,6 +195,7 @@ public class HazardPresenter : MonoBehaviour
         {
             StopBeeper();
             StopNearVibration();
+            TryAnnounceSide(); // 안내끼리는 옆 안내(다가오는 대상)가 먼저
             TryAnnounceGuide();
             TryAnnounceInfo();
             return;
@@ -213,6 +238,7 @@ public class HazardPresenter : MonoBehaviour
         beeper.UpdateBeeping(beepDistance, inHallway: imminent);
 
         UpdateVoiceAndHaptics(top, knownDistance);
+        TryAnnounceSide(); // 안내끼리는 옆 안내(다가오는 대상)가 먼저
         TryAnnounceGuide();
         TryAnnounceInfo();
     }
@@ -387,6 +413,78 @@ public class HazardPresenter : MonoBehaviour
         if (!nearVibrating) HapticsBridge.Vibrate(HapticsBridge.Notice);
         Debug.Log($"[C 음성] {text} | 이유={pendingInfoReason}");
         lastSpeechTime = Time.time;
+        LastSpoken = text;
+    }
+
+    /// <summary>
+    /// 옆 안내 대상인지 (C-42): '주의' + 걷는 길 왼쪽·오른쪽 옆(PathSide) + 움직임 + 지금 보임 + minClosingSpeed 이상으로 다가옴.
+    /// 서 있는 차·옆 볼라드(멈춤)나 멀어지는 대상은 비프만 낸다. Lost·Predicted는 마지막 값이라 늦은 안내가 되므로 뺀다.
+    /// </summary>
+    public static bool IsSideApproach(HazardEvent e, float minClosingSpeed)
+    {
+        return e.Level == HazardLevel.Caution
+            && (e.PathSide == PathSide.Left || e.PathSide == PathSide.Right)
+            && !e.IsStatic
+            && e.Evidence == HazardEvidence.Observed
+            && e.ClosingSpeedMetersPerSecond.HasValue
+            && e.ClosingSpeedMetersPerSecond.Value >= minClosingSpeed;
+    }
+
+    /// <summary>옆 안내 문장: "오른쪽 옆 자동차" / "왼쪽 옆 사람". 거리는 말하지 않는다(비프 빠르기로 안다).</summary>
+    public static string BuildSidePhrase(HazardEvent e)
+    {
+        return $"{(e.PathSide == PathSide.Left ? "왼쪽" : "오른쪽")} 옆 {GetSpokenLabel(e.Label)}";
+    }
+
+    // 옆 안내 후보를 하나 기다리게 둔다. 한 대상에 한 번. 이미 위험으로 말한 대상은 빼고, 기다리는 것보다 가까우면 바꾼다.
+    private void ConsiderSide(HazardEvent e)
+    {
+        if (!IsSideApproach(e, sideMinClosingSpeed)) return;
+        if (sideAnnounced.Contains(e.TrackId) || announced.ContainsKey(e.TrackId)) return;
+        if (pendingSideTrackId.HasValue && pendingSideTrackId.Value != e.TrackId
+            && active.TryGetValue(pendingSideTrackId.Value, out HazardEvent waiting)
+            && (waiting.DistanceMeters ?? float.MaxValue) <= (e.DistanceMeters ?? float.MaxValue)) return;
+
+        if (pendingSideTrackId != e.TrackId) pendingSideSince = Time.time;
+        pendingSideTrackId = e.TrackId;
+    }
+
+    // 횡단보도 안내와 같은 규칙: 위험 음성이 먼저, 문장 사이 간격, 말하는 중이면 기다리고, guideMaxWaitSeconds 넘으면 버린다.
+    private void TryAnnounceSide()
+    {
+        if (!pendingSideTrackId.HasValue) return;
+
+        int id = pendingSideTrackId.Value;
+        // 기다리는 동안 깔때기로 들어왔거나(위험) 멈췄거나 멀어졌으면 옆 안내는 하지 않는다 (위험이면 위험 음성이 따로 나온다)
+        if (!active.TryGetValue(id, out HazardEvent e) || !IsSideApproach(e, sideMinClosingSpeed) || announced.ContainsKey(id))
+        {
+            pendingSideTrackId = null;
+            Debug.Log($"[C 음성] (안 함) 옆 안내 | track {id} | 이유=말하기 전에 옆에서 다가오는 주의가 아니게 됨");
+            return;
+        }
+        if (Time.time - pendingSideSince > guideMaxWaitSeconds)
+        {
+            pendingSideTrackId = null;
+            sideAnnounced.Add(id);
+            Debug.Log($"[C 음성] (안 함) {BuildSidePhrase(e)} | track {id} | 이유=다른 음성 때문에 {guideMaxWaitSeconds:F0}초 넘게 기다림");
+            return;
+        }
+        if (Time.time - lastSpeechTime < minSpeechGapSeconds || TTSBridge.IsSpeaking) return;
+        if (CurrentTop.HasValue && CurrentTop.Value.Level == HazardLevel.Imminent && !announced.ContainsKey(CurrentTop.Value.TrackId)) return;
+
+        pendingSideTrackId = null;
+        sideAnnounced.Add(id);
+        string text = BuildSidePhrase(e); // 같은 문장 = 같은 쪽·같은 대상
+        if (lastSideSpokenTime.TryGetValue(text, out float last) && Time.time - last < sideCooldownSeconds)
+        {
+            Debug.Log($"[C 음성] (안 함) {text} | track {id} | 이유={sideCooldownSeconds:F0}초 안에 같은 옆 안내를 말함");
+            return;
+        }
+
+        TTSBridge.Speak(text, TTSBridge.Priority.Info); // 안내라서 위험 음성을 끊지 않는다. 진동도 없다
+        Debug.Log($"[C 음성] {text} | track {id} | 멈춤={e.IsStatic} | 거리 {(e.DistanceMeters ?? -1f):F1}m 다가옴 {e.ClosingSpeedMetersPerSecond.Value:F1}m/s | 이유=옆 안내");
+        lastSpeechTime = Time.time;
+        lastSideSpokenTime[text] = Time.time;
         LastSpoken = text;
     }
 
