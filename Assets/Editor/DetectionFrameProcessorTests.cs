@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -304,6 +305,94 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(3f, track.measuredHistoryTurns[0], 0.01f);
         Assert.AreEqual(25f, track.measuredHistoryTurns[1], 0.01f);
         Assert.AreEqual(0, WorldTracker.SteadyObservationCount(track));
+    }
+
+    // 11/23 내려가는 계단(11/22 16:39:25 지하도 입구 stairs 0.91, 상자 0.99x0.27 아래 끝 1.00): 바닥 광선이 모두 실패해도
+    // 카메라 정면 1.5m에 놓고 아래쪽 계단으로 남긴다. 예전에는 "지면 없음"으로 버려졌다.
+    [Test]
+    public void DownStairsAtFeetWithoutGroundIsPlacedRightAhead()
+    {
+        EnqueueMisses(4);
+
+        processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, 0.91f, Rect.MinMaxRect(0.01f, 0.73f, 1.00f, 1.00f)) }), Vector3.zero);
+
+        WorldTrack stairs = tracker.GetAllTracks().Single();
+        Assert.AreEqual(StairsDirection.Down, stairs.stairsDirection);
+        Assert.AreEqual(WorldTrackState.Confirmed, stairs.state, "첫 관측으로 확정(두 번째 관측은 계단 끝 약 1m 전이었다)");
+        Assert.AreEqual(1.5f, stairs.position.z, Tolerance, "카메라(0, 1, 0) 정면 1.5m");
+        Assert.AreEqual(0f, stairs.position.x, Tolerance);
+        DetectionFrameProcessor.StageCounts counts = processor.TakeCounts();
+        Assert.AreEqual(1, counts.StairsRightAhead);
+    }
+
+    // 바닥이 너무 멀게(계단 아래층) 나와도 바로 앞에 놓는다. 가깝게 맞으면(2m) 그 자리를 쓴다.
+    [TestCase(6f, 1.5f)]
+    [TestCase(2f, 2f)]
+    public void DownStairsAtFeetUsesGroundOnlyWhenNear(float groundDistance, float expectedZ)
+    {
+        EnqueueDistances(groundDistance, groundDistance, groundDistance, groundDistance);
+
+        processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, 0.9f, Rect.MinMaxRect(0.05f, 0.75f, 0.95f, 0.98f)) }), Vector3.zero);
+
+        Assert.AreEqual(expectedZ, tracker.GetAllTracks().Single().position.z, Tolerance);
+    }
+
+    // 바로 앞 배치는 아래쪽 모양 + 신뢰도 0.8 이상 + 발밑부터 정면을 덮을 때만이다. 줄무늬 보도블록을 계단으로 잡은 가짜(11/22 16:32~16:34,
+    // conf 0.70~0.84, 위쪽 끝 0.55~0.68)와 올라가는 계단(위로 높은 상자)은 바닥을 못 찾으면 예전처럼 버린다.
+    [TestCase(0.78f, 0.68f, 1.00f, 0.07f, 0.94f, "가짜 16:32:55, 신뢰도 낮음")]
+    [TestCase(0.82f, 0.59f, 0.92f, 0.05f, 0.95f, "가짜 16:32:34, 위쪽 모양")]
+    [TestCase(0.94f, 0.34f, 1.00f, 0.00f, 1.00f, "올라가는 계단 16:40:10")]
+    [TestCase(0.90f, 0.75f, 0.98f, 0.60f, 0.98f, "정면을 안 덮음")]
+    [TestCase(0.90f, 0.70f, 0.85f, 0.05f, 0.95f, "발밑에 안 닿음")]
+    public void StairsNotPlacedRightAheadUnlessDownAtFeet(float confidence, float top, float bottom, float left, float right, string why)
+    {
+        EnqueueMisses(4);
+
+        processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, confidence, Rect.MinMaxRect(left, top, right, bottom)) }), Vector3.zero);
+
+        Assert.IsEmpty(tracker.GetAllTracks(), why);
+    }
+
+    // 11/22 걷기 상자로 위쪽·아래쪽 계단을 가른다(상자 위쪽 끝 0.62 기준).
+    [TestCase(0.73f, 1.00f, StairsDirection.Down)] // 16:39:25 0.99x0.27
+    [TestCase(0.82f, 1.00f, StairsDirection.Down)] // 16:39:30 0.75x0.18
+    [TestCase(0.71f, 0.88f, StairsDirection.Down)] // 16:39:28 아래 끝 0.90
+    [TestCase(0.34f, 1.00f, StairsDirection.Up)] // 16:40:10 1.00x0.66
+    [TestCase(0.23f, 0.57f, StairsDirection.Up)] // 16:40:19 0.86x0.34 (먼 계단)
+    [TestCase(0.53f, 1.00f, StairsDirection.Up)] // 16:40:18 0.80x0.48 → 위쪽 끝 0.52~0.53
+    public void StairsDirectionFromBoxShape(float top, float bottom, StairsDirection expected)
+    {
+        Assert.AreEqual(expected, DetectionFrameProcessor.ClassifyStairs(Rect.MinMaxRect(0.05f, top, 0.95f, bottom)));
+    }
+
+    // 11/23: 계단 줄무늬가 횡단보도로 잡혀 "정면 횡단보도"가 났다(crosswalk#550, 계단 끝 1.8m). 3초 안에 본 계단 3m 안 횡단보도는 버린다.
+    [Test]
+    public void CrosswalkNearRecentStairsIsDropped()
+    {
+        EnqueueMisses(4);
+        processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, 0.91f, Rect.MinMaxRect(0.01f, 0.73f, 1.00f, 0.99f)) }), Vector3.zero);
+        now += 1f;
+        EnqueueDistances(2f, 2f, 2f, 2f);
+
+        processor.Process(TurnedFrame(2.0, 0f, new[] { new DetectionResult(ModelKeys.Crosswalk, 0, DetectionLabels.Crosswalk, 0.63f, Rect.MinMaxRect(0.08f, 0.69f, 0.68f, 0.80f)) }), Vector3.zero);
+
+        Assert.That(tracker.GetAllTracks().Select(t => t.label), Is.EquivalentTo(new[] { DetectionLabels.Stairs }));
+        Assert.AreEqual(1, processor.TakeCounts().CrosswalkOnStairs);
+
+        now += 3.5f; // 계단을 본 지 3초가 넘으면 횡단보도를 받는다
+        EnqueueDistances(2f, 2f, 2f, 2f);
+        processor.Process(TurnedFrame(5.5, 0f, new[] { new DetectionResult(ModelKeys.Crosswalk, 0, DetectionLabels.Crosswalk, 0.63f, Rect.MinMaxRect(0.08f, 0.69f, 0.68f, 0.80f)) }), Vector3.zero);
+        Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    private void EnqueueMisses(int count)
+    {
+        for (int i = 0; i < count; i++) rayDistances.Enqueue(null);
+    }
+
+    private static DetectionResult Custom(string label, float confidence, Rect bounds)
+    {
+        return new DetectionResult(ModelKeys.Custom, 0, label, confidence, bounds);
     }
 
     private static DetectionFrame TurnedFrame(double capturedAt, float yaw, DetectionResult[] results)

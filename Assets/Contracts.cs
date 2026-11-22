@@ -198,6 +198,17 @@ public enum PathSide
 }
 
 /// <summary>
+/// 11/23(찬빈·규민): 계단이 위쪽(올라가는) 계단인지 아래쪽(내려가는) 계단인지. C는 "위쪽 계단"·"아래쪽 계단"으로 말한다.
+/// B가 탐지 상자 모양으로 정한다(DetectionFrameProcessor.ClassifyStairs). 계단이 아니거나 모르면 Unknown이다.
+/// </summary>
+public enum StairsDirection
+{
+    Unknown,
+    Up,
+    Down
+}
+
+/// <summary>
 /// 위험 대상 하나의 상태 변화. B는 판정만 하고 문구, 비프, 색, 진동은 C가 정한다.
 /// GameObject나 WorldTrack처럼 바뀌는 참조는 넣지 않는다.
 /// </summary>
@@ -231,6 +242,9 @@ public readonly struct HazardEvent
     /// <summary>걷는 길 위인지, 왼쪽·오른쪽 옆인지(걷는 방향 기준). 기본은 OnPath다.</summary>
     public readonly PathSide PathSide;
 
+    /// <summary>계단이면 위쪽·아래쪽. 계단이 아니거나 모르면 Unknown(기본)이다.</summary>
+    public readonly StairsDirection StairsDirection;
+
     public HazardEvent(
         int trackId,
         HazardChange change,
@@ -246,7 +260,8 @@ public readonly struct HazardEvent
         Vector3? groundPositionWorld,
         double observedAtSeconds,
         double emittedAtSeconds,
-        PathSide pathSide = PathSide.OnPath)
+        PathSide pathSide = PathSide.OnPath,
+        StairsDirection stairsDirection = StairsDirection.Unknown)
     {
         TrackId = trackId;
         Change = change;
@@ -263,6 +278,7 @@ public readonly struct HazardEvent
         ObservedAtSeconds = observedAtSeconds;
         EmittedAtSeconds = emittedAtSeconds;
         PathSide = pathSide;
+        StairsDirection = stairsDirection;
     }
 }
 
