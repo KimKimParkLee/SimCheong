@@ -155,8 +155,9 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         }
         Transform player = geoAnchorController != null ? geoAnchorController.PlayerTransform : null;
         float? hallwayBearing = track != null && player != null ? HallwayBearing(publisher.HallwayForward, player.position, track.position) : null;
+        string stairs = e.StairsDirection == StairsDirection.Down ? " | 아래쪽 계단" : e.StairsDirection == StairsDirection.Up ? " | 위쪽 계단" : "";
         Debug.Log(FormatImminentStart(e, track, now) + " | "
-            + FormatHallway(publisher.UseWalkingDirection, publisher.Walking.FollowsWalking, publisher.Walking.PhoneAngle, hallwayBearing));
+            + FormatHallway(publisher.UseWalkingDirection, publisher.Walking.FollowsWalking, publisher.Walking.PhoneAngle, hallwayBearing) + stairs);
     }
 
     // 11/22 깔때기 복도: 옆 안내(움직이며 다가오는 옆 대상)를 트랙마다 한 번 남긴다. C가 "오른쪽 옆 자동차"를 말하는 대상과 같은 조건이다.
@@ -418,6 +419,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         // #155 2단계: 허공 중 "평면"은 지형 대신 바닥 높이 평면으로 위치를 찾은 샘플이다.
         sb.Append($" → 크기 {s.BoxSize}, 아래 잘림 {s.EdgeHidden}, 지면 없음 {s.NoGround}(샘플 벽 {d.WallSamples}·허공 {d.MissSamples}(가파름 {d.SteepMissSamples}·평면 {d.PlaneSamples})·광선 {d.NoRaySamples})");
         sb.Append($", 엇갈림 {s.Spread}, 멂 {s.TooFar}, {FormatTooNear(s)} → 추적 {s.Accepted}");
+        if (s.StairsRightAhead > 0 || s.CrosswalkOnStairs > 0) sb.Append($"(계단 바로 앞 {s.StairsRightAhead}, 계단 위 횡단보도 버림 {s.CrosswalkOnStairs})");
         if (s.Accepted > 0) sb.Append($"(마지막 {s.LastAcceptedDistance:F1}m)");
         // #229: 이 구간에서 폰이 가장 많이 돈 각도(0.7초 안)와, 빨리 돈 것으로 본 프레임 수. 걸을 때 흔들림이 기준(15°)에 걸리는지 본다.
         sb.Append($" | 폰 회전 최대 {s.MaxCameraTurn:F0}°(빠름 {s.FastTurnFrames}프레임)");

@@ -140,7 +140,8 @@ public class HazardEventPublisher : IHazardEventSource
                 Debug.Log($"[B 사람 거리 의심] {track.label}#{track.id} 광선 {track.lastRange:F1}m 상자 높이 {track.lastBox.height:F2} " +
                     $"높이×광선 {track.lastBox.height * track.lastRange:F2}(기준 {HazardEvaluator.MinPersonSizeRange:F1}) → 위험 대신 주의");
         }
-        if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence && last.PathSide == side) return;
+        StairsDirection stairs = track.label == DetectionLabels.Stairs ? track.stairsDirection : StairsDirection.Unknown;
+        if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence && last.PathSide == side && last.StairsDirection == stairs) return;
 
         // 수평 거리다. 사용자 위치가 눈높이라 3D 거리는 1.5m 아래로 내려가지 않아서, "바로 앞" 안내가 나오지 않는다.
         Vector3 offset = track.position - player.position;
@@ -161,7 +162,8 @@ public class HazardEventPublisher : IHazardEventSource
             evidence == HazardEvidence.Predicted || evidence == HazardEvidence.Stale ? (Vector3?)null : track.position, // 확인된 바닥이 아니다
             realtimeNow - (now - track.lastUpdateTime), // 트래커 시계의 경과 시간을 계약 시각으로 옮긴다
             realtimeNow,
-            side));
+            side,
+            stairs));
     }
 
     private void Clear(HazardEvent last, HazardClearReason reason, double realtimeNow)
@@ -181,7 +183,8 @@ public class HazardEventPublisher : IHazardEventSource
             last.GroundPositionWorld,
             last.ObservedAtSeconds,
             realtimeNow,
-            last.PathSide));
+            last.PathSide,
+            last.StairsDirection));
     }
 
     private void Emit(HazardEvent e)

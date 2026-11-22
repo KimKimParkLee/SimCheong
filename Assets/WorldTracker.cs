@@ -26,6 +26,12 @@ public class WorldTrack
 
     public int hitCount;
 
+    // 11/23: 계단이면 위쪽·아래쪽(DetectionFrameProcessor.UpdateStairsDirection). 계단이 아니거나 모르면 Unknown.
+    // 다른 방향이 연속으로 보인 수(stairsSwitchCount)가 기준을 넘어야 바뀐다(#277 규민 리뷰: 폰을 숙이면 위·아래가 바뀌어 헷갈린다).
+    public StairsDirection stairsDirection;
+    public StairsDirection stairsSwitchTo;
+    public int stairsSwitchCount;
+
     // 11/22: 바퀴 넷 탈것(car·truck·bus)으로 잡힌 횟수. 같은 차가 프레임마다 car·truck·bus로 바뀌어 잡혀도 한 트랙으로 묶고,
     // label은 가장 많이 잡힌 이름으로 둔다(WorldTracker.VoteLabel).
     public readonly Dictionary<string, int> labelVotes = new Dictionary<string, int>();
@@ -134,6 +140,43 @@ public class WorldTracker
     // 동적 물체는 조금 더 좁게 잡아도 되는데(빠르게 갱신되니까), 정적 물체는
     // 관측 위치가 미세하게 흔들려도 같은 물체로 계속 인식되어야 해서 더 넓게 잡는다.
     private const float staticGating = 1.5f;
+
+    /// <summary>11/23: 아직 임시(Tentative)인 트랙을 바로 확정한다. 발밑 아래쪽 계단처럼 한 번 보고 바로 알려야 하는 관측에만 쓴다(DetectionFrameProcessor).</summary>
+    public void ConfirmNow(WorldTrack track)
+    {
+        if (track != null && track.state == WorldTrackState.Tentative) track.state = WorldTrackState.Confirmed;
+    }
+
+    /// <summary>
+    /// 11/23: seconds초 안에 관측된 믿을 만한 계단 트랙(확정됐거나 마지막 신뢰도 minConfidence 이상)이 pos에서 수평 radius m 안에 있는지.
+    /// 계단 줄무늬를 횡단보도로 잡은 관측을 거를 때 쓴다. custom 모델은 줄무늬 보도블록도 계단으로 잡아서, 횡단보도 줄무늬가 한 번 계단으로
+    /// 잡힌 것(임시·낮은 신뢰도)으로 진짜 횡단보도 안내를 지우지 않는다(#277 성운 리뷰).
+    /// </summary>
+    public bool HasRecentStairsNear(Vector3 pos, float radius, float seconds, float minConfidence)
+    {
+        float now = clock();
+        foreach (WorldTrack t in tracks)
+        {
+            if (t.label != DetectionLabels.Stairs || now - t.lastUpdateTime > seconds) continue;
+            if (t.state != WorldTrackState.Confirmed && t.lastConfidence < minConfidence) continue;
+            if (HorizontalDistance(t.position, pos) <= radius) return true;
+        }
+        return false;
+    }
+
+    /// <summary>11/23: seconds초 안에 관측된 계단 트랙 중 pos에서 수평 radius m 안이면서 가장 최근에 본 것(except 제외). 없으면 null.</summary>
+    public WorldTrack FindRecentStairsNear(Vector3 pos, float radius, float seconds, WorldTrack except)
+    {
+        float now = clock();
+        WorldTrack found = null;
+        foreach (WorldTrack t in tracks)
+        {
+            if (t == except || t.label != DetectionLabels.Stairs || now - t.lastUpdateTime > seconds) continue;
+            if (HorizontalDistance(t.position, pos) > radius) continue;
+            if (found == null || t.lastUpdateTime > found.lastUpdateTime) found = t;
+        }
+        return found;
+    }
     private const float dynamicGating = 1.2f;
     // #202: 횡단보도는 길 폭만큼 넓어서, 상자 아래 끝의 바닥 지점(샘플 거리 중앙값)이 탐지마다 옆으로 몇 m씩 옮겨 간다.
     // 1.5m로 묶으면 같은 횡단보도가 여러 트랙으로 갈라지고, C는 트랙마다 한 번씩 말해서 같은 횡단보도를 또 안내한다.

@@ -58,6 +58,8 @@ public class DetectionFrameProcessor
         public float TooNearMinHorizontal;
         public int Accepted; // 모든 기준을 지나 트래커에 넣음
         public float LastAcceptedDistance; // 마지막으로 넣은 관측의 거리(m)
+        public int StairsRightAhead; // 11/23: 바닥을 못 찾은 아래쪽 계단을 바로 앞에 놓은 수(NearStairsDistance)
+        public int CrosswalkOnStairs; // 11/23: 최근 계단 자리 근처라 버린 횡단보도 관측 수(계단 줄무늬)
         public float MaxCameraTurn; // #229: 프레임마다 잰 폰 회전(CameraTurnMeter) 중 가장 큰 값(도)
         public int FastTurnFrames; // #229: 폰 회전이 WorldTracker.FastTurnDegrees를 넘은 프레임 수. 걸을 때 흔들림이 기준에 걸리는지 본다
     }
@@ -148,12 +150,135 @@ public class DetectionFrameProcessor
             }
 
             SampleGround(frame, result.Bounds, heightPixels, result.Label == DetectionLabels.Crosswalk);
-            if (!TryPickGroundPoint(result.Label, playerPosition, out Vector3 ground)) continue;
+            bool grounded = TryPickGroundPoint(result.Label, playerPosition, out Vector3 ground);
 
-            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
+            bool isStairs = result.Label == DetectionLabels.Stairs;
+            StairsDirection stairsDirection = isStairs ? ClassifyStairs(result.Bounds) : StairsDirection.Unknown;
+            bool downStairsAtFeet = isStairs && IsDownStairsAtFeet(result, stairsDirection);
+            if (downStairsAtFeet && (!grounded || HorizontalDistanceFromCamera(frame, ground) > NearStairsMaxGroundDistance)
+                && TryPlaceRightAhead(frame, out Vector3 ahead))
+            {
+                ground = ahead;
+                grounded = true;
+                counts.StairsRightAhead++;
+            }
+            if (!grounded) continue;
+
+            if (result.Label == DetectionLabels.Crosswalk && tracker.HasRecentStairsNear(ground, CrosswalkStairsRadius, CrosswalkStairsSeconds, CrosswalkStairsMinConfidence))
+            {
+                counts.CrosswalkOnStairs++;
+                continue;
+            }
+
+            var (track, isNew) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
                 result.Bounds, counts.LastAcceptedDistance, result.Confidence, cameraTurn);
+            if (isStairs)
+            {
+                // 걸으면 같은 계단이 새 트랙으로 다시 잡힌다. 바로 전 계단(StairsInheritRadius·StairsInheritSeconds 안)의 방향을 물려받는다.
+                if (isNew) InheritStairsDirection(track, tracker.FindRecentStairsNear(ground, StairsInheritRadius, StairsInheritSeconds, track));
+                UpdateStairsDirection(track, stairsDirection);
+            }
+            // 11/23: 발밑 아래쪽 계단은 첫 관측으로 확정한다. 고정물은 두 번 봐야 확정인데, 11/22 지하도 계단은 두 번째 관측이 계단 끝 약 1m 전이었다.
+            if (downStairsAtFeet) tracker.ConfirmNow(track);
             onObserved?.Invoke(track);
         }
+    }
+
+    // 11/23 내려가는 계단(11/22 걷기 지하도 입구 16:39:25). custom 모델이 계단을 conf 0.83~0.91로 잡았는데, 상자 아래 끝이 화면 바닥(0.90~1.00)이라
+    // 바닥 광선이 "가까움"(1.5m 안)이거나 지하도라 AR 바닥·지도 바닥을 못 찾아(벽 40·허공 27) 모두 버려졌다. 경고 없이 계단을 내려갔다.
+    // 처음 잡았을 때 계단 끝까지 약 3m(영상), 1.3m/s로 2~3초였고 두 번째(0.83)는 약 1m 전이라, 첫 관측 한 번으로 알려야 한다.
+    // 그래서 아래쪽 계단이 발밑(상자 아래 끝 NearStairsMinBottom 이상)부터 정면을 덮고 있는데 바닥을 못 찾거나 너무 멀게(계단 아래층) 나오면,
+    // 지도·AR 바닥 없이 카메라 방향으로 NearStairsDistance 앞에 놓는다. 그러면 계단은 네모 복도 5m 안 정적 물체라 바로 위험이다.
+    // 이 모델은 줄무늬 보도블록도 계단으로 잡는다(11/22 16:32:34 stairs#201은 인도, 16:32~16:34 conf 0.70~0.84 가짜 다섯 번).
+    // 그래서 이 배치는 conf NearStairsMinConfidence 이상만 한다(진짜 0.83~0.91, 가짜 중 0.8 이상은 두 번이고 그중 아래쪽 모양은 없었다).
+    public const float StairsDownMinTop = 0.66f;
+    public const float StairsUpMaxTop = 0.58f;
+    public const float NearStairsMinBottom = 0.9f;
+    public const float NearStairsMinConfidence = 0.8f;
+    public const float NearStairsDistance = 1.5f;
+    public const float NearStairsMaxGroundDistance = 3f;
+    private const float NearStairsEyeHeight = 1.4f; // 카메라에서 바닥까지(놓는 점의 높이만 정한다. 판정은 수평 거리라 영향 없음)
+
+    // 11/23: 계단 줄무늬가 횡단보도로 두 번 잡혀 계단 앞에서 "정면 횡단보도"가 났다(crosswalk#550, 계단 끝 1.8m). 최근 계단 자리 근처 횡단보도는 버린다.
+    // 계단이 확정됐거나 신뢰도가 이 이상일 때만 거른다(#277 성운 리뷰: 횡단보도 줄무늬가 계단으로 한 번 잡혀 진짜 횡단보도 안내가 사라지지 않게).
+    public const float CrosswalkStairsRadius = 3f;
+    public const float CrosswalkStairsSeconds = 3f;
+    public const float CrosswalkStairsMinConfidence = 0.8f;
+
+    /// <summary>
+    /// 11/23: 계단 상자 모양으로 위쪽(올라가는)·아래쪽(내려가는) 계단을 가른다. 상자 위쪽 끝(yMin, 위가 0)이 StairsDownMinTop 이상이면 아래쪽,
+    /// StairsUpMaxTop 이하면 위쪽, 그 사이는 모른다(Unknown, C는 그냥 "계단"으로 말한다 — #277 규민 리뷰).
+    /// 11/22 걷기: 내려가는 계단은 화면 아래에 얇은 띠(높이 0.13~0.29, 위쪽 끝 0.71~0.87), 올라가는 계단은 위로 높게(높이 0.34~0.87, 위쪽 끝 0.13~0.53).
+    /// 내려가는 계단은 디딤판이 바닥보다 낮아 화면 아래쪽에만 보이고, 올라가는 계단은 챌판이 눈높이 쪽으로 올라오기 때문이다.
+    /// 폰을 많이 숙이거나 들면 틀릴 수 있어서, 트랙 방향은 다른 방향이 연속으로 보여야 바뀐다(UpdateStairsDirection).
+    /// </summary>
+    public static StairsDirection ClassifyStairs(Rect bounds)
+    {
+        if (bounds.width <= 0f || bounds.height <= 0f) return StairsDirection.Unknown;
+        if (bounds.yMin >= StairsDownMinTop) return StairsDirection.Down;
+        return bounds.yMin <= StairsUpMaxTop ? StairsDirection.Up : StairsDirection.Unknown;
+    }
+
+    // 11/23(#277 규민 리뷰): 같은 계단을 "위쪽" → "아래쪽"으로 바꿔 말하면 헷갈린다(올라가다 발밑 계단을 내려다보면 아래쪽 모양일 수 있다).
+    // 트랙 방향은 처음 정해진 방향(첫 관측 또는 바로 전 계단)을 유지하고, 다른 방향이 이만큼 연속으로 보여야 바꾼다(custom 약 0.6초 간격이라 약 1.8초).
+    // 모르는 관측(Unknown)은 세지 않는다. 처음 보는 아래쪽 계단은 첫 관측으로 바로 아래쪽이다(지하도 계단은 첫 관측이 계단 끝 약 3m 전).
+    public const int StairsDirectionSwitchCount = 3;
+    public const float StairsInheritRadius = 4f;
+    public const float StairsInheritSeconds = 5f;
+
+    /// <summary>계단 트랙 방향에 관측 하나를 반영한다(StairsDirectionSwitchCount 참고).</summary>
+    public static void UpdateStairsDirection(WorldTrack track, StairsDirection observed)
+    {
+        if (observed == StairsDirection.Unknown) return;
+        if (track.stairsDirection == StairsDirection.Unknown || observed == track.stairsDirection)
+        {
+            track.stairsDirection = observed;
+            track.stairsSwitchCount = 0;
+            return;
+        }
+        track.stairsSwitchCount = track.stairsSwitchTo == observed ? track.stairsSwitchCount + 1 : 1;
+        track.stairsSwitchTo = observed;
+        if (track.stairsSwitchCount < StairsDirectionSwitchCount) return;
+        track.stairsDirection = observed;
+        track.stairsSwitchCount = 0;
+    }
+
+    private static void InheritStairsDirection(WorldTrack track, WorldTrack previous)
+    {
+        if (previous == null) return;
+        track.stairsDirection = previous.stairsDirection;
+        track.stairsSwitchTo = previous.stairsSwitchTo;
+        track.stairsSwitchCount = previous.stairsSwitchCount;
+    }
+
+    // 아래쪽 모양 계단 관측이 발밑부터 정면을 덮고 있는지(상자 아래 끝이 화면 바닥 근처, 가로로 화면 가운데를 덮음, 신뢰도 충분).
+    // 관측 하나의 모양으로 본다. 올라가는 계단 위에서 발밑을 내려다본 관측이어도 계단이 바로 앞인 건 맞아서 배치한다(방향은 트랙 방향을 유지).
+    private static bool IsDownStairsAtFeet(DetectionResult result, StairsDirection direction)
+    {
+        Rect b = result.Bounds;
+        return direction == StairsDirection.Down && result.Confidence >= NearStairsMinConfidence
+            && b.yMax >= NearStairsMinBottom && b.xMin <= 0.5f && b.xMax >= 0.5f;
+    }
+
+    // 캡처 시점 카메라의 수평 정면으로 NearStairsDistance 앞(높이는 카메라 - NearStairsEyeHeight). 카메라를 모르거나 바로 아래를 보면 false.
+    private static bool TryPlaceRightAhead(in DetectionFrame frame, out Vector3 point)
+    {
+        point = default;
+        if (!frame.Projection.HasValue) return false;
+        CameraProjection camera = frame.Projection.Value;
+        Vector3 forward = camera.rotation * Vector3.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.01f) return false;
+        point = camera.position + forward.normalized * NearStairsDistance + Vector3.down * NearStairsEyeHeight;
+        return true;
+    }
+
+    private static float HorizontalDistanceFromCamera(in DetectionFrame frame, Vector3 point)
+    {
+        if (!frame.Projection.HasValue) return 0f;
+        Vector3 offset = point - frame.Projection.Value.position;
+        offset.y = 0f;
+        return offset.magnitude;
     }
 
     // 상자 아래쪽 세 곳과 그보다 조금 아래 한 곳을 raycast한다. 한 곳만 쓰면 지형 경계나 물체 가장자리에서 결과가 튄다.

@@ -102,6 +102,19 @@ public class ContractsTests
         Assert.AreEqual(PathSide.OnPath, default(HazardEvent).PathSide, "기본값도 길 위");
     }
 
+    // 11/23 계단: 위쪽·아래쪽(StairsDirection)도 생성자 맨 끝 선택 인자다. 안 넘기면 Unknown이라 기존 호출이 그대로다.
+    [Test]
+    public void StairsDirectionDefaultsToUnknownAndCanBeSet()
+    {
+        var unknown = new HazardEvent(1, HazardChange.Raised, HazardLevel.Imminent, HazardLevel.None, HazardEvidence.Observed,
+            HazardClearReason.None, DetectionLabels.Stairs, true, 1.5f, 0f, 0f, null, 1.0, 1.0);
+        var down = new HazardEvent(2, HazardChange.Raised, HazardLevel.Imminent, HazardLevel.None, HazardEvidence.Observed,
+            HazardClearReason.None, DetectionLabels.Stairs, true, 1.5f, 0f, 0f, null, 1.0, 1.0, PathSide.OnPath, StairsDirection.Down);
+
+        Assert.AreEqual(StairsDirection.Unknown, unknown.StairsDirection);
+        Assert.AreEqual(StairsDirection.Down, down.StairsDirection);
+    }
+
     [Test]
     public void DetectorRejectsRequestWhileBusyAndReportsOnce()
     {
