@@ -69,6 +69,71 @@ public class ParkedCarMotionTests
         Assert.AreEqual(1, tracker.GetAllTracks().Count);
     }
 
+    // 11/22 성운 걷기: 서 있는 차가 8m 앞에서 시선 방향으로 1~2m 튀고 상자도 바뀌어 car#6·#7·#8 세 트랙(모형 셋)이 됐다.
+    // 시선 방향 흔들림은 거리에 비례해(8m면 2m까지) 같은 차로 잇고, #220 크기 검사는 2.5m 넘게 뛸 때만 본다.
+    [Test]
+    public void ParkedCarDepthJumpStaysOneTrack()
+    {
+        WorldTrack parked = null;
+        for (int i = 0; i < 4; i++)
+        {
+            parked = tracker.Update(DetectionLabels.Car, new Vector3(0.3f, 0f, 8f), false, player.position, 0f, Rect.MinMaxRect(0.4f, 0.5f, 0.6f, 0.6f), 8f).track;
+            now += 0.3f;
+        }
+        Assert.IsTrue(parked.BehavesStatic, "같은 자리 4번이면 서 있는 차");
+        // 1.8m 가깝게 튀고 상자 높이 0.1 → 0.17 (가려짐)
+        var (same, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(0.4f, 0f, 6.2f), false, player.position, 0f, Rect.MinMaxRect(0.38f, 0.46f, 0.62f, 0.63f), 6.2f);
+        Assert.IsFalse(isNew, "시선 방향으로 튄 같은 차는 새 트랙(분신)이 아니다");
+        Assert.AreSame(parked, same);
+    }
+
+    // 옆 칸 주차 차(옆으로 2.5m)는 시선 방향 범위를 넓혀도 다른 차다.
+    [Test]
+    public void ParkedCarBesideIsStillOtherCar()
+    {
+        WorldTrack parked = null;
+        for (int i = 0; i < 4; i++)
+        {
+            parked = tracker.Update(DetectionLabels.Car, new Vector3(0f, 0f, 8f), false, player.position).track;
+            now += 0.3f;
+        }
+        var (beside, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(2.5f, 0f, 8f), false, player.position);
+        Assert.IsTrue(isNew, "옆 칸 차는 새 트랙");
+        Assert.AreNotSame(parked, beside);
+
+        Assert.That(WorldTracker.ParkedVehicleDistance(new Vector3(0f, 0f, 8f), new Vector3(0f, 0f, 6.2f), Vector3.zero), Is.LessThan(1.2f), "8m 앞 차가 앞뒤로 1.8m 튐 (2m가 끝)");
+        Assert.That(WorldTracker.ParkedVehicleDistance(new Vector3(0f, 0f, 8f), new Vector3(1.3f, 0f, 8f), Vector3.zero), Is.GreaterThan(1.2f), "옆으로 1.3m는 다른 차");
+        Assert.That(WorldTracker.ParkedVehicleDistance(new Vector3(0f, 0f, 20f), new Vector3(0f, 0f, 16.5f), Vector3.zero), Is.GreaterThan(1.2f), "앞뒤 범위는 3m까지만");
+    }
+
+    // 11/22 성운 걷기: 같은 자리에 bus#4 (0.8, 7.0)와 car#9 (0.8, 7.4)가 따로 생겨 모형 두 개가 겹쳤다.
+    // car·truck·bus는 한 트랙으로 잇고, 이름은 가장 많이 잡힌 라벨로 둔다. 오토바이는 따로다.
+    [Test]
+    public void CarTruckBusFlipIsOneTrackWithMajorityLabel()
+    {
+        var (track, _) = tracker.Update(DetectionLabels.Car, new Vector3(0.8f, 0f, 7.4f), false, player.position);
+        now += 0.3f;
+        var (bus, busNew) = tracker.Update(DetectionLabels.Bus, new Vector3(0.8f, 0f, 7.0f), false, player.position);
+        Assert.IsFalse(busNew, "같은 자리 버스 라벨은 같은 차");
+        Assert.AreSame(track, bus);
+        Assert.AreEqual(DetectionLabels.Car, track.label, "같은 표면 처음 이름 유지");
+        now += 0.3f;
+        tracker.Update(DetectionLabels.Car, new Vector3(0.8f, 0f, 7.2f), false, player.position);
+        Assert.AreEqual(DetectionLabels.Car, track.label);
+        for (int i = 0; i < 3; i++)
+        {
+            now += 0.3f;
+            tracker.Update(DetectionLabels.Truck, new Vector3(0.8f, 0f, 7.2f), false, player.position);
+        }
+        Assert.AreEqual(DetectionLabels.Truck, track.label, "트럭으로 더 많이 잡히면 트럭");
+        Assert.AreEqual(1, tracker.GetAllTracks().Count);
+
+        now += 0.3f;
+        var (moto, motoNew) = tracker.Update(DetectionLabels.Motorcycle, new Vector3(0.8f, 0f, 7.2f), false, player.position);
+        Assert.IsTrue(motoNew, "오토바이는 차와 묶지 않는다");
+        Assert.AreNotSame(track, moto);
+    }
+
     // 같은 차가 다가오면 상자가 거리에 반비례해 커지므로 그대로 한 트랙이다.
     [Test]
     public void SameCarComingCloserKeepsOneTrack()

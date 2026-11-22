@@ -26,6 +26,10 @@ public class WorldTrack
 
     public int hitCount;
 
+    // 11/22: 바퀴 넷 탈것(car·truck·bus)으로 잡힌 횟수. 같은 차가 프레임마다 car·truck·bus로 바뀌어 잡혀도 한 트랙으로 묶고,
+    // label은 가장 많이 잡힌 이름으로 둔다(WorldTracker.VoteLabel).
+    public readonly Dictionary<string, int> labelVotes = new Dictionary<string, int>();
+
     // 화면에 실제로 스폰된 원기둥/라벨 오브젝트들 (스폰 전엔 전부 null)
     public GameObject instance;
     public GameObject labelObj;
@@ -268,19 +272,22 @@ public class WorldTracker
         float bestDist = float.MaxValue;
         foreach (var t in tracks)
         {
-            if (t.label != label) continue;
+            if (!SameObjectLabel(t.label, label)) continue;
             Vector3 expected = t.position;
             float trackGate = gate;
             if (isFastVehicle)
             {
-                // #220 크기 검사는 다른 차로 "옮겨 붙는" 먼 관측만 막는다. 기본 거리 안의 같은 자리 관측까지 막으면
-                // 가려지거나 상자가 흔들릴 때 같은 자리에 새 트랙이 생겨 차가 두 대로 보인다(11/19 찬빈 걷기 영상).
-                if (HorizontalDistance(t.lastMeasuredPosition, measuredPos) > dynamicGating
+                // #220 크기 검사는 다른 차로 "옮겨 붙는" 먼 관측만 막는다. 가까운 관측까지 막으면 가려지거나 상자가 흔들릴 때
+                // 같은 자리에 새 트랙이 생겨 차가 두 대로 보인다(11/19 찬빈 걷기 영상, 11/22 성운 걷기 car#6·#7·#8이 1~2m 간격).
+                // 옮겨 붙음은 2.9~4.9m 뛴 경우였고(#220 설명), 같은 차의 흔들림은 1~2m라 그 사이(SizeCheckMinJump)부터만 본다.
+                if (HorizontalDistance(t.lastMeasuredPosition, measuredPos) > SizeCheckMinJump
                     && !HasConsistentApparentSize(t, box, range)) continue;
                 GetVehicleGate(t, now, out expected, out trackGate);
             }
             else if (!isStatic) GetPedestrianGate(t, now, playerPos, out expected, out trackGate);
-            float dist = Vector3.Distance(expected, measuredPos);
+            float dist = isFastVehicle && t.BehavesStatic
+                ? ParkedVehicleDistance(expected, measuredPos, playerPos)
+                : Vector3.Distance(expected, measuredPos);
             if (dist < trackGate && dist < bestDist) { bestDist = dist; best = t; }
         }
 
@@ -391,6 +398,7 @@ public class WorldTracker
             best.lastUpdateTime = now;
             best.lastMeasuredPosition = measuredPos;
             best.hitCount++;
+            VoteLabel(best, label);
 
             if (best.state == WorldTrackState.Tentative && best.hitCount >= requiredHits)
                 best.state = WorldTrackState.Confirmed;
@@ -426,6 +434,7 @@ public class WorldTracker
         // 폰에서는 관측 한 번이 1~2초라 한 번 늦어지는 만큼 크다. 탐지가 빠르면 기다려도 늦지 않으니,
         // 사람은 스무딩된 위치끼리 비교해 위치 흔들림을 다가옴으로 볼 가능성을 줄인다(#113 리뷰).
         if (isFastVehicle || (!isStatic && intervalScale > 1f)) newTrack.positionHistory.Add(measuredPos);
+        VoteLabel(newTrack, label);
         CheckLeftBehind(label, measuredPos, newTrack, now);
         RecordMeasurement(newTrack, measuredPos, now, box, range, confidence, cameraTurn);
         tracks.Add(newTrack);
@@ -462,7 +471,7 @@ public class WorldTracker
 
         foreach (WorldTrack t in tracks)
         {
-            if (t == owner || t.label != label || t.motionContradicted || t.measuredHistory.Count < 2) continue;
+            if (t == owner || !SameObjectLabel(t.label, label) || t.motionContradicted || t.measuredHistory.Count < 2) continue;
             if (!firstSighting && !stayed && IsFollowing(owner, t)) continue;
             if (HorizontalDistance(t.measuredHistory[t.measuredHistory.Count - 1], measuredPos) < leftBehindRadius) continue;
             for (int k = 0; k < t.measuredHistory.Count - 1; k++)
@@ -512,6 +521,68 @@ public class WorldTracker
     public const float MaxApparentSizeChange = 1.45f;
     private const float BoxEdgeMargin = 0.01f;
 
+    /// <summary>
+    /// 11/22: 마지막 관측에서 이만큼(m, 수평) 넘게 뛴 관측에만 #220 크기 검사를 쓴다.
+    /// 다른 차로 옮겨 붙은 경우는 2.9~4.9m 뛰었고(#220 설명), 같은 차의 흔들림·가려짐은 1~2m였다(11/22 성운 걷기 car#6·#7·#8).
+    /// 예전(11/19)에는 기본 거리 1.2m부터 막아서 1~2m 흔들린 같은 차가 새 트랙이 되어 모형이 하나 더 그려졌다.
+    /// </summary>
+    public const float SizeCheckMinJump = 2.5f;
+
+    /// <summary>
+    /// 11/22: 서 있는 차 트랙은 시선 방향(사용자 → 차)으로 거리의 이 비율까지(최대 ParkedDepthGateMax) 같은 차로 받는다.
+    /// 바닥 광선 거리는 멀수록 앞뒤로 많이 튄다(8m 앞 차가 1~2m). 범위가 기본 1.2m 고정일 때는 그만큼 튄 같은 차가
+    /// 새 트랙이 되어 1~2m 간격으로 모형이 늘어섰다(11/22 성운 걷기 car#6·#7·#8). 옆으로는 기본 1.2m 그대로 둬서
+    /// 옆 칸 주차 차(약 2.5m)와 합쳐지지 않게 한다. 앞뒤로 줄지은 차(차 길이 약 4.5m 간격)보다 작게 3m로 자른다.
+    /// </summary>
+    public const float ParkedDepthGateFraction = 0.25f;
+    public const float ParkedDepthGateMax = 3f;
+
+    /// <summary>
+    /// 서 있는 차와 새 관측 사이 거리(게이트 비교용). 시선 방향 성분은 거리에 비례한 앞뒤 범위로 줄여서 잰다.
+    /// 결과를 기본 범위(1.2m)와 비교하면 옆으로는 1.2m, 앞뒤로는 max(1.2m, 거리×0.25)(최대 3m) 타원 안이 같은 차다.
+    /// </summary>
+    public static float ParkedVehicleDistance(Vector3 trackPos, Vector3 measuredPos, Vector3 playerPos)
+    {
+        Vector3 diff = measuredPos - trackPos;
+        diff.y = 0f;
+        Vector3 ray = trackPos - playerPos;
+        ray.y = 0f;
+        float range = ray.magnitude;
+        if (range < 0.01f) return diff.magnitude;
+        Vector3 along = ray / range;
+        float depth = Vector3.Dot(diff, along);
+        Vector3 lateral = diff - along * depth;
+        float depthGate = Mathf.Clamp(range * ParkedDepthGateFraction, dynamicGating, ParkedDepthGateMax);
+        float scaledDepth = depth * dynamicGating / depthGate;
+        return Mathf.Sqrt(scaledDepth * scaledDepth + lateral.sqrMagnitude);
+    }
+
+    /// <summary>
+    /// 같은 물체로 이을 수 있는 라벨인지. 같은 라벨이거나, 둘 다 바퀴 넷 탈것(car·truck·bus)이면 같다고 본다(11/22).
+    /// 기본 모델은 같은 차를 프레임마다 car·truck·bus로 바꿔 부르는 일이 잦아서, 라벨이 정확히 같아야 잇던 때는
+    /// 같은 자리에 차 트랙과 버스 트랙이 따로 생겨 모형 두 개가 겹쳐 그려졌다(11/22 성운 걷기 bus#4 (0.8, 7.0)·car#9 (0.8, 7.4)).
+    /// 오토바이·자전거는 크기와 움직임이 달라서 묶지 않는다. HazardEvaluator는 car·truck·bus를 똑같이 다룬다(IsCar).
+    /// </summary>
+    public static bool SameObjectLabel(string trackLabel, string label) =>
+        trackLabel == label || (IsFourWheeler(trackLabel) && IsFourWheeler(label));
+
+    public static bool IsFourWheeler(string label) =>
+        label == DetectionLabels.Car || label == DetectionLabels.Truck || label == DetectionLabels.Bus;
+
+    /// <summary>
+    /// 관측 라벨을 한 표로 세고, 바퀴 넷 탈것이면 트랙 이름을 가장 많이 잡힌 라벨로 둔다(11/22). 같은 표면 지금 이름을 유지한다.
+    /// 그래서 음성·라벨이 "자동차"·"트럭"으로 왔다 갔다 하지 않는다.
+    /// </summary>
+    public static void VoteLabel(WorldTrack track, string label)
+    {
+        if (track == null || string.IsNullOrEmpty(label)) return;
+        track.labelVotes.TryGetValue(label, out int count);
+        track.labelVotes[label] = count + 1;
+        if (!IsFourWheeler(track.label) || !IsFourWheeler(label)) return;
+        track.labelVotes.TryGetValue(track.label, out int current);
+        if (count + 1 > current) track.label = label;
+    }
+
     /// <summary>이 관측이 크기로 보아 차 트랙 t와 같은 차일 수 있는지(#220).</summary>
     public static bool HasConsistentApparentSize(WorldTrack t, Rect box, float range)
     {
@@ -541,7 +612,7 @@ public class WorldTracker
         float nearestDist = CloseCarKeepRadius;
         foreach (var t in tracks)
         {
-            if (t.label != label) continue;
+            if (!SameObjectLabel(t.label, label)) continue;
             float d = Mathf.Min(HorizontalDistance(t.position, measuredPos), HorizontalDistance(t.lastMeasuredPosition, measuredPos));
             if (d < nearestDist) { nearestDist = d; nearest = t; }
         }
@@ -577,7 +648,9 @@ public class WorldTracker
     {
         foreach (WorldTrack t in tracks)
         {
-            if (t == owner || t.label != owner.label) continue;
+            // 11/22: car·truck·bus는 한 트랙으로 묶으므로 옆 차도 라벨이 달라도 본다(#262 찬빈 리뷰). 다른 이름의 옆 차를 놓치면
+            // "시작 주변 차 없음"이 되어 관측 2번 빠른 차 예외(#169)가 옆 차가 붙은 트랙에도 적용될 수 있다.
+            if (t == owner || !SameObjectLabel(t.label, owner.label)) continue;
             if (HorizontalDistance(t.lastMeasuredPosition, measuredPos) < NeighborVehicleRadius
                 || HorizontalDistance(t.lastMeasuredPosition, owner.lastMeasuredPosition) < NeighborVehicleRadius)
                 return true;
