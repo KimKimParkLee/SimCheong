@@ -39,6 +39,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         public float staleSince = -1f;
         public HazardLevel level = HazardLevel.None;
         public PathSide pathSide = PathSide.OnPath; // 걷는 길 위인지 옆인지 (C-42, B #266과 같은 칸)
+        public StairsDirection stairsDirection = StairsDirection.Unknown; // 계단이면 위쪽·아래쪽 (C-44, B #277과 같은 칸)
         public GameObject visual;
     }
 
@@ -159,7 +160,19 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         Add(new FakeHazard
         {
             label = DetectionLabels.Stairs, isStatic = true, bearing = 0f, distance = 4f, closingSpeed = 1.2f, minDistance = 1f,
-            levelRule = h => HazardLevel.Imminent, lifetime = 16f
+            levelRule = h => HazardLevel.Imminent, lifetime = 16f, stairsDirection = StairsDirection.Up
+        });
+    }
+
+    private void ScenarioStairsDown()
+    {
+        // 아래쪽 계단 (C-44, 11/22 지하도). B처럼 발밑 아래쪽 계단을 1.5m 앞에 놓고 첫 관측부터 위험으로 보낸다.
+        // "바로 앞 아래쪽 계단" → 5초 조용 → 다시 … 이어야 한다.
+        // ⑪(위쪽 계단)을 누르고 "바로 앞 위쪽 계단" 뒤 5초 조용한 중에 이것을 누르면, 방향이 달라서 기다리지 않고 바로 알려야 한다(육교).
+        Add(new FakeHazard
+        {
+            label = DetectionLabels.Stairs, isStatic = true, bearing = 0f, distance = 1.4f, closingSpeed = 0.2f, minDistance = 1f,
+            levelRule = h => HazardLevel.Imminent, lifetime = 12f, stairsDirection = StairsDirection.Down
         });
     }
 
@@ -238,7 +251,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             h.id, change, h.level, previous, h.evidence, reason, h.label, h.isStatic,
             h.distance, h.bearing, h.closingSpeed,
             origin != null ? GroundPosition(h, origin) : (Vector3?)null,
-            observed ? now : now - 0.5, now, h.pathSide);
+            observed ? now : now - 0.5, now, h.pathSide, h.stairsDirection);
 
         if (change == HazardChange.Cleared) lastEvents.Remove(h.id);
         else lastEvents[h.id] = e;
@@ -337,6 +350,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             ("9", "정면 볼라드", ScenarioBollard, false),
             ("10", "옆에서 차가 다가옴 (옆 안내)", ScenarioSideCar, false), // 버튼 폭에 맞게 짧게. 음성은 "오른쪽 옆 자동차"
             ("11", "계단 오르기 (5초마다 안내)", ScenarioStairsClimb, false),
+            ("12", "아래쪽 계단 (지하도)", ScenarioStairsDown, false),
             ("", "모두 해제", ClearAll, true),
         };
 
@@ -379,7 +393,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             bool isTop = top.HasValue && top.Value.TrackId == hz.id;
             string level = hz.level == HazardLevel.Imminent ? "위험" : hz.level == HazardLevel.Caution ? "주의" : "없음";
             sb.Append(isTop ? "<color=#FAFAFA>> " : "   ") // 1등(지금 안내하는 대상)은 흰 글씨
-              .Append(HazardPresenter.GetSpokenLabel(hz.label)).Append(' ').Append(level).Append(' ')
+              .Append(HazardPresenter.GetSpokenTarget(hz.label, hz.stairsDirection)).Append(' ').Append(level).Append(' ')
               .Append(hz.distance.ToString("F1")).Append("m ").Append(hz.bearing.ToString("F0")).Append("° ").Append(hz.evidence);
             if (hz.pathSide != PathSide.OnPath) sb.Append(hz.pathSide == PathSide.Left ? " 왼쪽 옆" : " 오른쪽 옆");
             if (isTop) sb.Append("</color>");

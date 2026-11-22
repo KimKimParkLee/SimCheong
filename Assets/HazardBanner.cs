@@ -55,13 +55,14 @@ public class HazardBanner : MonoBehaviour
     {
         public Kind kind;
         public string label; // 탐지 라벨 (참조 비교)
+        public StairsDirection stairs; // 계단이면 위쪽·아래쪽 (C-44: "위쪽 계단"·"아래쪽 계단")
         public int distance; // 화면에 쓰는 반올림 거리(m). -1 = 바로 앞, -2 = 모름
         public string direction; // HazardPresenter.GetDirectionWord가 돌려주는 상수 문자열 (참조 비교)
         public Rect safeArea;
 
         public bool SameAs(in State o)
         {
-            return kind == o.kind && ReferenceEquals(label, o.label) && distance == o.distance
+            return kind == o.kind && ReferenceEquals(label, o.label) && stairs == o.stairs && distance == o.distance
                 && ReferenceEquals(direction, o.direction) && safeArea == o.safeArea;
         }
     }
@@ -189,6 +190,7 @@ public class HazardBanner : MonoBehaviour
             HazardEvent e = top.Value;
             s.kind = e.Level == HazardLevel.Imminent ? Kind.Danger : Kind.Caution;
             s.label = e.Label;
+            s.stairs = e.StairsDirection;
             s.direction = e.BearingDegrees.HasValue ? HazardPresenter.GetDirectionWord(e.BearingDegrees.Value) : null;
             float near = presenter != null ? presenter.NearDistance : 1.5f;
             if (e.DistanceMeters.HasValue)
@@ -311,7 +313,7 @@ public class HazardBanner : MonoBehaviour
     // 화면용 짧은 문구. 음성 "정면 5미터 자동차"와 같은 내용을 "정면 5m 자동차"로 쓴다.
     private static string BuildScreenPhrase(in State s)
     {
-        string target = HazardPresenter.GetSpokenLabel(s.label);
+        string target = HazardPresenter.GetSpokenTarget(s.label, s.stairs); // 계단은 "위쪽 계단"·"아래쪽 계단" (C-44)
         if (s.distance == -1) return $"바로 앞 {target}";
 
         string direction = s.direction != null ? s.direction + " " : "";

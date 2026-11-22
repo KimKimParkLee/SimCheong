@@ -1235,7 +1235,7 @@ public class HazardFloorView : MonoBehaviour
     // "자동차 5m", 1.5m 안이면 "바로 앞 자동차" (트랙 id는 사용자에게 의미가 없어서 넣지 않음)
     private string BuildLabelText(HazardEvent e)
     {
-        string target = HazardPresenter.GetSpokenLabel(e.Label);
+        string target = HazardPresenter.GetSpokenTarget(e); // 계단은 "위쪽 계단"·"아래쪽 계단" (C-44)
         if (!e.DistanceMeters.HasValue) return target;
         if (e.DistanceMeters.Value < presenter.NearDistance) return $"바로 앞 {target}";
         return $"{target} {HazardPresenter.GetDistanceWord(e.DistanceMeters.Value).Replace("미터", "m")}";
