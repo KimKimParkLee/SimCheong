@@ -27,8 +27,12 @@ public static class HazardEvaluator
     /// <summary>
     /// hallwayForward: 복도 방향. HazardEventPublisher는 걷고 있으면 걷는 방향, 아니면 폰 방향을 넘긴다(WalkingDirection).
     /// 횡단보도 안내만은 폰을 비춰 찾는 것이라 항상 폰 방향(player.forward)으로 본다.
+    /// hallwayFollowsWalking: 복도가 걷는 방향인지(11/22). 차 몸통이 걷는 선에서 비켜 있는지(BodySideGaps)는 이때만 본다.
+    /// 폰 방향 복도(서 있음·폰이 30° 넘게 돎·스위치)에서는 폰이 가리키는 선이 실제로 걸어갈 선이 아니라서,
+    /// 걸어갈 길 위 차를 "폰이 가리키는 선 옆"이라 빼면 놓친다(SideParkedCarSimulationTests 폰 -10°에서 5 → 7번).
     /// </summary>
-    public static HazardDecision Evaluate(WorldTrack track, Transform player, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
+    public static HazardDecision Evaluate(WorldTrack track, Transform player, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance,
+        bool hallwayFollowsWalking = false)
     {
         // #202: 횡단보도는 부딪힐 물체가 아니라 "앞에 횡단보도가 있다"는 안내다. 정면(복도 안) 5m 안이면 주의로만 알린다.
         // C는 횡단보도 주의를 트랙마다 음성 한 번 + 가벼운 진동으로 내고 비프는 내지 않는다(C-30). 신호 색은 모른다.
@@ -51,13 +55,19 @@ public static class HazardEvaluator
         // #158 리뷰: 주차 자리 근처에서 움직이기 시작한 차도 같다. 바로 앞 주차 차가 출발해 사용자 쪽으로 나오는 경우다.
         // 움직임을 믿지 않는 동안(WorldTracker.IsNearParkedSpot)에도 5m 안이면 서 있을 때처럼 위험이다.
         // 11/20: 차 정지 판정(WorldTracker, 관측 3번 연속 0.3m 안)은 흔들림에 자주 깨져서, 차·오토바이·자전거는 흔들림 안에서만 움직였으면 서 있는 것으로 본다.
+        // 11/22: 차 몸통이 걷는 선에서 옆으로 확실히 비켜 있으면(StoppedVehicleSideClearance) 서 있는 차 위험이 아니다(StoppedVehicleBesidePath).
         if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track) || LooksStoppedVehicle(track, player.position)) && closeInHallway
-            && (!WorldTracker.IsFastVehicle(track.label) || IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth)))) return HazardDecision.Imminent;
+            && (!WorldTracker.IsFastVehicle(track.label)
+                || (IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth))
+                    && !(hallwayFollowsWalking && StoppedVehicleBesidePath(track, player.position, hallwayForward))))) return HazardDecision.Imminent;
 
         // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
         // 11/21: 걷는 길 한가운데(좌우 StoppedVehicleHalfWidth 안)의 차는 더 느린 속도부터 다가옴으로 본다(SlowCarApproachSpeed).
+        // 11/22: 차는 마지막 관측의 몸통이 복도 밖이면(VehicleBodyOutsideHallway) 다가와도 위험이 아니다. 복도 안 지점은 상자 가운데 쪽이라 길 쪽으로 당겨진다.
         bool inNarrowPath = inHallway && IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth));
-        if (inHallway && IsApproaching(track, player, inNarrowPath)) return HazardDecision.Imminent;
+        if (inHallway && !(hallwayFollowsWalking && VehicleBodyOutsideHallway(track, player.position, hallwayForward, hallwayHalfWidth))
+            && IsApproaching(track, player, inNarrowPath))
+            return HazardDecision.Imminent;
 
         // 복도 안이지만 안 다가옴(스쳐 지나감) / 복도 밖이지만 궤적상 다가올 수 있음
         // - 두 경우 모두 "낮은 톤으로 존재만 알림" 수준으로 통일 처리
@@ -212,6 +222,8 @@ public static class HazardEvaluator
     //   0.46~0.76(car#61·#103·#229, 11/19 #8)과 1.32~1.61(car#6·#80, 11/19 #10)은 모두 헛경고였고,
     //   0.89~1.11(car#2·#13·#78, 11/19 #9·#17·#99)에는 맞은 경고(11/19 #17)도 있었다.
     // 잘린 상자는 높이가 줄어 비교하지 않는다. 비교할 상자가 두 개 없으면(가까이 와서 잘림, 상자를 모름) 막지 않는다.
+    // 11/22: 화면 옆 끝에만 잘린 상자는 높이가 그대로라 비교한다(IsUncutVertically). 11/22 걷기에서 길가 주차 차가 옆 끝에 잘린 채
+    // 관측 3번 만에 다가오는 차가 됐다. car#284는 14.1 → 5.3m 동안 높이 × 거리가 0.49배, car#466은 12.1 → 7.1m 동안 0.64배였다.
     public const float MaxSpanSizeChange = 1.25f;
 
     private static bool HasConsistentSizeOverSpan(WorldTrack track)
@@ -221,7 +233,7 @@ public static class HazardEvaluator
         int oldest = -1, newest = -1;
         for (int i = first; i < n; i++)
         {
-            if (!IsUncutBox(track.measuredHistoryBoxes[i]) || track.measuredHistoryRanges[i] <= 0f) continue;
+            if (!IsUncutVertically(track.measuredHistoryBoxes[i]) || track.measuredHistoryRanges[i] <= 0f) continue;
             if (oldest < 0) oldest = i;
             newest = i;
         }
@@ -255,6 +267,13 @@ public static class HazardEvaluator
         return box.width > 0f && box.height > 0f
             && box.xMin > margin && box.xMax < 1f - margin
             && box.yMin > margin && box.yMax < 1f - margin;
+    }
+
+    // 위·아래가 화면 끝에 걸리지 않은 상자. 옆 끝에 잘려도 높이(차 지붕 ~ 가장 가까운 바닥)는 그대로다.
+    private static bool IsUncutVertically(Rect box)
+    {
+        const float margin = 0.01f;
+        return box.width > 0f && box.height > 0f && box.yMin > margin && box.yMax < 1f - margin;
     }
 
     // 스무딩한 속도나 최근 관측 구간(MovedBeyondNoise와 같은 구간)의 평균 속도 중 하나라도 maxSpeed를 넘는지.
@@ -358,6 +377,90 @@ public static class HazardEvaluator
         if (!TryGetSteadySpan(track, out Vector3 oldest, out Vector3 newest, out float span) || span < MinStoppedSpanSeconds) return false;
         float tolerance = Mathf.Max(0.3f, WorldTracker.PositionNoise(HorizontalDistance(newest, playerPos)));
         return HorizontalDistance(oldest, newest) <= tolerance;
+    }
+
+    // 11/22 걷기(길가에 나란히 주차된 차 줄을 따라 걸음): 멈춘 차 판정으로 car#213(4.9m, 걷는 방향 +10°)·car#234(4.4m, +12°)가 "바로 앞 자동차"가 됐다.
+    // 차 위치는 상자 맨 아래 줄 가운데 쪽 한 점이라, 나란히 선 차는 옆면이 화면 안쪽으로 비스듬히 보여 걷는 길 쪽으로 당겨진다(옆 0.7~1.0m).
+    // 같은 날 인도로 뒤가 튀어나온 차(car#499, 맞는 경고)는 옆 0.5~0.6m라, 한 점의 옆 거리로는 둘을 가르기 어렵다.
+    // 그래서 상자 맨 아래 줄 양 끝의 바닥 지점(BoxGroundEdges)을 본다. 차 몸통은 그 점들이 있는 방향 바깥에 있고 그보다 깊어서,
+    // 두 점이 걷는 선의 같은 쪽에 있으면 차 몸통도 적어도 그만큼 옆에 있다(범퍼 아래가 바닥보다 떠 있는 만큼 BodyGapScale로 줄인다).
+    // 길에 걸친 차는 상자가 걷는 선을 가로지르거나(car#499) 안쪽 끝이 걷는 선 바로 옆이다.
+    // 나란히 선 차는 가까이 갈수록 안쪽 끝이 먼 쪽 끝이라 이 값이 작아진다. 그래서 멈춘 차는 최근 관측 구간(약 1.5초)에서 가장 큰 값을 본다.
+    // 대신 마지막 관측도 걷는 선의 같은 쪽이어야 한다(길로 천천히 빠져나오는 차는 마지막 상자가 걷는 선을 가로지른다).
+    public const float StoppedVehicleSideClearance = 0.4f;
+    // 상자 맨 아래 줄은 차에서 가장 낮은 곳(범퍼 아래 약 0.2m)이라 그 광선이 맞은 바닥은 눈높이 1.5m에서 실제보다 약 15% 멀다.
+    public const float BodyGapScale = 0.85f;
+
+    private static bool StoppedVehicleBesidePath(WorldTrack track, Vector3 playerPos, Vector3 hallwayForward)
+    {
+        var (latest, widest) = BodySideGaps(track, playerPos, hallwayForward);
+        if (!latest.HasValue || latest.Value <= 0f) return false;
+        return widest.Value > StoppedVehicleSideClearance;
+    }
+
+    // 마지막 관측의 차 몸통이 복도 반폭보다 옆에 있는지. 움직이는 차는 예전 관측의 자리가 지금과 달라 마지막 관측만 본다.
+    // 11/22 걷기에서 화면 오른쪽 끝에 잘린 길가 주차 차가 관측 3번 만에 다가오는 차가 됐다(car#251 x0.86~1.00·car#466 x0.90~1.00).
+    // 바닥 지점은 복도 끝(옆 1.25m) 근처로 당겨졌지만, 상자 안쪽 끝은 그보다 바깥이었다.
+    private static bool VehicleBodyOutsideHallway(WorldTrack track, Vector3 playerPos, Vector3 hallwayForward, float hallwayHalfWidth)
+    {
+        if (!WorldTracker.IsFastVehicle(track.label)) return false;
+        float? latest = BodySideGaps(track, playerPos, hallwayForward).latest;
+        return latest.HasValue && latest.Value > hallwayHalfWidth;
+    }
+
+    /// <summary>
+    /// 11/22: 상자 맨 아래 줄 양 끝 바닥 지점으로 본, 차 몸통과 걷는 선(사용자 위치에서 hallwayForward 방향) 사이의 옆 거리(m).
+    /// 두 점이 걷는 선의 같은 쪽 앞에 있으면 가까운 점의 옆 거리 × BodyGapScale, 걷는 선을 가로지르면 0, 모르면 null이다.
+    /// </summary>
+    public static float? BodySideGap(BoxGroundEdges edges, Vector3 playerPos, Vector3 hallwayForward)
+    {
+        if (!edges.Known) return null;
+        Vector3 forward = hallwayForward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f) return null;
+        forward.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
+
+        Vector3 leftOffset = edges.Left - playerPos;
+        Vector3 rightOffset = edges.Right - playerPos;
+        if (Vector3.Dot(leftOffset, forward) <= 0f || Vector3.Dot(rightOffset, forward) <= 0f) return null; // 옆이나 뒤라 깊이로 가를 수 없다
+        float a = Vector3.Dot(leftOffset, right);
+        float b = Vector3.Dot(rightOffset, right);
+        if (a > 0f && b > 0f) return Mathf.Min(a, b) * BodyGapScale;
+        if (a < 0f && b < 0f) return Mathf.Min(-a, -b) * BodyGapScale;
+        return 0f;
+    }
+
+    /// <summary>
+    /// 11/22: 이 차 트랙의 마지막 관측의 BodySideGap과, 최근 관측 구간(폰이 빨리 돌지 않을 때 찍은 마지막 관측들)에서 가장 큰 값.
+    /// 마지막 관측 값을 모르면 둘 다 null이다. 로그([B 위험 시작])에도 쓴다.
+    /// </summary>
+    public static (float? latest, float? widest) BodySideGaps(WorldTrack track, Vector3 playerPos, Vector3 hallwayForward)
+    {
+        int n = Mathf.Min(track.measuredHistory.Count, track.measuredHistoryEdges.Count);
+        if (n == 0 || !EdgesBelongToTrack(track, n - 1, playerPos)) return (null, null);
+        float? latest = BodySideGap(track.measuredHistoryEdges[n - 1], playerPos, hallwayForward);
+        if (!latest.HasValue) return (null, null);
+        float widest = latest.Value;
+        int first = n - Mathf.Min(n, WorldTracker.SteadyObservationCount(track));
+        for (int i = first; i < n - 1; i++)
+        {
+            if (!EdgesBelongToTrack(track, i, playerPos)) continue;
+            float? gap = BodySideGap(track.measuredHistoryEdges[i], playerPos, hallwayForward);
+            if (gap.HasValue) widest = Mathf.Max(widest, gap.Value);
+        }
+        return (latest, widest);
+    }
+
+    // 관측 i의 바닥 지점이 지금 트랙 위치에서 위치 흔들림(2배, 최소 1m) 안인지. 아니면 그 관측의 양 끝은 지금 이 차의 몸통이 아니다.
+    //   - 나란히 선 차 중 옆 차 관측이 이 트랙에 붙었다가, 그 뒤 이 차 관측이 가까운 차 유지(WorldTracker.KeepCloseCarAlive)로
+    //     위치만 옮기면 기록에는 옆 차 양 끝이 남는다(SideParkedCarSimulationTests 가운데 차 20번 중 1번 놓침).
+    //   - 빨리 움직이는 차는 예측 위치가 마지막 관측에서 멀어져 양 끝을 안 쓴다(예전 판정 그대로).
+    private static bool EdgesBelongToTrack(WorldTrack track, int i, Vector3 playerPos)
+    {
+        Vector3 measured = track.measuredHistory[i];
+        float tolerance = Mathf.Max(1f, 2f * WorldTracker.PositionNoise(HorizontalDistance(measured, playerPos)));
+        return HorizontalDistance(track.position, measured) <= tolerance;
     }
 
     // 거리는 모두 수평으로 잰다. 위험 이벤트의 거리(HazardEventPublisher)와 같다(#132).

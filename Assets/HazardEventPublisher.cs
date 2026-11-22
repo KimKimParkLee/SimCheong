@@ -76,6 +76,7 @@ public class HazardEventPublisher : IHazardEventSource
         HallwayForward = UseWalkingDirection && !trackingLost
             ? walking.Update(now, player.position, player.forward)
             : FlatForward(player);
+        bool followsWalking = UseWalkingDirection && !trackingLost && walking.FollowsWalking;
 
         trackIdsThisTick.Clear();
         for (int i = 0; i < tracks.Count; i++)
@@ -84,7 +85,7 @@ public class HazardEventPublisher : IHazardEventSource
             if (!track.visualsSpawned) continue; // 아직 멀어서 내부적으로만 추적 중인 트랙은 판단 대상이 아니다
             trackIdsThisTick.Add(track.id);
 
-            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, HallwayForward, hallwayLength, hallwayHalfWidth, staticImminentDistance);
+            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, HallwayForward, hallwayLength, hallwayHalfWidth, staticImminentDistance, followsWalking);
             HazardDecision decision = HazardEvaluator.ApplyImminentHold(track, evaluated, now, holdSeconds);
             Publish(track, ToLevel(decision), player, sendValues, inputStale, trackingLost, now, realtimeNow);
         }

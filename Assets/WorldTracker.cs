@@ -2,6 +2,26 @@ using UnityEngine;
 using System.Collections.Generic;
 using System.Linq;
 
+/// <summary>
+/// 11/22: 탐지 상자 맨 아래 줄 양 끝(화면 왼쪽 xMin·오른쪽 xMax)을 바닥에 투영한 점. DetectionFrameProcessor가 차량류에만 채운다.
+/// 상자 맨 아래 줄은 차에서 가장 가까운 바닥 깊이이고, 상자 양 끝은 차의 가장 왼쪽·오른쪽 방향이다.
+/// 그래서 차 몸통은 왼쪽 점이 있는 방향보다 오른쪽, 오른쪽 점보다 왼쪽에 있고, 그 깊이에서 이 점들보다 걷는 길에서 더 멀다
+/// (차의 다른 부분은 더 깊어서 같은 방향이면 옆으로 더 떨어져 있다). HazardEvaluator가 차가 걷는 길에서 확실히 비켜 있는지 볼 때 쓴다.
+/// </summary>
+public struct BoxGroundEdges
+{
+    public bool Known;
+    public Vector3 Left;
+    public Vector3 Right;
+
+    public BoxGroundEdges(Vector3 left, Vector3 right)
+    {
+        Known = true;
+        Left = left;
+        Right = right;
+    }
+}
+
 // 트랙 하나가 거쳐가는 생명주기.
 // Tentative(막 발견) -> Confirmed(화면에 배치할 만큼 확신) -> Lost(한동안 안 보임) -> 삭제
 public enum WorldTrackState { Tentative, Confirmed, Lost, Deleted }
@@ -76,6 +96,8 @@ public class WorldTrack
     public readonly List<float> measuredHistoryRanges = new List<float>();
     // #229: 위 관측마다, 그 프레임을 찍기 전 잠깐 동안 폰이 돈 각도(도, CameraTurnMeter). 모르면 0이다.
     public readonly List<float> measuredHistoryTurns = new List<float>();
+    // 11/22: 위 관측마다, 상자 맨 아래 줄 양 끝(화면 왼쪽·오른쪽)의 바닥 지점. 모르면 Known이 false다(BoxGroundEdges).
+    public readonly List<BoxGroundEdges> measuredHistoryEdges = new List<BoxGroundEdges>();
 
     // #205: 마지막 관측의 탐지 신뢰도·상자(화면 비율)·바닥 광선 거리(m). 모든 라벨에 남긴다.
     // 11/18 걷기에서 사람·볼라드 오탐이 많았는데, 로그는 프레임 최고 신뢰도만 있어서 위험이 된 탐지의 신뢰도를 몰랐다.
@@ -256,7 +278,8 @@ public class WorldTracker
     /// <param name="range">바닥 광선 거리(m). 차량 관측 기록에만 남긴다(#145).</param>
     /// <param name="confidence">탐지 신뢰도. 마지막 관측 값으로만 남긴다(#205).</param>
     /// <param name="cameraTurn">이 프레임을 찍기 전 잠깐 동안 폰이 돈 각도(도, CameraTurnMeter). 차량 관측 기록에 남겨 다가옴 판정에 쓴다(#229).</param>
-    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f, Rect box = default, float range = 0f, float confidence = 0f, float cameraTurn = 0f)
+    /// <param name="edges">상자 맨 아래 줄 양 끝의 바닥 지점(11/22). 차량 관측 기록에 남겨 차가 걷는 길에서 비켜 있는지 볼 때 쓴다.</param>
+    public (WorldTrack track, bool isNew) Update(string label, Vector3 measuredPos, bool isStatic, Vector3 playerPos, float observationAge = 0f, Rect box = default, float range = 0f, float confidence = 0f, float cameraTurn = 0f, BoxGroundEdges edges = default)
     {
         float now = clock();
         bool isCrosswalk = label == DetectionLabels.Crosswalk;
@@ -300,7 +323,7 @@ public class WorldTracker
 
             CheckLeftBehind(label, measuredPos, best, now);
             if (isFastVehicle && best.hitCount == 1) best.startedNearOtherVehicle = HasNeighborVehicle(best, measuredPos);
-            RecordMeasurement(best, measuredPos, now, box, range, confidence, cameraTurn);
+            RecordMeasurement(best, measuredPos, now, box, range, confidence, cameraTurn, edges);
 
             // 관측이 최근에도 거의 같은 자리였는지 체크 -> "행동 기반 정적 판정"에 씀.
             // 움직이는 차량은 직전 관측과 비교한다. 예측으로 옮겨진 position과 비교하면
@@ -427,7 +450,7 @@ public class WorldTracker
         // 사람은 스무딩된 위치끼리 비교해 위치 흔들림을 다가옴으로 볼 가능성을 줄인다(#113 리뷰).
         if (isFastVehicle || (!isStatic && intervalScale > 1f)) newTrack.positionHistory.Add(measuredPos);
         CheckLeftBehind(label, measuredPos, newTrack, now);
-        RecordMeasurement(newTrack, measuredPos, now, box, range, confidence, cameraTurn);
+        RecordMeasurement(newTrack, measuredPos, now, box, range, confidence, cameraTurn, edges);
         tracks.Add(newTrack);
         return (newTrack, true);
     }
@@ -585,7 +608,7 @@ public class WorldTracker
         return false;
     }
 
-    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now, Rect box, float range, float confidence, float cameraTurn)
+    private static void RecordMeasurement(WorldTrack t, Vector3 measuredPos, float now, Rect box, float range, float confidence, float cameraTurn, BoxGroundEdges edges)
     {
         t.lastConfidence = confidence;
         t.lastBox = box;
@@ -596,6 +619,7 @@ public class WorldTracker
         t.measuredHistoryBoxes.Add(box);
         t.measuredHistoryRanges.Add(range);
         t.measuredHistoryTurns.Add(cameraTurn);
+        t.measuredHistoryEdges.Add(edges);
         if (t.measuredHistory.Count > measuredHistoryLength)
         {
             t.measuredHistory.RemoveAt(0);
@@ -603,6 +627,7 @@ public class WorldTracker
             t.measuredHistoryBoxes.RemoveAt(0);
             t.measuredHistoryRanges.RemoveAt(0);
             t.measuredHistoryTurns.RemoveAt(0);
+            t.measuredHistoryEdges.RemoveAt(0);
         }
     }
 

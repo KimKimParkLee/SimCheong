@@ -69,6 +69,8 @@ public class DetectionFrameProcessor
     private readonly Action<WorldTrack> onObserved;
     private readonly List<Vector3> hits = new List<Vector3>();
     private readonly List<float> distances = new List<float>();
+    // 11/22: 상자 맨 아래 줄 20%·80% 샘플이 바닥에 맞은 점(BoxGroundEdges를 만들 때 쓴다).
+    private Vector3? bottomInnerLeft, bottomInnerRight;
     private readonly CameraTurnMeter turnMeter = new CameraTurnMeter();
 
     public DetectionFrameProcessor(WorldTracker tracker, GroundRaycast raycast, Action<WorldTrack> onObserved = null)
@@ -151,7 +153,7 @@ public class DetectionFrameProcessor
             if (!TryPickGroundPoint(result.Label, playerPosition, out Vector3 ground)) continue;
 
             var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
-                result.Bounds, counts.LastAcceptedDistance, result.Confidence, cameraTurn);
+                result.Bounds, counts.LastAcceptedDistance, result.Confidence, cameraTurn, GetBottomEdges(result.Label));
             onObserved?.Invoke(track);
         }
     }
@@ -162,6 +164,7 @@ public class DetectionFrameProcessor
     {
         hits.Clear();
         distances.Clear();
+        bottomInnerLeft = bottomInnerRight = null;
 
         float centerX = bounds.center.x;
         if (aroundAhead)
@@ -175,12 +178,28 @@ public class DetectionFrameProcessor
         {
             foreach (float fraction in BottomSampleFractions)
             {
+                int before = hits.Count;
                 AddSample(frame, new Vector2(bounds.xMin + bounds.width * fraction, bounds.yMax));
+                if (hits.Count == before) continue;
+                if (fraction == BottomSampleFractions[0]) bottomInnerLeft = hits[hits.Count - 1];
+                if (fraction == BottomSampleFractions[BottomSampleFractions.Length - 1]) bottomInnerRight = hits[hits.Count - 1];
             }
         }
 
         float extendedPixels = Mathf.Min(heightPixels * ExtendedSampleRatio, MaxExtendedSamplePixels);
         AddSample(frame, new Vector2(centerX, bounds.yMax + extendedPixels / frame.ImageSize.y));
+    }
+
+    // 11/22(길가 평행 주차 차 헛경고 car#213·#234): 상자 맨 아래 줄 양 끝(xMin·xMax)의 바닥 지점. 차량류만 채운다.
+    // 같은 줄의 바닥 지점은 화면 가로 위치에 대해 직선 위에 고르게 놓인다(폰이 옆으로 기울지 않으면 정확하다).
+    // 그래서 광선을 더 쏘지 않고 20%·80% 샘플을 양쪽으로 (0.2 / 0.6)만큼 늘려 구한다. 둘 중 하나라도 바닥에 안 맞았으면 모른다.
+    private BoxGroundEdges GetBottomEdges(string label)
+    {
+        if (!WorldTracker.IsFastVehicle(label) || !bottomInnerLeft.HasValue || !bottomInnerRight.HasValue) return default;
+        float first = BottomSampleFractions[0];
+        float last = BottomSampleFractions[BottomSampleFractions.Length - 1];
+        Vector3 perFraction = (bottomInnerRight.Value - bottomInnerLeft.Value) / (last - first);
+        return new BoxGroundEdges(bottomInnerLeft.Value - perFraction * first, bottomInnerRight.Value + perFraction * (1f - last));
     }
 
     private void AddSample(in DetectionFrame frame, Vector2 boundsPoint)

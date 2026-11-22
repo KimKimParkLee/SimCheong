@@ -76,6 +76,38 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(7.2f, track.measuredHistoryRanges[0], Tolerance, "샘플 4개 중 가운데 둘의 먼 쪽");
     }
 
+    // 11/22: 차량 관측 기록에 상자 맨 아래 줄 양 끝의 바닥 지점이 들어간다. 20%·80% 샘플을 직선으로 늘린 점이다.
+    // 가짜 raycast는 바닥 지점 x를 화면 x로 두므로 양 끝 x는 상자 xMin·xMax다.
+    [Test]
+    public void VehicleObservationRecordsBottomEdges()
+    {
+        var bounds = new Rect(0.31f, 0.40f, 0.43f, 0.22f);
+        EnqueueDistances(7f, 7.2f, 7.1f, 7.4f);
+
+        Process(Stock(DetectionLabels.Car, bounds));
+
+        BoxGroundEdges edges = tracker.GetAllTracks()[0].measuredHistoryEdges[0];
+        Assert.IsTrue(edges.Known);
+        Assert.AreEqual(bounds.xMin, edges.Left.x, Tolerance);
+        Assert.AreEqual(bounds.xMax, edges.Right.x, Tolerance);
+        Assert.AreEqual(7f - 0.1f / 3f, edges.Left.z, Tolerance, "20% 7m, 80% 7.1m를 왼쪽으로 늘림");
+        Assert.AreEqual(7.1f + 0.1f / 3f, edges.Right.z, Tolerance);
+    }
+
+    // 20%나 80% 샘플이 바닥에 안 맞으면 양 끝을 모른다(판정은 예전대로).
+    [Test]
+    public void BottomEdgesAreUnknownWhenSideSampleMisses()
+    {
+        rayDistances.Enqueue(7f);
+        rayDistances.Enqueue(7.2f);
+        rayDistances.Enqueue(null);
+        rayDistances.Enqueue(7.4f);
+
+        Process(Stock(DetectionLabels.Car, new Rect(0.31f, 0.40f, 0.43f, 0.22f)));
+
+        Assert.IsFalse(tracker.GetAllTracks()[0].measuredHistoryEdges[0].Known);
+    }
+
     [Test]
     public void HugeBoxIsIgnored()
     {

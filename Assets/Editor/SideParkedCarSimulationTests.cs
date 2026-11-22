@@ -37,7 +37,13 @@ public class SideParkedCarSimulationTests
     private const float WalkSpeed = 1.3f;
     private const float EyeHeight = 1.5f;
     private const float CarHeight = 1.45f;
-    private const float TanHalfWidth = 0.53f; // 세로 폰 가로 시야 약 ±28°
+    private const float DefaultTanHalfWidth = 0.53f; // 세로 폰 가로 시야 약 ±28°(CPU 이미지 4:3)
+    // 11/22: 폰 카메라 텍스처가 1920x1080(16:9)이라 실제 가로 시야가 더 좁을 수 있다(약 ±21°). 길가 주차 줄은 두 시야로 다 본다.
+    private const float NarrowTanHalfWidth = 0.39f;
+    private float tanHalfWidth = DefaultTanHalfWidth;
+    // 11/22: 상자 맨 아래 줄 양 끝 바닥 지점(BoxGroundEdges)을 트래커에 넣는지. 끄면 예전처럼 한 점만 넣는다(비교용).
+    private bool useEdges = true;
+    private const float EdgeJitter = 0.02f; // 상자 양 끝 흔들림(화면 폭 비율)
     private const float TanHalfHeight = 0.71f; // 세로 시야(3:4)
     private const float MaxDistance = 15f; // 움직이는 물체는 15m 밖이면 버린다(ObstaclePlacer.GetMaxDistanceForLabel)
     private const float SpawnDistance = 10f; // 움직이는 물체는 10m 안에서 배치
@@ -57,6 +63,7 @@ public class SideParkedCarSimulationTests
     private GameObject playerObject;
     private Transform player;
     private System.Random random;
+    private System.Random edgeRandom;
     private readonly List<int> imminentStarted = new List<int>();
 
     // 바닥 사각형(x는 걷는 길 기준 오른쪽 +, z는 앞 +)
@@ -71,6 +78,7 @@ public class SideParkedCarSimulationTests
         public Vector3 point;
         public Rect box;
         public float range;
+        public BoxGroundEdges edges;
     }
 
     [SetUp]
@@ -78,6 +86,8 @@ public class SideParkedCarSimulationTests
     {
         playerObject = new GameObject("SideParkedCar Player");
         player = playerObject.transform;
+        tanHalfWidth = DefaultTanHalfWidth;
+        useEdges = true;
     }
 
     [TearDown]
@@ -104,6 +114,35 @@ public class SideParkedCarSimulationTests
         Assert.That(walking, Is.LessThanOrEqualTo(maxAverage));
     }
 
+    // 11/22 걷기(길가 주차 차 car#213·#234): 인도 오른쪽에 길과 나란히 주차된 차 줄을 따라 걷는다.
+    // 차 안쪽 옆면이 걷는 길에서 innerSide m, 차 사이 1m. 40m 걷는 동안 위험이 된 트랙 수(시드 평균, 모두 오탐).
+    // 끔 = 상자 양 끝 바닥 지점 없이 한 점만(예전), 켬 = 차 몸통 옆 여유(HazardEvaluator.StoppedVehicleSideClearance)·복도 밖 몸통을 본다.
+    // 11/22 결과(40m당 위험 시작, 끔 → 켬)
+    //   안쪽 옆면 / 폰     0.8m 0°     1.0m 0°     1.0m 10°    1.3m 0°
+    //     시야 ±28°       2.55→2.15   2.00→1.70   1.55→1.40   0.95→0.55
+    //     시야 ±21°       4.80→3.05   3.25→1.30   1.90→1.70   1.75→0.70
+    // 같은 실행에서 길 위 멈춘 차(StoppedCarInPathIsImminent·…InNarrowView)·가운데 차·주차 통로 다가오는 차의 놓침과 첫 위험 거리는 그대로였다.
+    // 차 몸통 옆 여유는 걷는 방향 복도일 때만 본다. 폰 방향 복도에서도 보면 폰이 차 반대쪽으로 10° 돈 끝만 걸친 차를 5 → 7번 놓쳤다.
+    [TestCase(0.8f, 0f, false)]
+    [TestCase(1.0f, 0f, false)]
+    [TestCase(1.0f, 10f, false)]
+    [TestCase(1.3f, 0f, false)]
+    [TestCase(0.8f, 0f, true)]
+    [TestCase(1.0f, 0f, true)]
+    [TestCase(1.0f, 10f, true)]
+    [TestCase(1.3f, 0f, true)]
+    public void CurbRowRarelyRaisesCarDanger(float innerSide, float yaw, bool narrowView)
+    {
+        tanHalfWidth = narrowView ? NarrowTanHalfWidth : DefaultTanHalfWidth;
+        useEdges = false;
+        float before = CurbRow(innerSide, yaw);
+        useEdges = true;
+        float after = CurbRow(innerSide, yaw);
+        Debug.Log($"[길가 주차 줄] 안쪽 옆면 {innerSide:F1}m, 폰 {yaw:F0}°, 시야 ±{Mathf.Atan(tanHalfWidth) * Mathf.Rad2Deg:F0}°: " +
+            $"40m에 위험 양 끝 끔 {before:F2}번 → 켬 {after:F2}번");
+        Assert.That(after, Is.LessThanOrEqualTo(before));
+    }
+
     // 걷는 길 앞 20m에 세로로 멈춘 차. 차 왼쪽 끝이 걷는 길에서 leftEdge m(음수면 길을 덮음). 몇 m 앞에서 처음 위험이 되는지.
     // 0.1m 걸친 차도 어깨(반폭 약 0.25m)가 부딪힌다. 폰 방향 복도(스위치)로 돌려도 놓치면 안 된다.
     [TestCase(-0.9f, 0f)]
@@ -123,6 +162,24 @@ public class SideParkedCarSimulationTests
         Assert.That(walking, Is.GreaterThanOrEqualTo(3.5f));
         // 스위치로 폰 방향 복도로 돌리면 폰이 차 반대쪽으로 10° 돌아 있을 때 끝만 걸친 차를 5번 놓친다. 그래도 예전(6~9번)보다 적다.
         Assert.That(phoneMissed, Is.LessThanOrEqualTo(5), "스위치로 폰 방향 복도로 돌려도 예전보다 덜 놓친다");
+    }
+
+    // 11/22: 실제 가로 시야가 좁으면(약 ±21°) 길 위 차도 가까이서 옆 끝에 잘린다. 상자 양 끝 바닥 지점을 써도 놓치지 않는지 본다.
+    [TestCase(-0.9f, 0f)]
+    [TestCase(-0.3f, -10f)]
+    [TestCase(0.1f, 0f)]
+    [TestCase(0.1f, 10f)]
+    [TestCase(0.1f, -10f)]
+    public void StoppedCarInPathIsImminentInNarrowView(float leftEdge, float yaw)
+    {
+        tanHalfWidth = NarrowTanHalfWidth;
+        useEdges = false;
+        var (before, beforeMissed) = InPathCar(leftEdge, yaw, true);
+        useEdges = true;
+        var (walking, walkingMissed) = InPathCar(leftEdge, yaw, true);
+        Debug.Log($"[길 위 멈춘 차, 좁은 시야] 왼쪽 끝 {leftEdge:F1}m, 폰 {yaw:F0}°: 첫 위험 양 끝 끔 {before:F1}m(놓침 {beforeMissed}) → 켬 {walking:F1}m(놓침 {walkingMissed})/{Seeds}");
+        Assert.That(walkingMissed, Is.LessThanOrEqualTo(beforeMissed));
+        Assert.That(walking, Is.GreaterThanOrEqualTo(before - 0.3f));
     }
 
     // 8m 걷고 오른쪽으로 90° 꺾는다(반지름 1m, 약 1.2초). 꺾은 길 7m 앞에 멈춘 차가 있다. 원래 길 꺾는 곳 4m 앞에도 멈춘 차가 있다.
@@ -199,6 +256,25 @@ public class SideParkedCarSimulationTests
         return total / (float)Seeds;
     }
 
+    private float CurbRow(float innerSide, float yaw)
+    {
+        detectProbability = 0.75f;
+        radialNoise = 0.08f;
+        var cars = new List<Footprint>();
+        for (float z = 4f; z <= 60f; z += CarLength + 1f)
+            cars.Add(new Footprint(innerSide, innerSide + CarWidth, z, z + CarLength));
+
+        int total = 0;
+        for (int seed = 0; seed < Seeds; seed++)
+        {
+            Reset(2200 + seed, yaw, true, false);
+            var started = new HashSet<int>();
+            while (player.position.z < 40f) RunCycle(cars, started);
+            total += started.Count;
+        }
+        return total / (float)Seeds;
+    }
+
     private (float distance, int missed) InPathCar(float leftEdge, float yaw, bool walkingCorridor)
     {
         detectProbability = 0.75f;
@@ -226,6 +302,7 @@ public class SideParkedCarSimulationTests
     {
         now = 10f;
         random = new System.Random(seed);
+        edgeRandom = new System.Random(seed + 100000); // 양 끝 흔들림은 따로 뽑아, 양 끝을 꺼도 예전과 같은 노이즈가 나오게 한다
         tracker = new WorldTracker(() => now);
         tracker.SetDetectionInterval(Interval);
         publisher = new HazardEventPublisher { UseWalkingDirection = walkingCorridor };
@@ -469,7 +546,7 @@ public class SideParkedCarSimulationTests
 
         foreach (Observation o in captured)
         {
-            var (track, _) = tracker.Update(DetectionLabels.Car, o.point, false, player.position, Interval, o.box, o.range, 0.8f, 0f);
+            var (track, _) = tracker.Update(DetectionLabels.Car, o.point, false, player.position, Interval, o.box, o.range, 0.8f, 0f, useEdges ? o.edges : default);
             if (track.state == WorldTrackState.Confirmed && !track.visualsSpawned && Vector3.Distance(track.position, player.position) <= SpawnDistance)
                 track.visualsSpawned = true;
         }
@@ -532,8 +609,8 @@ public class SideParkedCarSimulationTests
                 if (side > 0f) cutRight = true; else cutLeft = true;
                 return;
             }
-            if (side > TanHalfWidth * ahead) { cutRight = true; return; }
-            if (side < -TanHalfWidth * ahead) { cutLeft = true; return; }
+            if (side > tanHalfWidth * ahead) { cutRight = true; return; }
+            if (side < -tanHalfWidth * ahead) { cutLeft = true; return; }
             any = true;
             float u = side / ahead;
             uMin = Mathf.Min(uMin, u);
@@ -541,8 +618,8 @@ public class SideParkedCarSimulationTests
             nearest = Mathf.Min(nearest, ahead);
         }
 
-        if (cutLeft) uMin = -TanHalfWidth;
-        if (cutRight) uMax = TanHalfWidth;
+        if (cutLeft) uMin = -tanHalfWidth;
+        if (cutRight) uMax = tanHalfWidth;
         // 화면 아래 끝보다 가까운 바닥은 안 보인다. 그때 상자 아래 끝은 화면 아래 끝이다.
         float bottom = Mathf.Max(nearest, EyeHeight / TanHalfHeight);
 
@@ -562,27 +639,39 @@ public class SideParkedCarSimulationTests
         if (distance > MaxDistance) return false;
         Vector3 radial = flat / distance;
         Vector3 lateral = new Vector3(radial.z, 0f, -radial.x);
-        ground = eye + radial * (distance * (1f + radialNoise * Gaussian())) + lateral * (LateralNoise * Gaussian());
+        float scale = 1f + radialNoise * Gaussian();
+        Vector3 shift = lateral * (LateralNoise * Gaussian());
+        ground = eye + radial * (distance * scale) + shift;
+
+        // 11/22: 상자 맨 아래 줄 양 끝 바닥 지점(DetectionFrameProcessor.GetBottomEdges). 같은 프레임이라 거리·옆 흔들림은 바닥 지점과 같고,
+        // 상자 양 끝은 따로 화면 폭의 EdgeJitter만큼 흔들린다. 화면 끝에 잘린 쪽은 화면 끝이다.
+        float edgeMin = cutLeft ? uMin : uMin + EdgeJitter * 2f * tanHalfWidth * Gaussian(edgeRandom);
+        float edgeMax = cutRight ? uMax : uMax + EdgeJitter * 2f * tanHalfWidth * Gaussian(edgeRandom);
+        Vector3 leftEdge = eye + (right * (edgeMin * bottom) + forward * bottom) * scale + shift;
+        Vector3 rightEdge = eye + (right * (edgeMax * bottom) + forward * bottom) * scale + shift;
 
         float yMax = Mathf.Min(1f, 0.5f + EyeHeight / bottom / (2f * TanHalfHeight));
         float yMin = 0.5f + (EyeHeight - CarHeight) / (nearest + CarLength) / (2f * TanHalfHeight);
-        float xMin = Mathf.Clamp01(0.5f + uMin / (2f * TanHalfWidth));
-        float xMax = Mathf.Clamp01(0.5f + uMax / (2f * TanHalfWidth));
+        float xMin = Mathf.Clamp01(0.5f + uMin / (2f * tanHalfWidth));
+        float xMax = Mathf.Clamp01(0.5f + uMax / (2f * tanHalfWidth));
         observation = new Observation
         {
             point = ground,
             box = Rect.MinMaxRect(xMin, yMin, xMax, yMax),
             range = Mathf.Sqrt(distance * distance + EyeHeight * EyeHeight),
+            edges = new BoxGroundEdges(leftEdge, rightEdge),
         };
         return true;
     }
 
     private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
 
-    private float Gaussian()
+    private float Gaussian() => Gaussian(random);
+
+    private static float Gaussian(System.Random source)
     {
-        double u1 = 1.0 - random.NextDouble();
-        double u2 = random.NextDouble();
+        double u1 = 1.0 - source.NextDouble();
+        double u2 = source.NextDouble();
         return (float)(System.Math.Sqrt(-2.0 * System.Math.Log(u1)) * System.Math.Cos(2.0 * System.Math.PI * u2));
     }
 }

@@ -159,4 +159,12 @@ public class HazardWarningManagerTests
         Assert.AreEqual("복도 걷는 방향(폰 +12°) 대상 복도 기준 -3°", HazardWarningManager.FormatHallway(true, true, 12f, -3f));
         Assert.IsNull(HazardWarningManager.HallwayBearing(Vector3.zero, Vector3.zero, target), "복도 방향을 모르면 없음");
     }
+
+    // 11/22: 차 위험 시작 줄에 차 몸통 옆 여유(상자 맨 아래 줄 양 끝 바닥 지점)를 남긴다. 다음 걷기에서 기준(0.4m)을 확인한다.
+    [Test]
+    public void BodySideGapTextShowsLatestAndWidest()
+    {
+        Assert.AreEqual(" 몸통 옆 여유 마지막 0.32m·최근 최대 0.55m", HazardWarningManager.FormatBodySideGap((0.32f, 0.55f)));
+        Assert.AreEqual(" 몸통 옆 여유 ?", HazardWarningManager.FormatBodySideGap((null, null)));
+    }
 }

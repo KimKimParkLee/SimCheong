@@ -144,8 +144,21 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         }
         Transform player = geoAnchorController != null ? geoAnchorController.PlayerTransform : null;
         float? hallwayBearing = track != null && player != null ? HallwayBearing(publisher.HallwayForward, player.position, track.position) : null;
+        string bodyGap = track != null && player != null && WorldTracker.IsFastVehicle(track.label)
+            ? FormatBodySideGap(HazardEvaluator.BodySideGaps(track, player.position, publisher.HallwayForward))
+            : "";
         Debug.Log(FormatImminentStart(e, track, now) + " | "
-            + FormatHallway(publisher.UseWalkingDirection, publisher.Walking.FollowsWalking, publisher.Walking.PhoneAngle, hallwayBearing));
+            + FormatHallway(publisher.UseWalkingDirection, publisher.Walking.FollowsWalking, publisher.Walking.PhoneAngle, hallwayBearing) + bodyGap);
+    }
+
+    /// <summary>
+    /// 11/22: 차 위험 시작 줄 끝에 붙이는 차 몸통 옆 여유(HazardEvaluator.BodySideGaps). 예: " 몸통 옆 여유 마지막 0.3m·최근 최대 0.5m".
+    /// 길가 주차 차 헛경고와 길 위 차 위험을 가르는 기준(StoppedVehicleSideClearance)을 다음 걷기에서 확인한다. 모르면 " 몸통 옆 여유 ?".
+    /// </summary>
+    public static string FormatBodySideGap((float? latest, float? widest) gaps)
+    {
+        if (!gaps.latest.HasValue) return " 몸통 옆 여유 ?";
+        return $" 몸통 옆 여유 마지막 {gaps.latest.Value:F2}m·최근 최대 {(gaps.widest ?? gaps.latest.Value):F2}m";
     }
 
     /// <summary>위험(Imminent)이 새로 시작된 이벤트인지. 위험이 이어지는 동안의 값 갱신은 아니다.</summary>

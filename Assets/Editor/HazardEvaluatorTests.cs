@@ -414,6 +414,57 @@ public class HazardEvaluatorTests
         Assert.AreEqual(expected, Evaluate(track));
     }
 
+    // 11/22(길가 주차 차 car#213·#234): 멈춘 차의 바닥 지점이 0.8m 옆(좁은 복도 0.9m 안)이어도, 상자 맨 아래 줄 양 끝 바닥 지점이
+    // 둘 다 걷는 선 오른쪽에 있고 가까운 쪽이 0.4m(StoppedVehicleSideClearance)보다 멀면 서 있는 차 위험이 아니다.
+    // 상자가 걷는 선을 가로지르거나(인도로 튀어나온 차 car#499) 안쪽 끝이 걷는 선 바로 옆이면 그대로 위험이다.
+    // 양 끝을 모르면(시뮬레이션·옛 호출) 예전 판정 그대로다(StoppedVehicleUsesNarrowerHallway).
+    // 복도가 걷는 방향일 때만 본다. 폰 방향 복도면 예전처럼 바닥 지점(0.8m 옆)으로 위험이다.
+    [TestCase(0.8f, 0.75f, 2.5f, HazardDecision.LowTone)] // 0.75 × 0.85 = 0.64m 비켜 있음
+    [TestCase(0.8f, -0.3f, 1.5f, HazardDecision.Imminent)] // 걷는 선을 가로지름
+    [TestCase(0.8f, 0.3f, 2.1f, HazardDecision.Imminent)] // 0.3 × 0.85 = 0.26m라 어깨에 닿는다
+    [TestCase(-0.8f, -2.5f, -0.75f, HazardDecision.LowTone)] // 왼쪽으로 비켜 있음
+    public void StoppedCarBesidePathByBoxEdgesIsNotImminent(float pointX, float leftEdgeX, float rightEdgeX, HazardDecision expected)
+    {
+        var edges = new BoxGroundEdges(new Vector3(leftEdgeX, 0f, 4f), new Vector3(rightEdgeX, 0f, 4f));
+        WorldTrack track = null;
+        for (int i = 0; i < 8; i++) track = ObserveWithEdges("car", new Vector3(pointX, 0f, 4f), edges);
+
+        Assert.IsTrue(track.BehavesStatic);
+        Assert.AreEqual(expected, EvaluateFollowingWalking(track));
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track), "폰 방향 복도는 예전 그대로");
+    }
+
+    // 11/22(car#251·#466): 다가오는 차라도 마지막 관측의 몸통(상자 양 끝 바닥 지점)이 복도 반폭보다 옆이면 위험이 아니다(주의는 그대로).
+    // 바닥 지점은 상자 가운데 쪽이라 복도 안(1.5m 옆)으로 잡혔다. 양 끝이 걷는 선을 가로지르면 그대로 위험이다.
+    [TestCase(2.6f, 4.4f, HazardDecision.LowTone)] // 2.6 × 0.85 = 2.2m > 복도 반폭 2m
+    [TestCase(-0.5f, 1.3f, HazardDecision.Imminent)]
+    public void OncomingCarWithBodyOutsideHallwayIsNotImminent(float leftEdgeX, float rightEdgeX, HazardDecision expected)
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 3; i++)
+        {
+            float z = 15f - 1.5f * i;
+            track = ObserveWithEdges("car", new Vector3(1.5f, 0f, z), new BoxGroundEdges(new Vector3(leftEdgeX, 0f, z), new Vector3(rightEdgeX, 0f, z)));
+        }
+
+        Assert.AreEqual(expected, EvaluateFollowingWalking(track));
+        Assert.AreEqual(HazardDecision.Imminent, Evaluate(track), "폰 방향 복도는 예전 그대로");
+    }
+
+    // 복도가 걷는 방향(여기서는 폰과 같은 +Z)일 때의 판정.
+    private HazardDecision EvaluateFollowingWalking(WorldTrack track)
+    {
+        return HazardEvaluator.Evaluate(track, player, player.forward, HallwayLength, HallwayHalfWidth, StaticImminentDistance, true);
+    }
+
+    private WorldTrack ObserveWithEdges(string label, Vector3 position, BoxGroundEdges edges)
+    {
+        AdvanceFrames();
+        var (track, _) = tracker.Update(label, position, ObstaclePlacer.IsStaticClass(label), player.position, 0f, default, 0f, 0f, 0f, edges);
+        tracker.UpdateStatesAndRemove(30f, player.position, null);
+        return track;
+    }
+
     private WorldTrack BrakeToStopAt4Meters()
     {
         float[] positions = { 10f, 7.6f, 5.8f, 4.6f, 4f, 4f, 4f, 4f };
