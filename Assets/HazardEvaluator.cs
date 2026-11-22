@@ -30,8 +30,23 @@ public static class HazardEvaluator
     /// </summary>
     public static HazardDecision Evaluate(WorldTrack track, Transform player, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance)
     {
+        return Evaluate(track, player, hallwayForward, hallwayLength, hallwayHalfWidth, staticImminentDistance, false, out _);
+    }
+
+    /// <summary>
+    /// 11/22 깔때기 복도. 네모 복도(앞 hallwayLength, 좌우 hallwayHalfWidth) 안에서 '위험'은 깔때기(HallwayHalfWidthAt) 안만이다.
+    /// 깔때기 밖 + 네모 안은 옆(side = Left·Right)이고 위험이 아니라 주의다. C는 다가오는 옆 대상의 좌우를 한 번 말하고, 서 있는 옆 대상은 비프만 낸다.
+    /// wasImminent: 지금 위험으로 알리는 중인지. 위험이 풀리는 폭만 깔때기 선에서 FunnelReleaseMargin 넓힌다(네모 선은 그대로).
+    /// side: 깔때기 안이면 OnPath, 밖이면 걷는 방향 기준 왼쪽·오른쪽. 위험이면 항상 OnPath다.
+    /// </summary>
+    public static HazardDecision Evaluate(WorldTrack track, Transform player, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance,
+        bool wasImminent, out PathSide side)
+    {
+        side = PathSide.OnPath;
+
         // #202: 횡단보도는 부딪힐 물체가 아니라 "앞에 횡단보도가 있다"는 안내다. 정면(복도 안) 5m 안이면 주의로만 알린다.
         // C는 횡단보도 주의를 트랙마다 음성 한 번 + 가벼운 진동으로 내고 비프는 내지 않는다(C-30). 신호 색은 모른다.
+        // 횡단보도는 길 폭만큼 넓어서 깔때기 없이 네모 그대로다.
         if (track.label == DetectionLabels.Crosswalk)
         {
             bool crosswalkAhead = IsInHallway(track.position, player.position, player.forward, hallwayLength, hallwayHalfWidth)
@@ -40,27 +55,36 @@ public static class HazardEvaluator
         }
 
         bool inHallway = IsInHallway(track.position, player.position, hallwayForward, hallwayLength, hallwayHalfWidth);
-        bool closeInHallway = inHallway && HorizontalDistance(track.position, player.position) <= staticImminentDistance;
+        bool inFunnel = inHallway && IsInFunnel(track.label, track.position, player.position, hallwayForward, hallwayHalfWidth, wasImminent);
+        if (!inFunnel) side = SideOf(track.position, player.position, hallwayForward);
+        bool close = HorizontalDistance(track.position, player.position) <= staticImminentDistance;
 
-        // 정적 물체: "복도 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
+        // 정적 물체: "깔때기 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
         // (안 움직이니까) - 대신 사용자가 그 자리로 다가가고 있는 셈이므로 거리로만 판단.
-        if (track.isStatic) return closeInHallway ? HazardDecision.Imminent : HazardDecision.None;
+        // 11/22: 깔때기 밖 옆(네모 안)의 가까운 정적 물체(옆 볼라드)는 비프만(주의).
+        if (track.isStatic)
+        {
+            if (close && inFunnel) return HazardDecision.Imminent;
+            return close && inHallway ? HazardDecision.LowTone : HazardDecision.None;
+        }
 
         // 멈춘 차·사람도 같은 기준이다. 물체 자체는 안 움직이니 IsApproaching으로는 잡히지 않는다.
         // 가깝지 않으면 아래 판정대로 낮은 톤을 유지한다.
         // #158 리뷰: 주차 자리 근처에서 움직이기 시작한 차도 같다. 바로 앞 주차 차가 출발해 사용자 쪽으로 나오는 경우다.
         // 움직임을 믿지 않는 동안(WorldTracker.IsNearParkedSpot)에도 5m 안이면 서 있을 때처럼 위험이다.
         // 11/20: 차 정지 판정(WorldTracker, 관측 3번 연속 0.3m 안)은 흔들림에 자주 깨져서, 차·오토바이·자전거는 흔들림 안에서만 움직였으면 서 있는 것으로 본다.
-        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track) || LooksStoppedVehicle(track, player.position)) && closeInHallway
-            && (!WorldTracker.IsFastVehicle(track.label) || IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth)))) return HazardDecision.Imminent;
+        // 11/22: 멈춘 차 전용 폭(±0.9m)은 깔때기(5m 안 ±0.75~0.8m)로 바꿨다. 사람도 같다. 옆에 서 있는 것은 아래에서 주의(비프)다.
+        if ((track.BehavesStatic || WorldTracker.IsNearParkedSpot(track) || LooksStoppedVehicle(track, player.position)) && close && inFunnel)
+            return HazardDecision.Imminent;
 
-        // "복도 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
+        // "깔때기 안"이면서 "나에게 다가오는 중"일 때만 진짜 위험 - 두 조건 다 필요
         // 11/21: 걷는 길 한가운데(좌우 StoppedVehicleHalfWidth 안)의 차는 더 느린 속도부터 다가옴으로 본다(SlowCarApproachSpeed).
-        bool inNarrowPath = inHallway && IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth));
-        if (inHallway && IsApproaching(track, player, inNarrowPath)) return HazardDecision.Imminent;
+        // 11/22: 깔때기 밖에서 다가오는 것은 옆 안내(주의 + 좌우)다. 5~8m에서 옆 1.05~1.14m로 다가온 진짜 차·오토바이(11/22 횡단보도)도 여기다.
+        bool inNarrowPath = inFunnel && IsInHallway(track.position, player.position, hallwayForward, hallwayLength, Mathf.Min(hallwayHalfWidth, StoppedVehicleHalfWidth));
+        if (inFunnel && IsApproaching(track, player, inNarrowPath)) return HazardDecision.Imminent;
 
-        // 복도 안이지만 안 다가옴(스쳐 지나감) / 복도 밖이지만 궤적상 다가올 수 있음
-        // - 두 경우 모두 "낮은 톤으로 존재만 알림" 수준으로 통일 처리
+        // 복도 안이지만 안 다가옴(스쳐 지나감) / 깔때기 밖 옆 / 복도 밖이지만 궤적상 다가올 수 있음
+        // - 모두 "낮은 톤으로 존재만 알림" 수준으로 통일 처리
         if (inHallway || IsApproachingHallway(track, player.position, hallwayForward, hallwayLength, hallwayHalfWidth)) return HazardDecision.LowTone;
 
         return HazardDecision.None;
@@ -342,6 +366,8 @@ public static class HazardEvaluator
     // 여기서는 판정만 바꾸고 위치는 그대로다. 그래서 초속 1m쯤 천천히 움직이는 차도 복도 안 5m면 위험이 된다(안전 쪽).
     public const int MinStoppedObservations = 3;
 
+    // 11/22: 지금은 느린 차 다가옴(SlowCarApproachSpeed)의 "길 한가운데" 폭으로만 쓴다(깔때기 안이면서 이 폭 안).
+    // 서 있는 차 위험은 깔때기(HallwayHalfWidthAt)로 바꿨다. 아래는 이 폭을 정할 때의 기록이다.
     // 11/20: 멈춘 차·오토바이·자전거는 복도 좌우 이 폭(m) 안일 때만 "서 있는 차" 위험이다(복도 폭보다 넓으면 복도 폭).
     // 위 판정으로 멈춘 차를 잘 잡게 되면, 주차 줄 옆을 바짝 붙어 걸을 때 1m 옆 범퍼까지 위험이 된다(시뮬레이션 1.20 → 2.95번).
     // 앱은 차 위치를 상자 아래 한 점(네 곳 거리 중앙값)으로 잡아서, 정면을 막은 넓은 차도 가운데에서 약 0.5m 옆으로,
@@ -390,6 +416,46 @@ public static class HazardEvaluator
         if (forwardDistance <= FunnelMidDistance)
             return Mathf.Lerp(FunnelNearHalfWidth, FunnelMidHalfWidth, Mathf.Clamp01(forwardDistance / FunnelMidDistance));
         return Mathf.Lerp(FunnelMidHalfWidth, FunnelFarHalfWidth, (forwardDistance - FunnelMidDistance) / (FunnelFarDistance - FunnelMidDistance));
+    }
+
+    // 11/22(규민 의견): 이미 위험인 대상이 풀리는 폭은 깔때기 선에서만 이만큼(m) 넓다. 위험↔옆 경계에서 위치가 흔들릴 때
+    // 위험이 켜졌다 꺼졌다 하며 음성·진동·화면이 깜빡이지 않게 한다. 네모 복도 선(hallwayHalfWidth)은 넓히지 않아서 네모 밖으로 나가면 바로 빠진다.
+    // 들어올 때는 여유 없이 깔때기 선에서 바로 위험이다. 판정이 풀린 뒤 1초 유지(ApplyImminentHold)는 이와 따로 그대로다.
+    public const float FunnelReleaseMargin = 0.2f;
+
+    // 계단은 폭이 넓어 사용자가 비켜 갈 수 없어서 깔때기 없이 네모 복도 그대로다(11/22 합의).
+    private static bool UsesFullHallway(string label) => label == DetectionLabels.Stairs;
+
+    // 네모 복도 안의 점이 깔때기 안인지. 위험 중이면 깔때기 반폭 + FunnelReleaseMargin(네모 반폭을 넘지 않음).
+    private static bool IsInFunnel(string label, Vector3 worldPos, Vector3 playerPos, Vector3 hallwayForward, float hallwayHalfWidth, bool wasImminent)
+    {
+        if (UsesFullHallway(label)) return true;
+        if (!TryHallwayCoordinates(worldPos, playerPos, hallwayForward, out float forwardDist, out float sideDist)) return false;
+        float halfWidth = HallwayHalfWidthAt(forwardDist) + (wasImminent ? FunnelReleaseMargin : 0f);
+        return Mathf.Abs(sideDist) <= Mathf.Min(halfWidth, hallwayHalfWidth);
+    }
+
+    // 걷는 방향(복도 방향) 기준 왼쪽·오른쪽. 복도 방향을 모르거나 정확히 가운데면 OnPath.
+    private static PathSide SideOf(Vector3 worldPos, Vector3 playerPos, Vector3 hallwayForward)
+    {
+        if (!TryHallwayCoordinates(worldPos, playerPos, hallwayForward, out _, out float sideDist)) return PathSide.OnPath;
+        if (sideDist > 0f) return PathSide.Right;
+        return sideDist < 0f ? PathSide.Left : PathSide.OnPath;
+    }
+
+    // 복도 방향 기준 "앞으로 얼마나, 옆으로 얼마나"(m, 오른쪽 +). 복도 방향을 모르면 false.
+    private static bool TryHallwayCoordinates(Vector3 worldPos, Vector3 playerPos, Vector3 hallwayForward, out float forwardDist, out float sideDist)
+    {
+        forwardDist = sideDist = 0f;
+        Vector3 forward = hallwayForward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f) return false;
+        forward.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
+        Vector3 offset = worldPos - playerPos;
+        forwardDist = Vector3.Dot(offset, forward);
+        sideDist = Vector3.Dot(offset, right);
+        return true;
     }
 
     // 월드 좌표 하나가, 사용자 기준 복도(사각형) 안에 있는지 판정.

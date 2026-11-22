@@ -386,26 +386,76 @@ public class HazardEvaluatorTests
         Assert.AreEqual(expected, HazardEvaluator.HallwayHalfWidthAt(forward), 0.0001f);
     }
 
-    // 11/20: 멈춘 차는 복도 ±0.9m(StoppedVehicleHalfWidth) 안일 때만 위험이다. 주차 줄 옆을 바짝 붙어 걸을 때 1m 옆 범퍼가 위험이 되지 않게 한다.
-    // 사람은 그대로 복도 폭이다.
-    [TestCase("car", 1.1f, HazardDecision.LowTone)]
-    [TestCase("car", 0.8f, HazardDecision.Imminent)]
-    [TestCase("person", 1.1f, HazardDecision.Imminent)]
-    public void StoppedVehicleUsesNarrowerHallway(string label, float side, HazardDecision expected)
+    // 11/22 깔때기 복도: 4m 앞에 서 있는 차·사람은 깔때기 반폭(0.79m) 안일 때만 위험이다(예전 차 ±0.9m, 사람 복도 폭).
+    // 깔때기 밖 + 네모 안은 옆(주의, 비프)이고 왼쪽·오른쪽을 같이 준다. 11/22 걷기 길가 주차 차(옆 0.85~0.9m)가 여기다.
+    [TestCase("car", 0.7f, HazardDecision.Imminent, PathSide.OnPath)]
+    [TestCase("car", 0.85f, HazardDecision.LowTone, PathSide.Right)]
+    [TestCase("car", -1.1f, HazardDecision.LowTone, PathSide.Left)]
+    [TestCase("person", -0.7f, HazardDecision.Imminent, PathSide.OnPath)]
+    [TestCase("person", 1.1f, HazardDecision.LowTone, PathSide.Right)]
+    public void StoppedObjectIsImminentOnlyInFunnel(string label, float side, HazardDecision expected, PathSide expectedSide)
     {
         WorldTrack track = ObserveTimes(label, new Vector3(side, 0f, 4f), 8);
 
         Assert.IsTrue(track.BehavesStatic);
-        Assert.AreEqual(expected, Evaluate(track));
+        Assert.AreEqual(expected, EvaluateFunnel(track, false, out PathSide pathSide));
+        Assert.AreEqual(expectedSide, pathSide);
+    }
+
+    // 11/22: 이미 위험인 대상은 깔때기 선에서 0.2m 더 나가야 풀린다(위험↔옆 깜빡임 방지). 들어올 때는 여유 없이 깔때기 선이다.
+    // 네모 복도 선은 넓히지 않아서, 네모 밖으로 나가면 위험이던 대상도 바로 빠진다.
+    [Test]
+    public void ImminentReleasesOnlyBeyondFunnelMargin()
+    {
+        WorldTrack track = ObserveTimes("car", new Vector3(0.9f, 0f, 4f), 8); // 4m 깔때기 반폭 0.79m
+
+        Assert.AreEqual(HazardDecision.LowTone, EvaluateFunnel(track, false, out _), "새로 들어올 때는 깔때기 선");
+        Assert.AreEqual(HazardDecision.Imminent, EvaluateFunnel(track, true, out PathSide side), "위험 중이면 0.79 + 0.2 = 0.99m까지 유지");
+        Assert.AreEqual(PathSide.OnPath, side);
+        Assert.AreNotEqual(HazardDecision.Imminent,
+            HazardEvaluator.Evaluate(track, player, player.forward, HallwayLength, 0.85f, StaticImminentDistance, true, out _),
+            "네모 복도(여기서는 0.85m) 밖이면 위험 중이어도 빠진다");
+    }
+
+    // 11/22: 계단은 폭이 넓어 깔때기 없이 네모 복도 그대로다. 같은 자리 볼라드는 옆(비프)이다.
+    [Test]
+    public void StairsUseFullHallwayButBollardUsesFunnel()
+    {
+        WorldTrack stairs = ObserveTimes(DetectionLabels.Stairs, new Vector3(1.1f, 0f, 3f), 3);
+        WorldTrack bollard = ObserveTimes(DetectionLabels.Bollard, new Vector3(1.1f, 0f, 3.05f), 3);
+
+        Assert.AreEqual(HazardDecision.Imminent, EvaluateFunnel(stairs, false, out PathSide stairsSide));
+        Assert.AreEqual(PathSide.OnPath, stairsSide);
+        Assert.AreEqual(HazardDecision.LowTone, EvaluateFunnel(bollard, false, out PathSide bollardSide));
+        Assert.AreEqual(PathSide.Right, bollardSide);
+    }
+
+    // 11/22: 5m/s로 다가오는 차가 6m 앞 옆 1.15m(깔때기 0.93m 밖, 네모 안)면 위험이 아니라 옆 안내(주의 + 오른쪽)다.
+    // 11/22 횡단보도에서 옆 1.05~1.14m로 다가온 진짜 차·오토바이가 이 경우다. 길 가운데(0.3m)로 오면 그대로 위험이다.
+    [TestCase(1.15f, HazardDecision.LowTone, PathSide.Right)]
+    [TestCase(0.3f, HazardDecision.Imminent, PathSide.OnPath)]
+    public void OncomingCarBesideFunnelIsSideGuidance(float side, HazardDecision expected, PathSide expectedSide)
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(side, 0f, 9f - 1.5f * i));
+
+        Assert.AreEqual(expected, EvaluateFunnel(track, false, out PathSide pathSide));
+        Assert.AreEqual(expectedSide, pathSide);
+    }
+
+    private HazardDecision EvaluateFunnel(WorldTrack track, bool wasImminent, out PathSide side)
+    {
+        return HazardEvaluator.Evaluate(track, player, player.forward, HallwayLength, HallwayHalfWidth, StaticImminentDistance, wasImminent, out side);
     }
 
     // 11/20: 복도 방향(hallwayForward)을 따로 받는다. 폰이 25° 오른쪽을 봐도 걷는 방향(+Z) 복도 밖의 볼라드는 위험이 아니다.
     // 횡단보도 안내는 폰을 비춰 찾는 것이라 폰 방향 그대로다.
+    // 11/22: 깔때기 복도라 볼라드를 폰 방향 선 위 4.9m에 둔다(걷는 방향으로는 옆 2.07m라 네모 ±2m 밖).
     [Test]
     public void HallwayFollowsGivenDirectionExceptCrosswalk()
     {
         player.rotation = Quaternion.Euler(0f, 25f, 0f);
-        WorldTrack bollard = ObserveTimes("bollard", new Vector3(2.5f, 0f, 3f), 3);
+        WorldTrack bollard = ObserveTimes("bollard", Quaternion.Euler(0f, 25f, 0f) * new Vector3(0f, 0f, 4.9f), 3);
         WorldTrack crosswalk = ObserveTimes(DetectionLabels.Crosswalk, new Vector3(2.5f, 0f, 3.2f), 3);
 
         Assert.AreEqual(HazardDecision.Imminent, Evaluate(bollard), "폰 방향 복도에서는 안");

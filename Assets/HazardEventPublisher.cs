@@ -84,9 +84,13 @@ public class HazardEventPublisher : IHazardEventSource
             if (!track.visualsSpawned) continue; // 아직 멀어서 내부적으로만 추적 중인 트랙은 판단 대상이 아니다
             trackIdsThisTick.Add(track.id);
 
-            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, HallwayForward, hallwayLength, hallwayHalfWidth, staticImminentDistance);
+            // 11/22 깔때기 복도: 지금 위험으로 알리는 중이면 깔때기 선에서만 풀리는 폭을 넓힌다(HazardEvaluator.FunnelReleaseMargin).
+            bool imminentNow = active.TryGetValue(track.id, out HazardEvent current) && current.Level == HazardLevel.Imminent;
+            HazardDecision evaluated = HazardEvaluator.Evaluate(track, player, HallwayForward, hallwayLength, hallwayHalfWidth, staticImminentDistance,
+                imminentNow, out PathSide side);
             HazardDecision decision = HazardEvaluator.ApplyImminentHold(track, evaluated, now, holdSeconds);
-            Publish(track, ToLevel(decision), player, sendValues, inputStale, trackingLost, now, realtimeNow);
+            if (decision == HazardDecision.Imminent) side = PathSide.OnPath; // 풀린 뒤 1초 유지 중인 위험도 길 위로 보낸다
+            Publish(track, ToLevel(decision), side, player, sendValues, inputStale, trackingLost, now, realtimeNow);
         }
 
         idsToClear.Clear();
@@ -115,7 +119,7 @@ public class HazardEventPublisher : IHazardEventSource
         return forward.sqrMagnitude > 0.0001f ? forward.normalized : Vector3.zero;
     }
 
-    private void Publish(WorldTrack track, HazardLevel level, Transform player, bool sendValues, bool inputStale, bool trackingLost, float now, double realtimeNow)
+    private void Publish(WorldTrack track, HazardLevel level, PathSide side, Transform player, bool sendValues, bool inputStale, bool trackingLost, float now, double realtimeNow)
     {
         bool wasActive = active.TryGetValue(track.id, out HazardEvent last);
 
@@ -136,7 +140,7 @@ public class HazardEventPublisher : IHazardEventSource
                 Debug.Log($"[B 사람 거리 의심] {track.label}#{track.id} 광선 {track.lastRange:F1}m 상자 높이 {track.lastBox.height:F2} " +
                     $"높이×광선 {track.lastBox.height * track.lastRange:F2}(기준 {HazardEvaluator.MinPersonSizeRange:F1}) → 위험 대신 주의");
         }
-        if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence) return;
+        if (wasActive && !sendValues && last.Level == level && last.Evidence == evidence && last.PathSide == side) return;
 
         // 수평 거리다. 사용자 위치가 눈높이라 3D 거리는 1.5m 아래로 내려가지 않아서, "바로 앞" 안내가 나오지 않는다.
         Vector3 offset = track.position - player.position;
@@ -156,7 +160,8 @@ public class HazardEventPublisher : IHazardEventSource
             GetClosingSpeed(track, offset),
             evidence == HazardEvidence.Predicted || evidence == HazardEvidence.Stale ? (Vector3?)null : track.position, // 확인된 바닥이 아니다
             realtimeNow - (now - track.lastUpdateTime), // 트래커 시계의 경과 시간을 계약 시각으로 옮긴다
-            realtimeNow));
+            realtimeNow,
+            side));
     }
 
     private void Clear(HazardEvent last, HazardClearReason reason, double realtimeNow)
@@ -175,7 +180,8 @@ public class HazardEventPublisher : IHazardEventSource
             last.ClosingSpeedMetersPerSecond,
             last.GroundPositionWorld,
             last.ObservedAtSeconds,
-            realtimeNow));
+            realtimeNow,
+            last.PathSide));
     }
 
     private void Emit(HazardEvent e)

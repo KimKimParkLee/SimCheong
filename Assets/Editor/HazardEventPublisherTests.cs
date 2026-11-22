@@ -759,12 +759,15 @@ public class HazardEventPublisherTests
     }
 
     // 11/20: 걷고 있으면 복도는 걷는 방향이다. 폰이 25° 오른쪽을 봐도 걷는 방향(+Z) 복도 밖의 볼라드는 위험이 아니다.
+    // 11/22 깔때기 복도: 볼라드는 폰 방향 선 위 4.9m(걷는 방향으로는 옆 2.07m라 네모 ±2m 밖).
+    private static readonly Vector3 BollardOnPhoneLine = Quaternion.Euler(0f, 25f, 0f) * new Vector3(0f, 0f, 4.9f) + new Vector3(0f, -1.5f, 0f);
+
     [Test]
     public void WalkingHallwayIgnoresObstacleOnlyInPhoneDirection()
     {
         player.rotation = Quaternion.Euler(0f, 25f, 0f);
         WalkForward(2f);
-        AddTrack("bollard", player.position + new Vector3(2.5f, -1.5f, 3f));
+        AddTrack("bollard", player.position + BollardOnPhoneLine);
 
         Tick();
 
@@ -780,12 +783,48 @@ public class HazardEventPublisherTests
         publisher.UseWalkingDirection = false;
         player.rotation = Quaternion.Euler(0f, 25f, 0f);
         WalkForward(2f);
-        AddTrack("bollard", player.position + new Vector3(2.5f, -1.5f, 3f));
+        AddTrack("bollard", player.position + BollardOnPhoneLine);
 
         Tick();
 
         Assert.That(Vector3.Angle(publisher.HallwayForward, player.rotation * Vector3.forward), Is.LessThan(1f));
         Assert.AreEqual(HazardLevel.Imminent, events.Single().Level);
+    }
+
+    // 11/22 깔때기 복도: 깔때기 밖 옆(네모 안) 대상은 주의 + 왼쪽·오른쪽(PathSide)으로 보낸다. 위험은 길 위(OnPath)다.
+    [Test]
+    public void SideObjectIsCautionWithPathSide()
+    {
+        WorldTrack left = AddTrack("bollard", new Vector3(-1.1f, 0f, 3f));
+        WorldTrack ahead = AddTrack("bollard", new Vector3(0.2f, 0f, 3.5f));
+
+        Tick();
+
+        HazardEvent leftEvent = events.Single(e => e.TrackId == left.id);
+        HazardEvent aheadEvent = events.Single(e => e.TrackId == ahead.id);
+        Assert.AreEqual(HazardLevel.Caution, leftEvent.Level);
+        Assert.AreEqual(PathSide.Left, leftEvent.PathSide);
+        Assert.AreEqual(HazardLevel.Imminent, aheadEvent.Level);
+        Assert.AreEqual(PathSide.OnPath, aheadEvent.PathSide);
+    }
+
+    // 11/22: 위험이던 차가 깔때기 선 바로 밖(4m 앞 옆 0.9m, 깔때기 0.79m)으로 흔들려도 위험이 그대로다(+0.2m). 1.05m로 나가면 옆으로 바뀐다.
+    [Test]
+    public void ImminentCarWobblingAtFunnelEdgeStaysImminent()
+    {
+        WorldTrack track = AddTrack("car", new Vector3(0.6f, 0f, 4f));
+        track.stillFrameCount = 3;
+        Tick();
+        Assert.AreEqual(HazardLevel.Imminent, events.Last().Level);
+
+        track.position = new Vector3(0.9f, 0f, 4f);
+        for (int i = 0; i < 60; i++) { now += FrameTime; Tick(); } // 유지 시간(1초)보다 길게
+        Assert.AreEqual(HazardLevel.Imminent, events.Last().Level, "깔때기 선 + 0.2m 안이라 그대로");
+
+        track.position = new Vector3(1.05f, 0f, 4f);
+        for (int i = 0; i < 60; i++) { now += FrameTime; Tick(); }
+        Assert.AreEqual(HazardLevel.Caution, events.Last().Level);
+        Assert.AreEqual(PathSide.Right, events.Last().PathSide);
     }
 
     // AR 트래킹이 끊기면 사용자 위치를 믿을 수 없어 폰 방향으로 돌아간다.
