@@ -128,6 +128,11 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     private void LogHazardStart(HazardEvent e)
     {
         if (!logDiagnostics || worldTracker == null) return;
+        if (IsSideGuidanceStart(e) && loggedSideTracks.Add(e.TrackId))
+        {
+            Debug.Log(FormatSideGuidance(e));
+            return;
+        }
         bool crosswalk = IsCrosswalkStart(e);
         if (!crosswalk && !IsImminentStart(e)) return;
 
@@ -146,6 +151,25 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
         float? hallwayBearing = track != null && player != null ? HallwayBearing(publisher.HallwayForward, player.position, track.position) : null;
         Debug.Log(FormatImminentStart(e, track, now) + " | "
             + FormatHallway(publisher.UseWalkingDirection, publisher.Walking.FollowsWalking, publisher.Walking.PhoneAngle, hallwayBearing));
+    }
+
+    // 11/22 깔때기 복도: 옆 안내(움직이며 다가오는 옆 대상)를 트랙마다 한 번 남긴다. C가 "오른쪽 옆 자동차"를 말하는 대상과 같은 조건이다.
+    private readonly HashSet<int> loggedSideTracks = new HashSet<int>();
+
+    /// <summary>11/22: 깔때기 밖 옆에서 움직이며 다가오는 대상의 주의인지(PathSide Left·Right, 서 있지 않음, 다가오는 속도 양수).</summary>
+    public static bool IsSideGuidanceStart(in HazardEvent e)
+    {
+        return e.Change != HazardChange.Cleared && e.Level == HazardLevel.Caution && e.PathSide != PathSide.OnPath
+            && !e.IsStatic && e.ClosingSpeedMetersPerSecond.HasValue && e.ClosingSpeedMetersPerSecond.Value > 0f;
+    }
+
+    /// <summary>예: "[B 옆 안내] car#251 오른쪽 옆 거리 7.3m 방향 6° 다가옴 3.1m/s".</summary>
+    public static string FormatSideGuidance(in HazardEvent e)
+    {
+        string side = e.PathSide == PathSide.Left ? "왼쪽 옆" : "오른쪽 옆";
+        string distance = e.DistanceMeters.HasValue ? $"{e.DistanceMeters.Value:F1}m" : "?";
+        string bearing = e.BearingDegrees.HasValue ? $"{e.BearingDegrees.Value:F0}°" : "?";
+        return $"[B 옆 안내] {e.Label}#{e.TrackId} {side} 거리 {distance} 방향 {bearing} 다가옴 {e.ClosingSpeedMetersPerSecond.Value:F1}m/s 근거 {e.Evidence}";
     }
 
     /// <summary>위험(Imminent)이 새로 시작된 이벤트인지. 위험이 이어지는 동안의 값 갱신은 아니다.</summary>

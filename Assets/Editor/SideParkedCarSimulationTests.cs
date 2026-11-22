@@ -25,6 +25,16 @@ using UnityEngine;
 //     앱은 차 위치를 상자 아래 한 점으로 잡아서, 정면의 넓은 차도 약 0.5m, 끝만 걸친 차는 약 1m 옆으로 잡힌다.
 //   - 화면 옆 끝에 잘린 상자의 멈춘 차는 위험을 새로 시작하지 않기: 로그 사례(car#80·#88·#99)는 막지만, 길 위 멈춘 차도 가까이 가면 잘려서
 //     놓침이 20번 중 20번까지 늘었다.
+// 11/22 깔때기 복도(HazardEvaluator.HallwayHalfWidthAt, 0m ±0.75 → 5m ±0.8 → 8m ±1.25, 깔때기 밖 네모 안은 옆 = 주의). 걷는 방향 복도, 전 → 후.
+//   옆 줄(범퍼 / 폰)    1.0m 0°  1.0m 10°  1.5m 0°  1.5m 10°  1.8m 0°  1.8m 10°
+//     전(11/22 main)    1.45     0.65      0.60     0.40      0.55     0.35
+//     깔때기            0.45     0.00      0.35     0.10      0.35     0.15
+//   길 위 멈춘 차(왼쪽 끝 / 폰)  -0.9m ±10°  -0.3m -10°  0.1m 0°      0.1m 10°     0.1m -10°
+//     전                        4.9m(0)     4.8m(0)     3.8m(0)      3.9m(0)      4.5m(0)
+//     깔때기                    4.9m(0)     4.8m(0)     2.5m(1)      3.9m(2)      4.0m(1)
+//   방향 오차(폰 방향 복도 ±8°·±10°): 가운데 차 놓침 0, 끝만 걸친 차는 복도가 차 반대쪽으로 돌면 6/20(FrontCarWithHallwayDirectionError).
+//   옆 차로(안쪽 옆면 1.0m, 4m/s)로 다가오는 차: 위험 2/20, 옆 안내 17/20(CarInSideLaneGetsSideGuidance).
+//   발밑 반폭 0.6m 비교(규민 요청): 옆 줄 1.0m 0° 0.30번으로 조금 더 줄지만 끝만 걸친 차 놓침이 0° 4번·10° 4번으로 늘어 0.75m로 했다.
 // 모퉁이를 꺾을 때 걷는 방향은 최근 1초 이동이라 늦게 따라온다. 꺾는 동안은 폰 방향과 30° 넘게 달라 폰 방향을 써서 늦어지지 않았다(CornerTurn).
 public class SideParkedCarSimulationTests
 {
@@ -58,6 +68,8 @@ public class SideParkedCarSimulationTests
     private Transform player;
     private System.Random random;
     private readonly List<int> imminentStarted = new List<int>();
+    // 11/22 깔때기: 움직이는 대상이 옆 안내(주의 + 왼쪽·오른쪽)로 나간 트랙
+    private readonly HashSet<int> sideGuided = new HashSet<int>();
 
     // 바닥 사각형(x는 걷는 길 기준 오른쪽 +, z는 앞 +)
     private struct Footprint
@@ -119,10 +131,63 @@ public class SideParkedCarSimulationTests
         var (phone, phoneMissed) = InPathCar(leftEdge, yaw, false);
         var (walking, walkingMissed) = InPathCar(leftEdge, yaw, true);
         Debug.Log($"[길 위 멈춘 차] 왼쪽 끝 {leftEdge:F1}m, 폰 {yaw:F0}°: 첫 위험 폰 방향 복도 {phone:F1}m(놓침 {phoneMissed}) → 걷는 방향 복도 {walking:F1}m(놓침 {walkingMissed})/{Seeds}");
-        Assert.That(walkingMissed, Is.EqualTo(0));
-        Assert.That(walking, Is.GreaterThanOrEqualTo(3.5f));
-        // 스위치로 폰 방향 복도로 돌리면 폰이 차 반대쪽으로 10° 돌아 있을 때 끝만 걸친 차를 5번 놓친다. 그래도 예전(6~9번)보다 적다.
-        Assert.That(phoneMissed, Is.LessThanOrEqualTo(5), "스위치로 폰 방향 복도로 돌려도 예전보다 덜 놓친다");
+        // 11/22 깔때기 복도(5m 안 ±0.75~0.8m): 길을 덮은 차(왼쪽 끝 -0.9·-0.3m)는 그대로 놓침 0이다.
+        // 끝만 걸친 차(0.1m)는 바닥 지점이 약 1m 옆으로 잡혀 깔때기 경계라, 20번 중 1~2번은 위험 대신 옆(비프)으로만 알리고
+        // 첫 위험도 늦어졌다(폰 0°: 3.8 → 2.5m). 발밑 반폭 0.6m면 놓침이 4번이라 0.75m로 했다(PR #264 다음 PR에 숫자).
+        bool edgeOnly = leftEdge > 0f;
+        Assert.That(walkingMissed, Is.LessThanOrEqualTo(edgeOnly ? 2 : 0));
+        Assert.That(walking, Is.GreaterThanOrEqualTo(edgeOnly ? 2.0f : 3.5f));
+        // 스위치로 폰 방향 복도로 돌리면 폰이 차 반대쪽으로 10° 돌아 있을 때 끝만 걸친 차를 놓친다(11/20 5번, 깔때기 6번, 11/20 전 6~9번).
+        Assert.That(phoneMissed, Is.LessThanOrEqualTo(edgeOnly ? 6 : 5), "스위치로 폰 방향 복도로 돌려도 예전보다 많이 놓치지 않는다");
+    }
+
+    // 11/22 깔때기(성운 요청): 걷는 방향을 잘못 잡았을 때 정면 멈춘 차를 놓치는지. 폰 방향 복도(스위치)를 ±8°·±10° 돌려 방향 오차를 흉내 낸다.
+    // 가운데 차(왼쪽 끝 -0.9m)와 끝만 걸친 차(0.1m)의 첫 위험 거리(놓침/20)를 남긴다.
+    [TestCase(-0.9f)]
+    [TestCase(0.1f)]
+    public void FrontCarWithHallwayDirectionError(float leftEdge)
+    {
+        var text = new System.Text.StringBuilder();
+        int centerMissed = 0;
+        foreach (float error in new[] { -10f, -8f, 0f, 8f, 10f })
+        {
+            var (distance, missed) = InPathCar(leftEdge, error, false);
+            text.Append($" {error:+0;-0;0}° {distance:F1}m(놓침 {missed})");
+            if (leftEdge < 0f) centerMissed += missed;
+        }
+        Debug.Log($"[방향 오차] 왼쪽 끝 {leftEdge:F1}m 첫 위험:{text} /{Seeds}");
+        Assert.That(centerMissed, Is.EqualTo(0), "길 가운데 차는 방향이 10° 틀려도 놓치지 않는다");
+    }
+
+    // 11/22 깔때기: 인도 옆 차로(안쪽 옆면이 걷는 길에서 innerSide m)로 차가 마주 온다(11/22 횡단보도 앞 옆 1.05~1.14m 차·오토바이).
+    // 위험이 된 시드 수와, 옆 안내(주의 + 오른쪽)가 나간 시드 수를 남긴다. 길 가운데로 오는 차는 CarComingThroughParkingAisleIsImminent가 본다.
+    [TestCase(1.0f, 4f)]
+    [TestCase(1.5f, 4f)]
+    public void CarInSideLaneGetsSideGuidance(float innerSide, float speed)
+    {
+        detectProbability = 0.75f;
+        radialNoise = 0.04f;
+        int imminentRuns = 0, sideRuns = 0;
+        for (int seed = 0; seed < Seeds; seed++)
+        {
+            float carZ = 25f;
+            var cars = new List<Footprint> { new Footprint(innerSide, innerSide + CarWidth, carZ, carZ + CarLength) };
+            Reset(2600 + seed, 0f, true, false);
+            var started = new HashSet<int>();
+            while (carZ - player.position.z > 1f)
+            {
+                RunCycle(cars, started);
+                carZ -= speed * Interval;
+                cars[0] = new Footprint(innerSide, innerSide + CarWidth, carZ, carZ + CarLength);
+            }
+            if (started.Count > 0) imminentRuns++;
+            if (sideGuided.Count > 0) sideRuns++;
+        }
+        Debug.Log($"[옆 차로 다가오는 차] 안쪽 옆면 {innerSide:F1}m {speed:F0}m/s: 위험 {imminentRuns}/{Seeds}, 옆 안내 {sideRuns}/{Seeds}");
+        // 옆 안내(Left·Right)는 네모 복도(±1.25m) 안 + 깔때기 밖에만 붙는다(#264 규민 리뷰). 안쪽 옆면 1.5m 차는 바닥 지점이 네모 밖이라
+        // 옆 안내 대상이 아니다. 대신 위험도 아니어야 한다.
+        if (innerSide <= 1f) Assert.That(sideRuns, Is.GreaterThan(0), "네모 안 옆으로 다가오는 차는 옆 안내로 알린다");
+        else Assert.That(imminentRuns, Is.EqualTo(0), "네모 밖 옆 차로 차는 위험이 아니다");
     }
 
     // 8m 걷고 오른쪽으로 90° 꺾는다(반지름 1m, 약 1.2초). 꺾은 길 7m 앞에 멈춘 차가 있다. 원래 길 꺾는 곳 4m 앞에도 멈춘 차가 있다.
@@ -237,7 +302,10 @@ public class SideParkedCarSimulationTests
                 imminentStarted.Add(e.TrackId);
                 imminentStartCount++;
             }
+            if (e.Change != HazardChange.Cleared && e.Level == HazardLevel.Caution && e.PathSide != PathSide.OnPath && !e.IsStatic)
+                sideGuided.Add(e.TrackId);
         };
+        sideGuided.Clear();
         phoneYaw = yaw;
         turnAtCorner = turn;
         traveled = 0f;

@@ -159,4 +159,23 @@ public class HazardWarningManagerTests
         Assert.AreEqual("복도 걷는 방향(폰 +12°) 대상 복도 기준 -3°", HazardWarningManager.FormatHallway(true, true, 12f, -3f));
         Assert.IsNull(HazardWarningManager.HallwayBearing(Vector3.zero, Vector3.zero, target), "복도 방향을 모르면 없음");
     }
+
+    // 11/22 깔때기 복도: 옆에서 움직이며 다가오는 대상의 주의만 옆 안내로 남긴다. 서 있는 옆 대상(비프)과 길 위 주의는 아니다.
+    [Test]
+    public void SideGuidanceIsMovingApproachingSideCaution()
+    {
+        HazardEvent side = Side(PathSide.Right, false, 3.1f);
+
+        Assert.IsTrue(HazardWarningManager.IsSideGuidanceStart(side));
+        Assert.AreEqual("[B 옆 안내] car#251 오른쪽 옆 거리 7.3m 방향 6° 다가옴 3.1m/s 근거 Observed", HazardWarningManager.FormatSideGuidance(side));
+        Assert.IsFalse(HazardWarningManager.IsSideGuidanceStart(Side(PathSide.Right, true, 0f)), "서 있는 옆 차는 비프만");
+        Assert.IsFalse(HazardWarningManager.IsSideGuidanceStart(Side(PathSide.Left, false, -1f)), "멀어지는 옆 대상");
+        Assert.IsFalse(HazardWarningManager.IsSideGuidanceStart(Side(PathSide.OnPath, false, 3f)), "길 위 주의");
+    }
+
+    private static HazardEvent Side(PathSide pathSide, bool isStatic, float closing)
+    {
+        return new HazardEvent(251, HazardChange.Raised, HazardLevel.Caution, HazardLevel.None, HazardEvidence.Observed, HazardClearReason.None,
+            DetectionLabels.Car, isStatic, 7.3f, 6f, closing, null, 1.0, 1.0, pathSide);
+    }
 }
