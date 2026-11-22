@@ -853,8 +853,30 @@ public class WorldTracker
 
     // 행동상 정적으로 판정된 트랙(예: 정차한 차)은 여유 있게, 진짜 움직이는 건 빠르게 포기한다.
     // "동적 물체는 눈에 안 보이면 바로 정리한다" - 스폰 목적이 '경고 한 번'이지 화면에 오래 남겨두는 게 아니기 때문.
-    private float LostTimeout(WorldTrack t) => t.BehavesStatic ? StillLostTimeoutSeconds : movingLostTimeout * intervalScale;
-    private float DeleteTimeout(WorldTrack t) => t.BehavesStatic ? StillDeleteTimeoutSeconds : movingDeleteTimeout * intervalScale;
+    private float LostTimeout(WorldTrack t) => KeepsLikeStill(t) ? StillLostTimeoutSeconds : movingLostTimeout * intervalScale;
+    private float DeleteTimeout(WorldTrack t) => KeepsLikeStill(t) ? StillDeleteTimeoutSeconds : movingDeleteTimeout * intervalScale;
+
+    /// <summary>
+    /// 11/23: 바퀴 넷 탈것(car·truck·bus)이 이보다 느리면(m/s) 아직 "멈춤"으로 확정되기 전이라도 서 있는 물체처럼 오래 기억한다.
+    /// </summary>
+    public const float SlowVehicleKeepSpeed = 0.8f;
+
+    /// <summary>
+    /// 놓쳤을 때 서 있는 물체처럼 오래(Lost 3초 + 삭제 5초) 기억할 트랙인지.
+    /// 11/23(11/22 밤 성운 걷기): 차 앞에 서서 폰을 돌리는 25초 동안 0.8m 안의 같은 차가 car#5 → #6 → #7 → #9로 번호를 바꿔 다시 생겼다.
+    /// 그 차는 관측이 띄엄띄엄이라 "멈춤"으로 확정되기 전(멈춤 2회)이어서 움직이는 물체처럼 0.3초에 Lost, 1.5초 뒤 삭제됐고,
+    /// 다시 보이면 새 트랙(새 모형·새 음성)이 됐다. 거의 안 움직이는 차는 멈춘 차처럼 기억해 다시 보이면 같은 트랙에 잇는다.
+    /// 진짜 달리는 차(SlowVehicleKeepSpeed 이상)는 예전처럼 빨리 정리한다.
+    /// </summary>
+    public static bool KeepsLikeStill(WorldTrack t)
+    {
+        if (t.BehavesStatic) return true;
+        // 한 번만 본 차는 잘못 잡힌 것일 수 있어서 예전처럼 빨리 정리한다(속도도 아직 모른다).
+        if (!IsFourWheeler(t.label) || t.hitCount < 2) return false;
+        Vector3 v = t.velocity;
+        v.y = 0f;
+        return v.magnitude < SlowVehicleKeepSpeed;
+    }
 
     public List<WorldTrack> GetAllTracks() => tracks;
 
@@ -877,7 +899,8 @@ public class WorldTracker
         {
             // 멈춘 차·사람은 제자리에 있다고 본다. 정차 직전에 남은 속도로 옮기면 복도 밖으로 나가 경고가 사라진다.
             // 한 번만 본 트랙은 속도가 0이라 움직이지 않는다.
-            if (t.BehavesStatic) continue;
+            // 11/23: 거의 안 움직이는 차(KeepsLikeStill)도 오래 기억하는 동안 남은 속도로 미끄러지지 않게 제자리에 둔다.
+            if (KeepsLikeStill(t)) continue;
             // 주차 자리 근처의 차는 미끄러진 바닥 지점에서 나온 속도라 예측하지 않는다(#145).
             if (IsNearParkedSpot(t)) continue;
             // 탐지가 끊긴(Lost) 트랙은 예전처럼 항상 예측한다(#112). 보이는 중인 차는 옮기지 않는다(PredictsCurrentPosition).

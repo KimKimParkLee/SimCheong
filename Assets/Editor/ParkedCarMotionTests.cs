@@ -134,6 +134,51 @@ public class ParkedCarMotionTests
         Assert.AreNotSame(track, moto);
     }
 
+    // 11/23(11/22 밤 성운 걷기): 차 앞에 서서 폰을 돌리면 아직 멈춤으로 확정되기 전인 주차 차가 2초 안에 지워지고
+    // 다시 보일 때 새 번호(car#5 → #6 → #7 → #9)로 생겼다. 거의 안 움직이는 차는 멈춘 차처럼 오래 기억해 같은 트랙에 잇는다.
+    [Test]
+    public void SlowCarOutOfViewFewSecondsKeepsSameTrack()
+    {
+        var (car, _) = tracker.Update(DetectionLabels.Car, new Vector3(0.5f, 0f, 4f), false, player.position);
+        now += 0.3f;
+        tracker.Update(DetectionLabels.Car, new Vector3(0.55f, 0f, 4.05f), false, player.position);
+        Assert.IsFalse(car.BehavesStatic, "관측 2번이라 아직 멈춤 확정 전");
+        Assert.IsTrue(WorldTracker.KeepsLikeStill(car));
+
+        int removed = 0;
+        for (int i = 0; i < 20; i++) // 4초 동안 안 보임 (폰을 돌림)
+        {
+            now += 0.2f;
+            tracker.ExtrapolateMovingTracks(0.2f);
+            tracker.UpdateStatesAndRemove(50f, player.position, _ => removed++);
+        }
+        Assert.AreEqual(0, removed, "4초 못 봐도 지우지 않는다");
+        Assert.That(Vector3.Distance(car.position, new Vector3(0.55f, 0f, 4.05f)), Is.LessThan(0.3f), "못 보는 동안 미끄러지지 않는다");
+
+        var (again, isNew) = tracker.Update(DetectionLabels.Car, new Vector3(0.5f, 0f, 4.1f), false, player.position);
+        Assert.IsFalse(isNew, "다시 보이면 같은 트랙");
+        Assert.AreSame(car, again);
+    }
+
+    // 진짜 달리는 차는 예전처럼 빨리 정리한다(놓친 뒤 예측하며 1.5초 버팀).
+    [Test]
+    public void FastCarOutOfViewIsStillRemovedQuickly()
+    {
+        var (car, _) = tracker.Update(DetectionLabels.Car, new Vector3(0.5f, 0f, 20f), false, player.position);
+        now += 0.3f;
+        tracker.Update(DetectionLabels.Car, new Vector3(0.5f, 0f, 18.5f), false, player.position); // 5m/s로 다가옴
+        Assert.IsFalse(WorldTracker.KeepsLikeStill(car));
+
+        int removed = 0;
+        for (int i = 0; i < 25; i++) // 5초
+        {
+            now += 0.2f;
+            tracker.ExtrapolateMovingTracks(0.2f);
+            tracker.UpdateStatesAndRemove(50f, player.position, _ => removed++);
+        }
+        Assert.AreEqual(1, removed, "달리는 차는 몇 초 안에 지운다");
+    }
+
     // 같은 차가 다가오면 상자가 거리에 반비례해 커지므로 그대로 한 트랙이다.
     [Test]
     public void SameCarComingCloserKeepsOneTrack()
