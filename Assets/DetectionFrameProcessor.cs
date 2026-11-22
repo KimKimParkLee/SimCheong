@@ -164,7 +164,7 @@ public class DetectionFrameProcessor
             }
             if (!grounded) continue;
 
-            if (result.Label == DetectionLabels.Crosswalk && tracker.HasRecentStairsNear(ground, CrosswalkStairsRadius, CrosswalkStairsSeconds))
+            if (result.Label == DetectionLabels.Crosswalk && tracker.HasRecentStairsNear(ground, CrosswalkStairsRadius, CrosswalkStairsSeconds, CrosswalkStairsMinConfidence))
             {
                 counts.CrosswalkOnStairs++;
                 continue;
@@ -200,8 +200,10 @@ public class DetectionFrameProcessor
     private const float NearStairsEyeHeight = 1.4f; // 카메라에서 바닥까지(놓는 점의 높이만 정한다. 판정은 수평 거리라 영향 없음)
 
     // 11/23: 계단 줄무늬가 횡단보도로 두 번 잡혀 계단 앞에서 "정면 횡단보도"가 났다(crosswalk#550, 계단 끝 1.8m). 최근 계단 자리 근처 횡단보도는 버린다.
+    // 계단이 확정됐거나 신뢰도가 이 이상일 때만 거른다(#277 성운 리뷰: 횡단보도 줄무늬가 계단으로 한 번 잡혀 진짜 횡단보도 안내가 사라지지 않게).
     public const float CrosswalkStairsRadius = 3f;
     public const float CrosswalkStairsSeconds = 3f;
+    public const float CrosswalkStairsMinConfidence = 0.8f;
 
     /// <summary>
     /// 11/23: 계단 상자 모양으로 위쪽(올라가는)·아래쪽(내려가는) 계단을 가른다. 상자 위쪽 끝(yMin, 위가 0)이 StairsDownMinTop 이상이면 아래쪽,

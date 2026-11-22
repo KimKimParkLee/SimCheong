@@ -147,10 +147,21 @@ public class WorldTracker
         if (track != null && track.state == WorldTrackState.Tentative) track.state = WorldTrackState.Confirmed;
     }
 
-    /// <summary>11/23: seconds초 안에 관측된 계단 트랙이 pos에서 수평 radius m 안에 있는지. 계단 줄무늬를 횡단보도로 잡은 관측을 거를 때 쓴다.</summary>
-    public bool HasRecentStairsNear(Vector3 pos, float radius, float seconds)
+    /// <summary>
+    /// 11/23: seconds초 안에 관측된 믿을 만한 계단 트랙(확정됐거나 마지막 신뢰도 minConfidence 이상)이 pos에서 수평 radius m 안에 있는지.
+    /// 계단 줄무늬를 횡단보도로 잡은 관측을 거를 때 쓴다. custom 모델은 줄무늬 보도블록도 계단으로 잡아서, 횡단보도 줄무늬가 한 번 계단으로
+    /// 잡힌 것(임시·낮은 신뢰도)으로 진짜 횡단보도 안내를 지우지 않는다(#277 성운 리뷰).
+    /// </summary>
+    public bool HasRecentStairsNear(Vector3 pos, float radius, float seconds, float minConfidence)
     {
-        return FindRecentStairsNear(pos, radius, seconds, null) != null;
+        float now = clock();
+        foreach (WorldTrack t in tracks)
+        {
+            if (t.label != DetectionLabels.Stairs || now - t.lastUpdateTime > seconds) continue;
+            if (t.state != WorldTrackState.Confirmed && t.lastConfidence < minConfidence) continue;
+            if (HorizontalDistance(t.position, pos) <= radius) return true;
+        }
+        return false;
     }
 
     /// <summary>11/23: seconds초 안에 관측된 계단 트랙 중 pos에서 수평 radius m 안이면서 가장 최근에 본 것(except 제외). 없으면 null.</summary>

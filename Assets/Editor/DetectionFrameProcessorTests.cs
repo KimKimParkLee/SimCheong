@@ -427,6 +427,22 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(StairsDirection.Up, next.stairsDirection, "아래쪽 모양 관측 한 번으로는 바뀌지 않는다");
     }
 
+    // #277 성운 리뷰: 한 번만 낮은 신뢰도(0.72)로 잡힌 임시 계단(횡단보도 줄무늬를 계단으로 본 것일 수 있다) 근처 횡단보도는 버리지 않는다.
+    [Test]
+    public void CrosswalkNearTentativeLowConfidenceStairsIsKept()
+    {
+        EnqueueDistances(2f, 2f, 2f, 2f);
+        processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, 0.72f, Rect.MinMaxRect(0.05f, 0.62f, 0.95f, 0.9f)) }), Vector3.zero);
+        Assert.AreEqual(WorldTrackState.Tentative, tracker.GetAllTracks().Single().state);
+        now += 1f;
+        EnqueueDistances(2f, 2f, 2f, 2f);
+
+        processor.Process(TurnedFrame(2.0, 0f, new[] { new DetectionResult(ModelKeys.Crosswalk, 0, DetectionLabels.Crosswalk, 0.63f, Rect.MinMaxRect(0.08f, 0.69f, 0.68f, 0.80f)) }), Vector3.zero);
+
+        Assert.That(tracker.GetAllTracks().Select(t => t.label), Is.EquivalentTo(new[] { DetectionLabels.Stairs, DetectionLabels.Crosswalk }));
+        Assert.AreEqual(0, processor.TakeCounts().CrosswalkOnStairs);
+    }
+
     private void EnqueueMisses(int count)
     {
         for (int i = 0; i < count; i++) rayDistances.Enqueue(null);
