@@ -26,8 +26,11 @@ public class WorldTrack
 
     public int hitCount;
 
-    // 11/23: 계단이면 마지막으로 판단한 위쪽·아래쪽(DetectionFrameProcessor가 관측마다 채운다). 계단이 아니면 Unknown.
+    // 11/23: 계단이면 위쪽·아래쪽(DetectionFrameProcessor.UpdateStairsDirection). 계단이 아니거나 모르면 Unknown.
+    // 다른 방향이 연속으로 보인 수(stairsSwitchCount)가 기준을 넘어야 바뀐다(#277 규민 리뷰: 폰을 숙이면 위·아래가 바뀌어 헷갈린다).
     public StairsDirection stairsDirection;
+    public StairsDirection stairsSwitchTo;
+    public int stairsSwitchCount;
 
     // 11/22: 바퀴 넷 탈것(car·truck·bus)으로 잡힌 횟수. 같은 차가 프레임마다 car·truck·bus로 바뀌어 잡혀도 한 트랙으로 묶고,
     // label은 가장 많이 잡힌 이름으로 둔다(WorldTracker.VoteLabel).
@@ -147,13 +150,21 @@ public class WorldTracker
     /// <summary>11/23: seconds초 안에 관측된 계단 트랙이 pos에서 수평 radius m 안에 있는지. 계단 줄무늬를 횡단보도로 잡은 관측을 거를 때 쓴다.</summary>
     public bool HasRecentStairsNear(Vector3 pos, float radius, float seconds)
     {
+        return FindRecentStairsNear(pos, radius, seconds, null) != null;
+    }
+
+    /// <summary>11/23: seconds초 안에 관측된 계단 트랙 중 pos에서 수평 radius m 안이면서 가장 최근에 본 것(except 제외). 없으면 null.</summary>
+    public WorldTrack FindRecentStairsNear(Vector3 pos, float radius, float seconds, WorldTrack except)
+    {
         float now = clock();
+        WorldTrack found = null;
         foreach (WorldTrack t in tracks)
         {
-            if (t.label != DetectionLabels.Stairs || now - t.lastUpdateTime > seconds) continue;
-            if (HorizontalDistance(t.position, pos) <= radius) return true;
+            if (t == except || t.label != DetectionLabels.Stairs || now - t.lastUpdateTime > seconds) continue;
+            if (HorizontalDistance(t.position, pos) > radius) continue;
+            if (found == null || t.lastUpdateTime > found.lastUpdateTime) found = t;
         }
-        return false;
+        return found;
     }
     private const float dynamicGating = 1.2f;
     // #202: 횡단보도는 길 폭만큼 넓어서, 상자 아래 끝의 바닥 지점(샘플 거리 중앙값)이 탐지마다 옆으로 몇 m씩 옮겨 간다.

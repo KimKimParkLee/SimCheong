@@ -170,9 +170,14 @@ public class DetectionFrameProcessor
                 continue;
             }
 
-            var (track, _) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
+            var (track, isNew) = tracker.Update(result.Label, ground, ObstaclePlacer.IsStaticClass(result.Label), playerPosition, observationAge,
                 result.Bounds, counts.LastAcceptedDistance, result.Confidence, cameraTurn);
-            if (isStairs) track.stairsDirection = stairsDirection;
+            if (isStairs)
+            {
+                // 걸으면 같은 계단이 새 트랙으로 다시 잡힌다. 바로 전 계단(StairsInheritRadius·StairsInheritSeconds 안)의 방향을 물려받는다.
+                if (isNew) InheritStairsDirection(track, tracker.FindRecentStairsNear(ground, StairsInheritRadius, StairsInheritSeconds, track));
+                UpdateStairsDirection(track, stairsDirection);
+            }
             // 11/23: 발밑 아래쪽 계단은 첫 관측으로 확정한다. 고정물은 두 번 봐야 확정인데, 11/22 지하도 계단은 두 번째 관측이 계단 끝 약 1m 전이었다.
             if (downStairsAtFeet) tracker.ConfirmNow(track);
             onObserved?.Invoke(track);
@@ -186,7 +191,8 @@ public class DetectionFrameProcessor
     // 지도·AR 바닥 없이 카메라 방향으로 NearStairsDistance 앞에 놓는다. 그러면 계단은 네모 복도 5m 안 정적 물체라 바로 위험이다.
     // 이 모델은 줄무늬 보도블록도 계단으로 잡는다(11/22 16:32:34 stairs#201은 인도, 16:32~16:34 conf 0.70~0.84 가짜 다섯 번).
     // 그래서 이 배치는 conf NearStairsMinConfidence 이상만 한다(진짜 0.83~0.91, 가짜 중 0.8 이상은 두 번이고 그중 아래쪽 모양은 없었다).
-    public const float StairsDownMinTop = 0.62f;
+    public const float StairsDownMinTop = 0.66f;
+    public const float StairsUpMaxTop = 0.58f;
     public const float NearStairsMinBottom = 0.9f;
     public const float NearStairsMinConfidence = 0.8f;
     public const float NearStairsDistance = 1.5f;
@@ -198,18 +204,53 @@ public class DetectionFrameProcessor
     public const float CrosswalkStairsSeconds = 3f;
 
     /// <summary>
-    /// 11/23: 계단 상자 모양으로 위쪽(올라가는)·아래쪽(내려가는) 계단을 가른다. 상자 위쪽 끝(yMin, 위가 0)이 StairsDownMinTop보다 아래면 아래쪽 계단이다.
+    /// 11/23: 계단 상자 모양으로 위쪽(올라가는)·아래쪽(내려가는) 계단을 가른다. 상자 위쪽 끝(yMin, 위가 0)이 StairsDownMinTop 이상이면 아래쪽,
+    /// StairsUpMaxTop 이하면 위쪽, 그 사이는 모른다(Unknown, C는 그냥 "계단"으로 말한다 — #277 규민 리뷰).
     /// 11/22 걷기: 내려가는 계단은 화면 아래에 얇은 띠(높이 0.13~0.29, 위쪽 끝 0.71~0.87), 올라가는 계단은 위로 높게(높이 0.34~0.87, 위쪽 끝 0.13~0.53).
     /// 내려가는 계단은 디딤판이 바닥보다 낮아 화면 아래쪽에만 보이고, 올라가는 계단은 챌판이 눈높이 쪽으로 올라오기 때문이다.
-    /// 폰을 많이 숙이거나 들면 틀릴 수 있다(위쪽 끝 0.53~0.71 사이가 여유).
+    /// 폰을 많이 숙이거나 들면 틀릴 수 있어서, 트랙 방향은 다른 방향이 연속으로 보여야 바뀐다(UpdateStairsDirection).
     /// </summary>
     public static StairsDirection ClassifyStairs(Rect bounds)
     {
         if (bounds.width <= 0f || bounds.height <= 0f) return StairsDirection.Unknown;
-        return bounds.yMin >= StairsDownMinTop ? StairsDirection.Down : StairsDirection.Up;
+        if (bounds.yMin >= StairsDownMinTop) return StairsDirection.Down;
+        return bounds.yMin <= StairsUpMaxTop ? StairsDirection.Up : StairsDirection.Unknown;
     }
 
-    // 아래쪽 계단이 발밑부터 정면을 덮고 있는지(상자 아래 끝이 화면 바닥 근처, 가로로 화면 가운데를 덮음, 신뢰도 충분).
+    // 11/23(#277 규민 리뷰): 같은 계단을 "위쪽" → "아래쪽"으로 바꿔 말하면 헷갈린다(올라가다 발밑 계단을 내려다보면 아래쪽 모양일 수 있다).
+    // 트랙 방향은 처음 정해진 방향(첫 관측 또는 바로 전 계단)을 유지하고, 다른 방향이 이만큼 연속으로 보여야 바꾼다(custom 약 0.6초 간격이라 약 1.8초).
+    // 모르는 관측(Unknown)은 세지 않는다. 처음 보는 아래쪽 계단은 첫 관측으로 바로 아래쪽이다(지하도 계단은 첫 관측이 계단 끝 약 3m 전).
+    public const int StairsDirectionSwitchCount = 3;
+    public const float StairsInheritRadius = 4f;
+    public const float StairsInheritSeconds = 5f;
+
+    /// <summary>계단 트랙 방향에 관측 하나를 반영한다(StairsDirectionSwitchCount 참고).</summary>
+    public static void UpdateStairsDirection(WorldTrack track, StairsDirection observed)
+    {
+        if (observed == StairsDirection.Unknown) return;
+        if (track.stairsDirection == StairsDirection.Unknown || observed == track.stairsDirection)
+        {
+            track.stairsDirection = observed;
+            track.stairsSwitchCount = 0;
+            return;
+        }
+        track.stairsSwitchCount = track.stairsSwitchTo == observed ? track.stairsSwitchCount + 1 : 1;
+        track.stairsSwitchTo = observed;
+        if (track.stairsSwitchCount < StairsDirectionSwitchCount) return;
+        track.stairsDirection = observed;
+        track.stairsSwitchCount = 0;
+    }
+
+    private static void InheritStairsDirection(WorldTrack track, WorldTrack previous)
+    {
+        if (previous == null) return;
+        track.stairsDirection = previous.stairsDirection;
+        track.stairsSwitchTo = previous.stairsSwitchTo;
+        track.stairsSwitchCount = previous.stairsSwitchCount;
+    }
+
+    // 아래쪽 모양 계단 관측이 발밑부터 정면을 덮고 있는지(상자 아래 끝이 화면 바닥 근처, 가로로 화면 가운데를 덮음, 신뢰도 충분).
+    // 관측 하나의 모양으로 본다. 올라가는 계단 위에서 발밑을 내려다본 관측이어도 계단이 바로 앞인 건 맞아서 배치한다(방향은 트랙 방향을 유지).
     private static bool IsDownStairsAtFeet(DetectionResult result, StairsDirection direction)
     {
         Rect b = result.Bounds;

@@ -340,7 +340,7 @@ public class DetectionFrameProcessorTests
     // 바로 앞 배치는 아래쪽 모양 + 신뢰도 0.8 이상 + 발밑부터 정면을 덮을 때만이다. 줄무늬 보도블록을 계단으로 잡은 가짜(11/22 16:32~16:34,
     // conf 0.70~0.84, 위쪽 끝 0.55~0.68)와 올라가는 계단(위로 높은 상자)은 바닥을 못 찾으면 예전처럼 버린다.
     [TestCase(0.78f, 0.68f, 1.00f, 0.07f, 0.94f, "가짜 16:32:55, 신뢰도 낮음")]
-    [TestCase(0.82f, 0.59f, 0.92f, 0.05f, 0.95f, "가짜 16:32:34, 위쪽 모양")]
+    [TestCase(0.82f, 0.59f, 0.92f, 0.05f, 0.95f, "가짜 16:32:34, 모양 애매(위쪽 끝 0.59)")]
     [TestCase(0.94f, 0.34f, 1.00f, 0.00f, 1.00f, "올라가는 계단 16:40:10")]
     [TestCase(0.90f, 0.75f, 0.98f, 0.60f, 0.98f, "정면을 안 덮음")]
     [TestCase(0.90f, 0.70f, 0.85f, 0.05f, 0.95f, "발밑에 안 닿음")]
@@ -353,13 +353,14 @@ public class DetectionFrameProcessorTests
         Assert.IsEmpty(tracker.GetAllTracks(), why);
     }
 
-    // 11/22 걷기 상자로 위쪽·아래쪽 계단을 가른다(상자 위쪽 끝 0.62 기준).
+    // 11/22 걷기 상자로 위쪽·아래쪽 계단을 가른다(상자 위쪽 끝 0.66 이상 아래쪽, 0.58 이하 위쪽, 그 사이는 모름 = C가 "계단").
     [TestCase(0.73f, 1.00f, StairsDirection.Down)] // 16:39:25 0.99x0.27
     [TestCase(0.82f, 1.00f, StairsDirection.Down)] // 16:39:30 0.75x0.18
     [TestCase(0.71f, 0.88f, StairsDirection.Down)] // 16:39:28 아래 끝 0.90
     [TestCase(0.34f, 1.00f, StairsDirection.Up)] // 16:40:10 1.00x0.66
     [TestCase(0.23f, 0.57f, StairsDirection.Up)] // 16:40:19 0.86x0.34 (먼 계단)
     [TestCase(0.53f, 1.00f, StairsDirection.Up)] // 16:40:18 0.80x0.48 → 위쪽 끝 0.52~0.53
+    [TestCase(0.62f, 0.95f, StairsDirection.Unknown)] // 두 모양 사이
     public void StairsDirectionFromBoxShape(float top, float bottom, StairsDirection expected)
     {
         Assert.AreEqual(expected, DetectionFrameProcessor.ClassifyStairs(Rect.MinMaxRect(0.05f, top, 0.95f, bottom)));
@@ -383,6 +384,47 @@ public class DetectionFrameProcessorTests
         EnqueueDistances(2f, 2f, 2f, 2f);
         processor.Process(TurnedFrame(5.5, 0f, new[] { new DetectionResult(ModelKeys.Crosswalk, 0, DetectionLabels.Crosswalk, 0.63f, Rect.MinMaxRect(0.08f, 0.69f, 0.68f, 0.80f)) }), Vector3.zero);
         Assert.AreEqual(2, tracker.GetAllTracks().Count);
+    }
+
+    // #277 규민 리뷰: 같은 계단을 "위쪽" → "아래쪽"으로 바꿔 말하지 않게, 다른 방향은 연속 3번 보여야 바뀐다. 모르는 관측은 세지 않는다.
+    [Test]
+    public void StairsDirectionNeedsThreeInARowToFlip()
+    {
+        var track = new WorldTrack { label = DetectionLabels.Stairs };
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Up);
+        Assert.AreEqual(StairsDirection.Up, track.stairsDirection, "처음 본 방향은 바로");
+
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Down);
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Unknown);
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Down);
+        Assert.AreEqual(StairsDirection.Up, track.stairsDirection, "두 번은 그대로");
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Up);
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Down);
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Down);
+        Assert.AreEqual(StairsDirection.Up, track.stairsDirection, "중간에 위쪽이 보이면 다시 센다");
+        DetectionFrameProcessor.UpdateStairsDirection(track, StairsDirection.Down);
+        Assert.AreEqual(StairsDirection.Down, track.stairsDirection, "연속 3번이면 바뀐다");
+    }
+
+    // 올라가는 계단(위쪽)에서 걷다가 발밑 계단을 내려다본 관측(아래쪽 모양)이 새 트랙이 돼도, 바로 전 계단의 방향을 물려받아 "위쪽"을 유지한다.
+    [Test]
+    public void NewStairsTrackInheritsDirectionOfStairsJustSeen()
+    {
+        EnqueueDistances(2f, 2f, 2f, 2f);
+        processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, 0.93f, Rect.MinMaxRect(0.0f, 0.3f, 1.0f, 0.97f)) }), Vector3.zero);
+        WorldTrack up = tracker.GetAllTracks().Single();
+        Assert.AreEqual(StairsDirection.Up, up.stairsDirection);
+
+        now += 1.5f;
+        EnqueueMisses(4);
+        var aheadFrame = new DetectionFrame(2, 2.5, 2.6, PortraitImage, DetectionStatus.Success,
+            new[] { Custom(DetectionLabels.Stairs, 0.9f, Rect.MinMaxRect(0.02f, 0.75f, 0.98f, 1.0f)) }, new Dictionary<string, ModelRunStatus>(),
+            new CameraProjection(new Vector3(0f, 1f, 2.5f), Quaternion.identity, Matrix4x4.identity, null, legacyViewport: true));
+        processor.Process(aheadFrame, new Vector3(0f, 1f, 2.5f));
+
+        WorldTrack next = tracker.GetAllTracks().Single(t => t != up);
+        Assert.AreEqual(4f, next.position.z, Tolerance, "2.5m 걸어간 카메라 정면 1.5m라 새 트랙");
+        Assert.AreEqual(StairsDirection.Up, next.stairsDirection, "아래쪽 모양 관측 한 번으로는 바뀌지 않는다");
     }
 
     private void EnqueueMisses(int count)
