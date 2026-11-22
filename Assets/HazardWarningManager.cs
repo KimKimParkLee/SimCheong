@@ -55,6 +55,8 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     // 걷기에서 걷는 방향 복도가 문제를 일으키면 시연 때 끄려고 둔다. 배포 전에 지운다(#129).
     public const string PhoneHallwaySwitchFileName = "b_phone_hallway";
     public const string CarKeepSwitchFileName = "b_car_keep";
+    // 11/23: 가까운 차 트랙 유지를 앱 기본으로 켠다. 이 파일이 있으면 끈다(비교·문제 생길 때).
+    public const string CarKeepOffSwitchFileName = "b_car_keep_off";
 
     void Start()
     {
@@ -70,16 +72,20 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
             ? "[B 복도] 걷고 있으면 걷는 방향, 서 있으면 폰 방향"
             : $"[B 복도] 항상 폰 방향(스위치 {PhoneHallwaySwitchFileName})");
 
-        // #240: 이 파일이 있으면 가까운 차 트랙 유지(WorldTracker.KeepCloseCars)를 켠다. 걷기에서 확인한 뒤 기본값을 정한다(#129).
+        // #240 가까운 차 트랙 유지(WorldTracker.KeepCloseCars). 11/23부터 앱 기본은 켬이다(성운): 가까운 차는 상자가 잘려 바닥 지점이
+        // 1~3m 튀어 새 트랙(분신)이 계속 생겼고, 시뮬레이션에서 켜면 트랙 27.9 → 6.6개·화면 동시 5.6 → 3.2개로 줄었다.
+        // b_car_keep_off 파일이 있으면 끈다. 예전 켜기 파일(b_car_keep)도 그대로 받는다. 테스트의 기본값(WorldTracker)은 그대로 끔이다.
+        bool keep = true;
         try
         {
-            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, CarKeepSwitchFileName)))
-                WorldTracker.KeepCloseCars = true;
+            if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, CarKeepOffSwitchFileName)))
+                keep = false;
         }
         catch (System.Exception) { }
+        WorldTracker.KeepCloseCars = keep;
         Debug.Log(WorldTracker.KeepCloseCars
-            ? $"[B 차 유지] 켜짐(스위치 {CarKeepSwitchFileName}): 6m 안 차 관측이 3m 안 차 트랙을 유지(새 트랙 안 만듦)"
-            : "[B 차 유지] 꺼짐");
+            ? "[B 차 유지] 켜짐(기본): 6m 안 차 관측이 3m 안 차 트랙을 유지(새 트랙 안 만듦)"
+            : $"[B 차 유지] 꺼짐(스위치 {CarKeepOffSwitchFileName})");
     }
 
     /// <summary>

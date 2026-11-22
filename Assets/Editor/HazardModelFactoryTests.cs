@@ -199,4 +199,16 @@ public class HazardModelFactoryTests
         foreach (float f in new[] { 0f, 0.2f, 0.5f, 0.9f, 1f })
             Assert.That(HazardFloorView.AppearProgress(HazardFloorView.AppearElapsedFor(f, d), d), Is.EqualTo(f).Within(1e-4f), $"크기 {f}에서 이어서 커진다");
     }
+
+    // 11/22: 4m 안에서 차 모형을 통째로 숨기던 것을 거리에 따른 페이드로 바꿨다. 가까워도 사라지지 않는다.
+    [Test]
+    public void NearVehicleAlpha_FadesWithDistance_NeverDisappears()
+    {
+        Assert.That(HazardFloorView.NearVehicleAlpha(8f, 6f, 2.5f, 0.35f), Is.EqualTo(1f), "멀면 그대로");
+        Assert.That(HazardFloorView.NearVehicleAlpha(6f, 6f, 2.5f, 0.35f), Is.EqualTo(1f).Within(1e-4f));
+        float mid = HazardFloorView.NearVehicleAlpha(4.25f, 6f, 2.5f, 0.35f);
+        Assert.That(mid, Is.EqualTo(0.675f).Within(1e-3f), "가운데는 반쯤");
+        Assert.That(HazardFloorView.NearVehicleAlpha(1f, 6f, 2.5f, 0.35f), Is.EqualTo(0.35f), "아주 가까워도 사라지지 않는다");
+        Assert.That(HazardFloorView.NearVehicleAlpha(3f, 6f, 2.5f, 0.35f), Is.LessThan(HazardFloorView.NearVehicleAlpha(5f, 6f, 2.5f, 0.35f)), "가까울수록 더 투명");
+    }
 }
