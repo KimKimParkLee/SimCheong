@@ -13,7 +13,7 @@ public class HazardHeadingTests
         for (int i = 0; i < 300; i++) h.Step(new Vector3(2f, 0f, 0f), Dt);
         Assert.That(h.Yaw, Is.EqualTo(30f), "볼라드는 빨리 움직이는 것처럼 보여도 처음 방향 그대로");
         Assert.That(HazardHeading.IsFixedLabel("Stairs"), Is.True);
-        Assert.That(HazardHeading.IsFixedLabel("person"), Is.False, "사람만 가는 방향으로 돈다");
+        Assert.That(HazardHeading.IsFixedLabel("person"), Is.True, "11/22부터 사람도 고정");
     }
 
     [Test]
@@ -74,13 +74,14 @@ public class HazardHeadingTests
     [Test]
     public void Vehicles_FaceUser_AndNeverTurn()
     {
-        foreach (string label in new[] { "car", "Truck", "bus", "motorcycle", "bicycle", "kickboard" })
+        foreach (string label in new[] { "car", "Truck", "bus", "motorcycle", "bicycle", "kickboard", "person" })
         {
             Assert.That(HazardHeading.IsFixedLabel(label), Is.True, label);
             Assert.That(HazardHeading.InitialYaw(label, 30f), Is.EqualTo(30f), label + "는 사용자 쪽을 본다");
             var h = new HazardHeading(HazardHeading.InitialYaw(label, 30f), HazardHeading.IsFixedLabel(label));
             for (int i = 0; i < 300; i++) h.Step(new Vector3(0f, 0f, -3f), Dt); // 10초 동안 3m/s로 움직여도
             Assert.That(h.Yaw, Is.EqualTo(30f), label + "는 돌지 않는다");
+            Assert.That(h.DisplaySpeed, Is.EqualTo(0f), label + "는 걷는 동작도 하지 않는다");
         }
         Assert.That(HazardHeading.InitialYaw("person", 30f), Is.EqualTo(30f));
         Assert.That(HazardHeading.InitialYaw(null, 30f), Is.EqualTo(30f));
