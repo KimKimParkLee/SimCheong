@@ -70,9 +70,15 @@ public class HazardFloorView : MonoBehaviour
     [SerializeField] private bool modelFrontAtTrackPoint = false;
     // 11/22: 모형 전체 크기 배율. 실제 크기(차 4.6m, 사람 1.7m)로 그리면 1인칭 화면에서 너무 커서 화면을 덮었다(성운 11/22).
     [SerializeField] private float modelSizeScale = 0.75f;
-    [SerializeField] private bool hideNearVehicleModels = true; // 자동차·트럭·버스가 가까우면 모형을 숨기고 원·라벨만 (화면을 다 가려서)
+    // 11/22 기본 끔: 4m 안에서 차 모형을 통째로 숨기니 "가까운 차가 아예 안 보인다"(성운 11/22 밤 걷기). 대신 아래 페이드로 점점 투명하게.
+    [SerializeField] private bool hideNearVehicleModels = false; // 켜면 예전처럼 자동차·트럭·버스가 가까우면 모형을 숨기고 원·라벨만
     [SerializeField] private float nearVehicleHideDistance = 4f; // 이 안으로 들어오면 숨긴다 (m, 수평)
     [SerializeField] private float nearVehicleShowDistance = 4.3f; // 이 밖으로 나가야 다시 보인다 (경계에서 깜빡이지 않게)
+    // 11/22: 가까운 차는 거리에 따라 점점 투명하게. 화면을 다 가리지 않으면서도 차가 있다는 것은 계속 보인다.
+    [SerializeField] private bool fadeNearVehicleModels = true;
+    [SerializeField] private float nearVehicleFadeStart = 6f;   // 이보다 멀면 그대로 (m, 수평)
+    [SerializeField] private float nearVehicleFadeEnd = 2.5f;   // 이보다 가까우면 가장 투명 (m, 수평)
+    [SerializeField, Range(0f, 1f)] private float nearVehicleMinAlpha = 0.35f; // 가장 투명할 때 불투명도
 
     // A-31 (11/21 성운): 원·모형·라벨이 처음 뜰 때 한 프레임에 "뾱" 나타나고, 사라질 때도 "휙" 없어져서 어색했다.
     // 나타날 때는 투명(0%)에서 점점 진해지고, 사라질 때는 거꾸로 점점 투명해진 뒤 지운다. 놓쳤다가 다시 보이거나 숨기는 모형(C-37)도 같다.
@@ -770,6 +776,13 @@ public class HazardFloorView : MonoBehaviour
             }
             marker.modelLeaveStart = -1f;
             alpha = AppearProgress(Time.time - marker.modelAppearStart, appearSeconds);
+            // 11/22: 가까운 차는 거리에 따라 점점 투명하게 (숨기지 않는다)
+            if (fadeNearVehicleModels && origin != null && IsLargeVehicle(label))
+            {
+                Vector3 offset = marker.shownGround - origin.position;
+                offset.y = 0f;
+                alpha *= NearVehicleAlpha(offset.magnitude, nearVehicleFadeStart, nearVehicleFadeEnd, nearVehicleMinAlpha);
+            }
         }
         else
         {
@@ -811,6 +824,17 @@ public class HazardFloorView : MonoBehaviour
         if (marker.nearHidden) { if (distance > nearVehicleShowDistance) marker.nearHidden = false; }
         else if (distance < nearVehicleHideDistance) marker.nearHidden = true;
         return marker.nearHidden;
+    }
+
+    /// <summary>
+    /// 11/22: 가까운 차 모형의 불투명도. fadeStart보다 멀면 1, fadeEnd보다 가까우면 minAlpha, 그 사이는 거리에 비례해 줄어든다.
+    /// 다가가면 차가 화면을 다 가리지 않게 서서히 비치되, 4m 안에서 통째로 사라지지 않게 한다.
+    /// </summary>
+    public static float NearVehicleAlpha(float distance, float fadeStart, float fadeEnd, float minAlpha)
+    {
+        if (fadeStart <= fadeEnd) return distance <= fadeEnd ? minAlpha : 1f;
+        float t = Mathf.InverseLerp(fadeEnd, fadeStart, distance);
+        return Mathf.Lerp(minAlpha, 1f, t);
     }
 
     private static bool IsLargeVehicle(string label)
