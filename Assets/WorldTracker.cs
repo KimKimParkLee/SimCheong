@@ -648,7 +648,9 @@ public class WorldTracker
     {
         foreach (WorldTrack t in tracks)
         {
-            if (t == owner || t.label != owner.label) continue;
+            // 11/22: car·truck·bus는 한 트랙으로 묶으므로 옆 차도 라벨이 달라도 본다(#262 찬빈 리뷰). 다른 이름의 옆 차를 놓치면
+            // "시작 주변 차 없음"이 되어 관측 2번 빠른 차 예외(#169)가 옆 차가 붙은 트랙에도 적용될 수 있다.
+            if (t == owner || !SameObjectLabel(t.label, owner.label)) continue;
             if (HorizontalDistance(t.lastMeasuredPosition, measuredPos) < NeighborVehicleRadius
                 || HorizontalDistance(t.lastMeasuredPosition, owner.lastMeasuredPosition) < NeighborVehicleRadius)
                 return true;
