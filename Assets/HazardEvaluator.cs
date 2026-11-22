@@ -370,6 +370,28 @@ public static class HazardEvaluator
         return Vector3.Distance(a, b);
     }
 
+    // 11/22 깔때기 복도(찬빈·성운·규민 합의). 걷는 방향 앞 거리별 좌우 반폭(m). 0m 0.75 → 5m 0.8 → 8m 1.25(씬 복도 반폭) → 그 뒤 1.25.
+    // 11/22 걷기에서 인도 옆에 세운 차(옆 0.85~0.9m)가 "바로 앞 자동차"로 5번 알려졌다. 가까운 곳은 좁혀서 옆 차·사람을 빼고,
+    // 5~8m는 이어지게 넓혀서 다가오는 차가 갑자기 복도 밖으로 나가지 않게 한다(성운 리뷰: 5m에서 폭이 갑자기 바뀌면 깜빡인다).
+    // 발밑 0.75m는 몸 반폭 약 0.25m + 위치 오차 0.5m(성운 리뷰 최소 0.75m).
+    // 화면의 복도 표시(HallwayVisualizer)도 이 함수를 그대로 써서 판정과 같은 모양을 그린다(규민 요청).
+    public const float FunnelNearHalfWidth = 0.75f;
+    public const float FunnelMidHalfWidth = 0.8f;
+    public const float FunnelMidDistance = 5f;
+    public const float FunnelFarHalfWidth = 1.25f;
+    public const float FunnelFarDistance = 8f;
+
+    /// <summary>
+    /// 걷는 방향으로 forwardDistance m 앞에서 위험 복도(깔때기)의 좌우 반폭(m). 0m 0.75 → 5m 0.8 → 8m 1.25로 이어지고, 8m 뒤는 1.25다.
+    /// 앞 거리가 0보다 작으면(뒤) 0m 값을 준다. 복도 길이(15m)는 따로 본다.
+    /// </summary>
+    public static float HallwayHalfWidthAt(float forwardDistance)
+    {
+        if (forwardDistance <= FunnelMidDistance)
+            return Mathf.Lerp(FunnelNearHalfWidth, FunnelMidHalfWidth, Mathf.Clamp01(forwardDistance / FunnelMidDistance));
+        return Mathf.Lerp(FunnelMidHalfWidth, FunnelFarHalfWidth, (forwardDistance - FunnelMidDistance) / (FunnelFarDistance - FunnelMidDistance));
+    }
+
     // 월드 좌표 하나가, 사용자 기준 복도(사각형) 안에 있는지 판정.
     // 복도 방향(forward)과 그 수평 직각(right)을 기준 축으로 삼아, 그 좌표를 "앞으로 얼마나, 옆으로 얼마나"인지로
     // 투영(Dot product)한 뒤, 그 값이 복도의 길이/폭 범위 안인지 확인하는 방식.
