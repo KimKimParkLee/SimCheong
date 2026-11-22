@@ -64,7 +64,12 @@ public class HazardFloorView : MonoBehaviour
     [Header("차 모형 겹침 줄이기 (C-37)")]
     [SerializeField] private bool hideModelWhenNotSeen = true; // 놓친(Lost·Predicted·Stale) 트랙은 모형만 숨긴다. 원·라벨은 남긴다
     [SerializeField] private float notSeenHideSeconds = 0.5f; // 이만큼 계속 못 보면 숨긴다 (한 번 놓친 것으로 깜빡이지 않게)
-    [SerializeField] private bool modelFrontAtTrackPoint = true; // 모형의 가까운 면이 추적 지점(대상에서 나와 가장 가까운 바닥)에 오게 민다
+    // 모형의 가까운 면이 추적 지점(대상에서 나와 가장 가까운 바닥)에 오게 민다 (C-37 ②).
+    // 11/22 기본 끔: 미는 방향·거리를 매 프레임 지금 내 위치로 다시 재서, 내가 걸을 때마다 서 있는 차 모형이
+    // 차 폭(0.9m)~길이 절반(2.3m) 사이로 왔다 갔다 했다(성운 11/22 걷기). 끄면 모형 가운데가 추적 지점에 그대로 선다.
+    [SerializeField] private bool modelFrontAtTrackPoint = false;
+    // 11/22: 모형 전체 크기 배율. 실제 크기(차 4.6m, 사람 1.7m)로 그리면 1인칭 화면에서 너무 커서 화면을 덮었다(성운 11/22).
+    [SerializeField] private float modelSizeScale = 0.75f;
     [SerializeField] private bool hideNearVehicleModels = true; // 자동차·트럭·버스가 가까우면 모형을 숨기고 원·라벨만 (화면을 다 가려서)
     [SerializeField] private float nearVehicleHideDistance = 4f; // 이 안으로 들어오면 숨긴다 (m, 수평)
     [SerializeField] private float nearVehicleShowDistance = 4.3f; // 이 밖으로 나가야 다시 보인다 (경계에서 깜빡이지 않게)
@@ -903,6 +908,7 @@ public class HazardFloorView : MonoBehaviour
 
         // 처음 보일 때는 사용자 쪽을 보게 (이전 위치·방향이 남아 있지 않게)
         model.transform.position = marker.shownGround;
+        model.transform.localScale = Vector3.one * modelSizeScale; // 11/22: 전체 크기 줄이기 (풀에서 꺼낸 것도 매번 맞춘다)
         model.SetActive(true);
         marker.model = model;
         marker.modelKey = key;
@@ -911,8 +917,8 @@ public class HazardFloorView : MonoBehaviour
         marker.modelAppearStart = Time.time; // A-31
         marker.modelAlpha = 0f; // 첫 프레임에 불투명하게 번쩍 보이지 않게 (같은 프레임에 UpdateModel이 투명하게 시작한다)
         marker.pose = model.GetComponent<HazardPersonPose>();
-        marker.modelHeight = factory ? HazardModelFactory.HeightOf(label)
-                           : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight;
+        marker.modelHeight = (factory ? HazardModelFactory.HeightOf(label)
+                           : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight) * modelSizeScale; // 라벨이 줄어든 머리 위에 오게
         activeModels++;
     }
 
@@ -931,8 +937,7 @@ public class HazardFloorView : MonoBehaviour
         marker.model = null;
         marker.modelKey = null;
         marker.pose = null;
-        marker.heading = null; // 다시 붙일 때 사용자 쪽부터 새로 시작
-        activeModels--;
+        marker.heading = null; // 다시 붙일 때 사용자 쪽부터 새로 시작        activeModels--;
     }
 
     // 프리팹을 바닥 기준점(pivot) 아래에 놓는다. 모델 바닥 가운데가 pivot에 오고, 높이가 entry.height가 되게 크기를 맞춘다.
