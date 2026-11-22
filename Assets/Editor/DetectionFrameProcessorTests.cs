@@ -406,25 +406,51 @@ public class DetectionFrameProcessorTests
         Assert.AreEqual(StairsDirection.Down, track.stairsDirection, "연속 3번이면 바뀐다");
     }
 
-    // 올라가는 계단(위쪽)에서 걷다가 발밑 계단을 내려다본 관측(아래쪽 모양)이 새 트랙이 돼도, 바로 전 계단의 방향을 물려받아 "위쪽"을 유지한다.
+    // 올라가는 계단(위쪽)에서 걷다가 계단을 내려다본 관측(아래쪽 모양, 발밑 조건은 아님)이 새 트랙이 돼도, 바로 전 계단의 방향을 물려받아 "위쪽"을 유지한다.
     [Test]
     public void NewStairsTrackInheritsDirectionOfStairsJustSeen()
+    {
+        WorldTrack up = SeeUpStairsAt2Meters();
+
+        now += 1.5f;
+        EnqueueDistances(4f, 4f, 4f, 4f); // 바닥은 찾음(z 4m), 신뢰도 0.75라 발밑 아래쪽 계단 조건은 아님
+        processor.Process(FrameAt(2.5f, Custom(DetectionLabels.Stairs, 0.75f, Rect.MinMaxRect(0.02f, 0.75f, 0.98f, 1.0f))), new Vector3(0f, 1f, 2.5f));
+
+        WorldTrack next = tracker.GetAllTracks().Single(t => t != up);
+        Assert.AreEqual(StairsDirection.Up, next.stairsDirection, "아래쪽 모양 관측 한 번으로는 바뀌지 않는다");
+    }
+
+    // #277 규민 리뷰: 육교처럼 위쪽 계단을 다 올라가자마자 아래쪽 계단이면, 새 계단의 첫 관측이 발밑 아래쪽 계단(신뢰도 0.8 이상, 바로 앞)일 때
+    // 위쪽을 물려받지 않고 바로 아래쪽이다. 내려가는 계단이 가장 위험하다.
+    [Test]
+    public void NewDownStairsAtFeetDoesNotInheritUp()
+    {
+        WorldTrack up = SeeUpStairsAt2Meters();
+
+        now += 1.5f;
+        EnqueueMisses(4);
+        processor.Process(FrameAt(2.5f, Custom(DetectionLabels.Stairs, 0.9f, Rect.MinMaxRect(0.02f, 0.75f, 0.98f, 1.0f))), new Vector3(0f, 1f, 2.5f));
+
+        WorldTrack next = tracker.GetAllTracks().Single(t => t != up);
+        Assert.AreEqual(4f, next.position.z, Tolerance, "2.5m 걸어간 카메라 정면 1.5m라 새 트랙");
+        Assert.AreEqual(StairsDirection.Down, next.stairsDirection);
+        Assert.AreEqual(WorldTrackState.Confirmed, next.state);
+    }
+
+    private WorldTrack SeeUpStairsAt2Meters()
     {
         EnqueueDistances(2f, 2f, 2f, 2f);
         processor.Process(TurnedFrame(1.0, 0f, new[] { Custom(DetectionLabels.Stairs, 0.93f, Rect.MinMaxRect(0.0f, 0.3f, 1.0f, 0.97f)) }), Vector3.zero);
         WorldTrack up = tracker.GetAllTracks().Single();
         Assert.AreEqual(StairsDirection.Up, up.stairsDirection);
+        return up;
+    }
 
-        now += 1.5f;
-        EnqueueMisses(4);
-        var aheadFrame = new DetectionFrame(2, 2.5, 2.6, PortraitImage, DetectionStatus.Success,
-            new[] { Custom(DetectionLabels.Stairs, 0.9f, Rect.MinMaxRect(0.02f, 0.75f, 0.98f, 1.0f)) }, new Dictionary<string, ModelRunStatus>(),
-            new CameraProjection(new Vector3(0f, 1f, 2.5f), Quaternion.identity, Matrix4x4.identity, null, legacyViewport: true));
-        processor.Process(aheadFrame, new Vector3(0f, 1f, 2.5f));
-
-        WorldTrack next = tracker.GetAllTracks().Single(t => t != up);
-        Assert.AreEqual(4f, next.position.z, Tolerance, "2.5m 걸어간 카메라 정면 1.5m라 새 트랙");
-        Assert.AreEqual(StairsDirection.Up, next.stairsDirection, "아래쪽 모양 관측 한 번으로는 바뀌지 않는다");
+    // 카메라가 +Z로 cameraZ m 걸어간 자리(높이 1m, 정면 +Z)에서 찍은 프레임.
+    private static DetectionFrame FrameAt(float cameraZ, DetectionResult result)
+    {
+        return new DetectionFrame(2, 2.5, 2.6, PortraitImage, DetectionStatus.Success, new[] { result }, new Dictionary<string, ModelRunStatus>(),
+            new CameraProjection(new Vector3(0f, 1f, cameraZ), Quaternion.identity, Matrix4x4.identity, null, legacyViewport: true));
     }
 
     // #277 성운 리뷰: 한 번만 낮은 신뢰도(0.72)로 잡힌 임시 계단(횡단보도 줄무늬를 계단으로 본 것일 수 있다) 근처 횡단보도는 버리지 않는다.
