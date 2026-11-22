@@ -18,6 +18,8 @@ using UnityEngine;
 ///   - Cleared는 이유와 상관없이 비프·깜빡임만 멈춘다. "지나갔어요" 같은 안내는 하지 않는다.
 ///   - 횡단보도(crosswalk)는 위험이 아니라 안내다 (C-30). 위험 목록과 따로 받아서 비프·깜빡임·배너·바닥 원·복도 색에 넣지 않고,
 ///     track마다 한 번 "정면 5미터 횡단보도"라고 말하고(다른 경고를 끊지 않는 Info) 가벼운 진동(Notice)을 한 번 준다.
+///   - 짧은 음성(C-39, UserModes.ShortVoice)이면 거리를 빼고(BuildDangerPhrase), A-33으로 처음과 "바로 앞"일 때만 말한다(거리 절반·8초 반복 없음).
+///   - 다른 기능의 안내 한 문장(A-33, RequestInfo: "초록불로 바뀌었습니다")도 횡단보도 안내와 같은 규칙으로 여기서 말한다.
 ///
 /// 이벤트 소스는 두 칸이다 (C-14).
 ///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
@@ -124,6 +126,7 @@ public class HazardPresenter : MonoBehaviour
         guideAnnounced.Clear();
         activeGuides.Clear();
         pendingGuide = null;
+        pendingInfo = null;
         StopBeeper();
         StopNearVibration();
         CurrentTop = null;
@@ -169,6 +172,7 @@ public class HazardPresenter : MonoBehaviour
             StopBeeper();
             StopNearVibration();
             TryAnnounceGuide();
+            TryAnnounceInfo();
             return;
         }
 
@@ -210,6 +214,7 @@ public class HazardPresenter : MonoBehaviour
 
         UpdateVoiceAndHaptics(top, knownDistance);
         TryAnnounceGuide();
+        TryAnnounceInfo();
     }
 
     // 1등 대상 기준으로 음성·진동을 정한다. 주의 단계는 비프만 낸다.
@@ -252,6 +257,7 @@ public class HazardPresenter : MonoBehaviour
         bool timeToRepeat = !top.IsStatic && Time.time - last.time >= repeatSeconds;
         bool halved = distance.HasValue && distance.Value <= last.distance * 0.5f;
         if (becameNear) Speak(top, distance, "바로 앞");
+        else if (UserModes.ShortVoice) return; // A-33: 짧은 음성은 처음과 바로 앞만 말한다. 거리가 없어 "거리 절반" 반복은 같은 말만 되풀이한다
         else if (observed && halved) Speak(top, distance, "거리 절반");
         else if (observed && timeToRepeat) Speak(top, distance, "8초");
     }
@@ -332,12 +338,55 @@ public class HazardPresenter : MonoBehaviour
             distance = Vector3.Distance(e.GroundPositionWorld.Value, origin.position);
 
         string text = BuildDangerPhrase(e, distance); // "정면 5미터 횡단보도" - 문장 모양은 위험 경고와 같다
+        // A-32: 측정한 가상 신호가 있으면 한 문장으로 붙인다. "정면 5미터 횡단보도, 빨간불, 23초 뒤 초록불"
+        // A-33: 받은 횡단보도를 기억해 두었다가 초록불로 바뀌면 RequestInfo로 한 번 더 알린다
+        string signal = CrosswalkSignalGuide.TakePhrase(UserModes.ShortVoice);
+        if (!string.IsNullOrEmpty(signal)) text += ", " + signal;
         TTSBridge.Speak(text, TTSBridge.Priority.Info); // 안내라서 다른 음성을 끊지 않는다
         if (!nearVibrating) HapticsBridge.Vibrate(HapticsBridge.Notice); // 바로 앞 진동(Near 반복)을 끊지 않게
         Debug.Log($"[C 음성] {text} | track {e.TrackId} | 멈춤={e.IsStatic} | 이유=횡단보도 안내");
 
         lastSpeechTime = Time.time;
         lastGuideSpokenTime = Time.time;
+        LastSpoken = text;
+    }
+
+    /// <summary>
+    /// A-33: 다른 기능이 안내 한 문장을 말하고 싶을 때(예: "초록불로 바뀌었습니다"). 횡단보도 안내와 같은 규칙을 따른다.
+    /// 위험 경고를 끊지 않고(Info), 문장 사이 간격을 지키고, 아직 말하지 않은 위험이나 횡단보도 안내가 있으면 기다린다.
+    /// guideMaxWaitSeconds 넘게 못 말하면 버린다(늦은 신호 안내는 남은 시간이 틀린다). 새로 오면 앞의 것을 바꾼다.
+    /// </summary>
+    public void RequestInfo(string text, string reason)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        pendingInfo = text;
+        pendingInfoReason = reason;
+        pendingInfoSince = Time.time;
+    }
+
+    private string pendingInfo;
+    private string pendingInfoReason;
+    private float pendingInfoSince;
+
+    private void TryAnnounceInfo()
+    {
+        if (pendingInfo == null) return;
+        if (Time.time - pendingInfoSince > guideMaxWaitSeconds)
+        {
+            Debug.Log($"[C 음성] (안 함) {pendingInfo} | 이유=다른 음성 때문에 {guideMaxWaitSeconds:F0}초 넘게 기다림 ({pendingInfoReason})");
+            pendingInfo = null;
+            return;
+        }
+        if (pendingGuide.HasValue) return; // 횡단보도 안내가 먼저
+        if (Time.time - lastSpeechTime < minSpeechGapSeconds || TTSBridge.IsSpeaking) return;
+        if (CurrentTop.HasValue && CurrentTop.Value.Level == HazardLevel.Imminent && !announced.ContainsKey(CurrentTop.Value.TrackId)) return;
+
+        string text = pendingInfo;
+        pendingInfo = null;
+        TTSBridge.Speak(text, TTSBridge.Priority.Info);
+        if (!nearVibrating) HapticsBridge.Vibrate(HapticsBridge.Notice);
+        Debug.Log($"[C 음성] {text} | 이유={pendingInfoReason}");
+        lastSpeechTime = Time.time;
         LastSpoken = text;
     }
 

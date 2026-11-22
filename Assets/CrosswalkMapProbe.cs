@@ -36,7 +36,14 @@ public class CrosswalkMapProbe : MonoBehaviour
         DontDestroyOnLoad(host);
         instance = host.AddComponent<CrosswalkMapProbe>();
         host.AddComponent<CrosswalkMapView>(); // A-25: 개발자 모드 지도 화면에 표시만
+        host.AddComponent<CrosswalkSignalGuide>(); // A-32: 측정한 신호 주기로 횡단보도 신호 안내
     }
+
+    /// <summary>A-32: 마지막으로 읽은 사용자 위치(위도·경도)와 보는 방향(북쪽 기준 시계 방향). 위치 정렬 전이면 HasUserPosition=false.</summary>
+    public static bool HasUserPosition { get; private set; }
+    public static double UserLat { get; private set; }
+    public static double UserLon { get; private set; }
+    public static float UserHeading { get; private set; }
 
     /// <summary>읽은 횡단보도 목록. Start 전에는 null.</summary>
     public IReadOnlyList<CrosswalkMap.Crossing> Crossings => crossings;
@@ -54,11 +61,13 @@ public class CrosswalkMapProbe : MonoBehaviour
     {
         if (instance == this) instance = null;
         CrosswalkNearby = null;
+        HasUserPosition = false;
     }
 
     void OnDisable()
     {
         CrosswalkNearby = null; // 지도가 비어 꺼지면 "모름" → 횡단보도 모델은 평소대로
+        HasUserPosition = false;
     }
 
     void Start()
@@ -76,13 +85,17 @@ public class CrosswalkMapProbe : MonoBehaviour
         nextCheck = now + CheckSeconds;
 
         if (anchor == null) anchor = FindFirstObjectByType<GeoAnchorController>(FindObjectsInactive.Include);
-        if (anchor == null || !anchor.IsFullyReady) { CrosswalkNearby = null; return; }
+        if (anchor == null || !anchor.IsFullyReady) { CrosswalkNearby = null; HasUserPosition = false; return; }
         if (playerLocation == null) playerLocation = anchor.PlayerTransform.GetComponent<ArcGISLocationComponent>();
-        if (playerLocation == null || playerLocation.Position == null) { CrosswalkNearby = null; return; }
+        if (playerLocation == null || playerLocation.Position == null) { CrosswalkNearby = null; HasUserPosition = false; return; }
 
         double lon = playerLocation.Position.X;
         double lat = playerLocation.Position.Y;
         float heading = HeadingOf(anchor.PlayerTransform.forward);
+        UserLat = lat;
+        UserLon = lon;
+        UserHeading = heading;
+        HasUserPosition = true;
         CrosswalkNearby = CrosswalkMap.AnyWithin(crossings, lat, lon, NearbyMeters);
 
         if (!CrosswalkMap.TryFindAhead(crossings, lat, lon, heading, MinMeters, MaxMeters, HalfAngleDegrees, out CrosswalkMap.Nearby near)) return;

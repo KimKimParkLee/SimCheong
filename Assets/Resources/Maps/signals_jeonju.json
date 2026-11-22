@@ -1,0 +1,18 @@
+{
+  "stdgCd": "5211000000",
+  "lclgvNm": "전북특별자치도 전주시",
+  "crossings": [
+    {
+      "crsrdId": "JJ-SAMPLE-1",
+      "name": "예시(측정 전, 위치·값 임의)",
+      "lat": 35.846946,
+      "lon": 127.129303,
+      "drct": "nt",
+      "measured": false,
+      "cycleSec": 120,
+      "greenSec": 7,
+      "flashSec": 20,
+      "greenStartKst": "2026-11-22 14:00:00"
+    }
+  ]
+}
