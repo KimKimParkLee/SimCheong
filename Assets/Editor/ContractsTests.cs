@@ -88,6 +88,20 @@ public class ContractsTests
         Assert.IsFalse(hazard.GroundPositionWorld.HasValue);
     }
 
+    // 11/22 깔때기 복도: 길 위/왼쪽 옆/오른쪽 옆(PathSide)은 생성자 맨 끝 선택 인자다. 안 넘기면 길 위(OnPath)라 기존 호출(가짜 위험 소스·테스트)이 그대로다.
+    [Test]
+    public void PathSideDefaultsToOnPathAndCanBeSet()
+    {
+        var onPath = new HazardEvent(1, HazardChange.Raised, HazardLevel.Imminent, HazardLevel.None, HazardEvidence.Observed,
+            HazardClearReason.None, DetectionLabels.Car, false, 4f, 0f, 0f, null, 1.0, 1.0);
+        var right = new HazardEvent(2, HazardChange.Raised, HazardLevel.Caution, HazardLevel.None, HazardEvidence.Observed,
+            HazardClearReason.None, DetectionLabels.Car, false, 6f, 10f, 3f, null, 1.0, 1.0, PathSide.Right);
+
+        Assert.AreEqual(PathSide.OnPath, onPath.PathSide);
+        Assert.AreEqual(PathSide.Right, right.PathSide);
+        Assert.AreEqual(PathSide.OnPath, default(HazardEvent).PathSide, "기본값도 길 위");
+    }
+
     [Test]
     public void DetectorRejectsRequestWhileBusyAndReportsOnce()
     {

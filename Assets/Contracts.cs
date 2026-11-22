@@ -184,6 +184,19 @@ public enum HazardClearReason
 }
 
 /// <summary>
+/// 11/22(깔때기 복도, 세 파트 합의): 대상이 걷는 길 위인지, 걷는 길 왼쪽·오른쪽 옆인지. 걷는 방향 기준이다.
+/// BearingDegrees는 폰 기준이라 폰을 돌리면 걷는 방향과 좌우가 어긋날 수 있어서 B가 걷는 방향 복도로 정해 넘긴다.
+/// OnPath: 깔때기 복도(HazardEvaluator.HallwayHalfWidthAt) 안. Left·Right: 깔때기 밖의 왼쪽·오른쪽 옆.
+/// 옆 대상은 '위험'(Imminent)이 아니라 '주의'(Caution)로 온다.
+/// </summary>
+public enum PathSide
+{
+    OnPath,
+    Left,
+    Right
+}
+
+/// <summary>
 /// 위험 대상 하나의 상태 변화. B는 판정만 하고 문구, 비프, 색, 진동은 C가 정한다.
 /// GameObject나 WorldTrack처럼 바뀌는 참조는 넣지 않는다.
 /// </summary>
@@ -214,6 +227,9 @@ public readonly struct HazardEvent
     public readonly double ObservedAtSeconds;
     public readonly double EmittedAtSeconds;
 
+    /// <summary>걷는 길 위인지, 왼쪽·오른쪽 옆인지(걷는 방향 기준). 기본은 OnPath다.</summary>
+    public readonly PathSide PathSide;
+
     public HazardEvent(
         int trackId,
         HazardChange change,
@@ -228,7 +244,8 @@ public readonly struct HazardEvent
         float? closingSpeedMetersPerSecond,
         Vector3? groundPositionWorld,
         double observedAtSeconds,
-        double emittedAtSeconds)
+        double emittedAtSeconds,
+        PathSide pathSide = PathSide.OnPath)
     {
         TrackId = trackId;
         Change = change;
@@ -244,6 +261,7 @@ public readonly struct HazardEvent
         GroundPositionWorld = groundPositionWorld;
         ObservedAtSeconds = observedAtSeconds;
         EmittedAtSeconds = emittedAtSeconds;
+        PathSide = pathSide;
     }
 }
 

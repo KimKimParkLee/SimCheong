@@ -373,6 +373,19 @@ public class HazardEvaluatorTests
         Assert.AreEqual(HazardDecision.LowTone, Evaluate(track));
     }
 
+    // 11/22 깔때기 복도 반폭: 0m 0.75 → 5m 0.8 → 8m 1.25로 이어지고 그 뒤는 1.25다. 뒤(앞 거리 음수)는 0m 값이다.
+    [TestCase(-1f, 0.75f)]
+    [TestCase(0f, 0.75f)]
+    [TestCase(2.5f, 0.775f)]
+    [TestCase(5f, 0.8f)]
+    [TestCase(6.5f, 1.025f)]
+    [TestCase(8f, 1.25f)]
+    [TestCase(15f, 1.25f)]
+    public void FunnelHalfWidthWidensWithDistance(float forward, float expected)
+    {
+        Assert.AreEqual(expected, HazardEvaluator.HallwayHalfWidthAt(forward), 0.0001f);
+    }
+
     // 11/20: 멈춘 차는 복도 ±0.9m(StoppedVehicleHalfWidth) 안일 때만 위험이다. 주차 줄 옆을 바짝 붙어 걸을 때 1m 옆 범퍼가 위험이 되지 않게 한다.
     // 사람은 그대로 복도 폭이다.
     [TestCase("car", 1.1f, HazardDecision.LowTone)]
