@@ -186,7 +186,8 @@ public enum HazardClearReason
 /// <summary>
 /// 11/22(깔때기 복도, 세 파트 합의): 대상이 걷는 길 위인지, 걷는 길 왼쪽·오른쪽 옆인지. 걷는 방향 기준이다.
 /// BearingDegrees는 폰 기준이라 폰을 돌리면 걷는 방향과 좌우가 어긋날 수 있어서 B가 걷는 방향 복도로 정해 넘긴다.
-/// OnPath: 깔때기 복도(HazardEvaluator.HallwayHalfWidthAt) 안. Left·Right: 깔때기 밖의 왼쪽·오른쪽 옆.
+/// OnPath: 깔때기 복도(HazardEvaluator.HallwayHalfWidthAt) 안, 또는 네모 복도 밖(궤적상 복도로 들어올 것 같은 주의).
+/// Left·Right: 네모 복도(앞 15m, 좌우 1.25m) 안이면서 깔때기 밖인 왼쪽·오른쪽 옆. 네모 밖 대상에는 붙지 않는다.
 /// 옆 대상은 '위험'(Imminent)이 아니라 '주의'(Caution)로 온다.
 /// </summary>
 public enum PathSide

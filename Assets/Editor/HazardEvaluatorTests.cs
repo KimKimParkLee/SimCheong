@@ -443,6 +443,18 @@ public class HazardEvaluatorTests
         Assert.AreEqual(expectedSide, pathSide);
     }
 
+    // #264 규민 리뷰: Left·Right는 네모 복도 안 + 깔때기 밖에만 붙는다. 네모 밖에서 복도 쪽으로 오는 차(궤적 주의)는 OnPath다.
+    // 그렇지 않으면 C가 네모 밖 차도 "오른쪽 옆 자동차"로 말한다.
+    [Test]
+    public void CarOutsideHallwayHeadingInIsCautionWithoutSide()
+    {
+        WorldTrack track = null;
+        for (int i = 0; i < 3; i++) track = Observe("car", new Vector3(4f - 0.7f * i, 0f, 10f - 0.7f * i)); // 마지막 (2.6, 8.6), 네모 ±2m 밖
+
+        Assert.AreEqual(HazardDecision.LowTone, EvaluateFunnel(track, false, out PathSide side));
+        Assert.AreEqual(PathSide.OnPath, side);
+    }
+
     private HazardDecision EvaluateFunnel(WorldTrack track, bool wasImminent, out PathSide side)
     {
         return HazardEvaluator.Evaluate(track, player, player.forward, HallwayLength, HallwayHalfWidth, StaticImminentDistance, wasImminent, out side);

@@ -184,7 +184,10 @@ public class SideParkedCarSimulationTests
             if (sideGuided.Count > 0) sideRuns++;
         }
         Debug.Log($"[옆 차로 다가오는 차] 안쪽 옆면 {innerSide:F1}m {speed:F0}m/s: 위험 {imminentRuns}/{Seeds}, 옆 안내 {sideRuns}/{Seeds}");
-        Assert.That(sideRuns, Is.GreaterThan(0), "옆으로 다가오는 차는 옆 안내로 알린다");
+        // 옆 안내(Left·Right)는 네모 복도(±1.25m) 안 + 깔때기 밖에만 붙는다(#264 규민 리뷰). 안쪽 옆면 1.5m 차는 바닥 지점이 네모 밖이라
+        // 옆 안내 대상이 아니다. 대신 위험도 아니어야 한다.
+        if (innerSide <= 1f) Assert.That(sideRuns, Is.GreaterThan(0), "네모 안 옆으로 다가오는 차는 옆 안내로 알린다");
+        else Assert.That(imminentRuns, Is.EqualTo(0), "네모 밖 옆 차로 차는 위험이 아니다");
     }
 
     // 8m 걷고 오른쪽으로 90° 꺾는다(반지름 1m, 약 1.2초). 꺾은 길 7m 앞에 멈춘 차가 있다. 원래 길 꺾는 곳 4m 앞에도 멈춘 차가 있다.

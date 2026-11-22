@@ -37,7 +37,8 @@ public static class HazardEvaluator
     /// 11/22 깔때기 복도. 네모 복도(앞 hallwayLength, 좌우 hallwayHalfWidth) 안에서 '위험'은 깔때기(HallwayHalfWidthAt) 안만이다.
     /// 깔때기 밖 + 네모 안은 옆(side = Left·Right)이고 위험이 아니라 주의다. C는 다가오는 옆 대상의 좌우를 한 번 말하고, 서 있는 옆 대상은 비프만 낸다.
     /// wasImminent: 지금 위험으로 알리는 중인지. 위험이 풀리는 폭만 깔때기 선에서 FunnelReleaseMargin 넓힌다(네모 선은 그대로).
-    /// side: 깔때기 안이면 OnPath, 밖이면 걷는 방향 기준 왼쪽·오른쪽. 위험이면 항상 OnPath다.
+    /// side: Left·Right는 "네모 복도 안 + 깔때기 밖"(옆)에만 붙는다(걷는 방향 기준). 깔때기 안, 네모 밖(궤적상 복도로 들어올 것 같은 주의 포함)은
+    /// OnPath다. 네모 밖에도 붙이면 C가 그것까지 "오른쪽 옆 자동차"로 말한다(#264 규민 리뷰). 위험이면 항상 OnPath다.
     /// </summary>
     public static HazardDecision Evaluate(WorldTrack track, Transform player, Vector3 hallwayForward, float hallwayLength, float hallwayHalfWidth, float staticImminentDistance,
         bool wasImminent, out PathSide side)
@@ -56,7 +57,7 @@ public static class HazardEvaluator
 
         bool inHallway = IsInHallway(track.position, player.position, hallwayForward, hallwayLength, hallwayHalfWidth);
         bool inFunnel = inHallway && IsInFunnel(track.label, track.position, player.position, hallwayForward, hallwayHalfWidth, wasImminent);
-        if (!inFunnel) side = SideOf(track.position, player.position, hallwayForward);
+        if (inHallway && !inFunnel) side = SideOf(track.position, player.position, hallwayForward);
         bool close = HorizontalDistance(track.position, player.position) <= staticImminentDistance;
 
         // 정적 물체: "깔때기 안 + 가까움" 두 조건이 곧 위험 판정. 다가오는지 따질 필요가 없다
@@ -404,6 +405,8 @@ public static class HazardEvaluator
     public const float FunnelNearHalfWidth = 0.75f;
     public const float FunnelMidHalfWidth = 0.8f;
     public const float FunnelMidDistance = 5f;
+    // 8m 뒤 반폭은 씬의 네모 복도 반폭(HazardWarningManager.hallwayHalfWidth, 씬 SceneSimCheong 값 1.25)과 같은 값이다.
+    // 씬 값을 바꾸면 이것도 같이 바꾼다(#264 성운 리뷰). 판정에서는 네모 반폭보다 넓어지지 않게 자른다(IsInFunnel).
     public const float FunnelFarHalfWidth = 1.25f;
     public const float FunnelFarDistance = 8f;
 
