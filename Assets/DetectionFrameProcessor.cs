@@ -175,7 +175,9 @@ public class DetectionFrameProcessor
             if (isStairs)
             {
                 // 걸으면 같은 계단이 새 트랙으로 다시 잡힌다. 바로 전 계단(StairsInheritRadius·StairsInheritSeconds 안)의 방향을 물려받는다.
-                if (isNew) InheritStairsDirection(track, tracker.FindRecentStairsNear(ground, StairsInheritRadius, StairsInheritSeconds, track));
+                // 단, 새 계단의 첫 관측이 발밑 아래쪽 계단이면 물려받지 않고 바로 아래쪽이다(#277 규민 리뷰: 육교처럼 위쪽 계단을 다 올라가자마자
+                // 아래쪽 계단이면 "위쪽"을 물려받아 약 1.8초 "바로 앞 위쪽 계단"이 된다. 내려가는 계단이 가장 위험하다).
+                if (isNew && !downStairsAtFeet) InheritStairsDirection(track, tracker.FindRecentStairsNear(ground, StairsInheritRadius, StairsInheritSeconds, track));
                 UpdateStairsDirection(track, stairsDirection);
             }
             // 11/23: 발밑 아래쪽 계단은 첫 관측으로 확정한다. 고정물은 두 번 봐야 확정인데, 11/22 지하도 계단은 두 번째 관측이 계단 끝 약 1m 전이었다.
