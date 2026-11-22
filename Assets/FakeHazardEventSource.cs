@@ -152,6 +152,17 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         });
     }
 
+    private void ScenarioStairsClimb()
+    {
+        // 계단 오르기 (C-43). 정면 4m 계단에 걸어서 다가가고(1.2m/s) 1m 앞에 계속 남는다(오르는 동안 다음 칸이 늘 앞에 있음).
+        // "정면 4미터 위쪽 계단" → "바로 앞 위쪽 계단" → 5초 조용(비프·진동·음성 없음) → "바로 앞 위쪽 계단" → … 처럼 5초에 한 번만 알려야 한다.
+        Add(new FakeHazard
+        {
+            label = DetectionLabels.Stairs, isStatic = true, bearing = 0f, distance = 4f, closingSpeed = 1.2f, minDistance = 1f,
+            levelRule = h => HazardLevel.Imminent, lifetime = 16f
+        });
+    }
+
     private void ClearAll()
     {
         for (int i = hazards.Count - 1; i >= 0; i--) Remove(hazards[i], HazardClearReason.Resolved);
@@ -325,6 +336,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
             ("8", "정면 횡단보도 (안내)", ScenarioCrosswalk, false),
             ("9", "정면 볼라드", ScenarioBollard, false),
             ("10", "옆에서 차가 다가옴 (옆 안내)", ScenarioSideCar, false), // 버튼 폭에 맞게 짧게. 음성은 "오른쪽 옆 자동차"
+            ("11", "계단 오르기 (5초마다 안내)", ScenarioStairsClimb, false),
             ("", "모두 해제", ClearAll, true),
         };
 

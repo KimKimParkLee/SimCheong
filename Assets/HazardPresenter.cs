@@ -26,6 +26,12 @@ using UnityEngine;
 ///     "옆"을 넣는 이유: 위험 경고도 45°를 넘으면 "오른쪽 자동차"라서 소리만으로 구분이 안 된다.
 ///     좌우를 bearing이 아니라 PathSide로 정하는 이유: bearing은 폰 기준이고, 5~8m 앞 옆 1m는 8~12°라 "정면"이 된다.
 ///     안내끼리 같은 때 기다리면 옆 안내(다가오는 대상)를 횡단보도 안내·RequestInfo보다 먼저 말한다.
+///   - 계단 5초 (C-43, 11/23 찬빈 걷기): 계단은 멈춘 고정물 + 네모 복도라 오르내리는 동안 다음 칸이 늘 1~3m 앞에 있어 계속 '위험'이고,
+///     트래커가 계단을 새 대상으로 다시 잡을 때마다 "바로 앞 계단"이 다시 나왔다(+ 빠른 비프·0.5초 진동).
+///     그래서 "바로 앞 계단"을 말하면 stairsQuietSeconds 동안 계단을 조용히 둔다(비프·진동·음성 없음, 1등·복도 주황에서도 뺀다).
+///     끝나면 계단이 아직 있으면 다시 한 번 알린다 → 오르내리는 동안 5초에 한 번. 멀리서 처음 알리는 "정면 4미터 계단"은 그대로다.
+///     말할 때 지금의 stairs(올라가는 계단)는 "위쪽 계단"이라고 한다("바로 앞 위쪽 계단"). 내려가는 계단은 찬빈이 따로 맡는다.
+///     조용한 동안에도 다른 위험(계단에서 내려오는 사람 등)은 평소처럼 알린다. 판정(B)은 그대로이고 표현만 바꾼다.
 ///
 /// 이벤트 소스는 두 칸이다 (C-14).
 ///   - Event Source: 실제 위험 경고(HazardWarningManager). 비우거나 IHazardEventSource가 아니면 씬에서 다른 소스를 찾는다.
@@ -54,6 +60,7 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float guideMaxWaitSeconds = 3f; // 다른 음성 때문에 이보다 오래 못 말하면 버린다 (늦은 안내는 위치가 틀린다)
     [SerializeField] private float sideCooldownSeconds = 8f; // 같은 쪽·같은 대상 옆 안내는 이 시간 안에 다시 말하지 않는다 (C-42, 차가 줄지어 올 때)
     [SerializeField] private float sideMinClosingSpeed = 0.5f; // 이보다 빨리 다가와야 옆 안내 (m/s). 서 있거나 멀어지는 대상은 비프만
+    [SerializeField] private float stairsQuietSeconds = 5f; // "바로 앞 계단"을 말한 뒤 계단을 이만큼 조용히 둔다 (C-43, 오르내리는 동안 계속 울리지 않게)
 
     // 트랙별 마지막 안내. 다시 안내할지(시간·거리) 판단하는 데 쓴다.
     private struct Announcement
@@ -81,6 +88,10 @@ public class HazardPresenter : MonoBehaviour
     private readonly Dictionary<string, float> lastSideSpokenTime = new Dictionary<string, float>();
     private int? pendingSideTrackId;
     private float pendingSideSince;
+
+    // 계단 5초 조용히 (C-43). 0보다 크면 이 시각까지 계단은 비프·진동·음성을 내지 않는다
+    private float stairsQuietUntil = -1f;
+    private readonly List<int> stairsIdsScratch = new List<int>(); // 조용히가 끝날 때 계단 track을 모으는 칸 (매번 새로 만들지 않게)
 
     private HazardBeeper beeper;
     private AudioSource beeperAudio;
@@ -144,6 +155,7 @@ public class HazardPresenter : MonoBehaviour
         sideAnnounced.Clear();
         lastSideSpokenTime.Clear();
         pendingSideTrackId = null;
+        stairsQuietUntil = -1f;
         StopBeeper();
         StopNearVibration();
         CurrentTop = null;
@@ -179,6 +191,7 @@ public class HazardPresenter : MonoBehaviour
 
     void Update()
     {
+        UpdateStairsQuiet();
         CurrentTop = PickTop();
 
         if (hallwayVisualizer != null)
@@ -186,6 +199,7 @@ public class HazardPresenter : MonoBehaviour
             bool anyImminent = false;
             foreach (var e in active.Values)
             {
+                if (IsQuietStairs(e)) continue; // 조용한 계단은 복도 주황에서도 뺀다 (C-43)
                 if (e.Level == HazardLevel.Imminent) { anyImminent = true; break; }
             }
             hallwayVisualizer.SetWarningState(anyImminent);
@@ -298,13 +312,48 @@ public class HazardPresenter : MonoBehaviour
 
         lastSpeechTime = Time.time;
         lastSpokenTimeByLabel[e.Label ?? ""] = Time.time;
+        bool spokeNear = distance.HasValue && distance.Value < nearDistance;
         announced[e.TrackId] = new Announcement
         {
             time = Time.time,
             distance = distance ?? float.MaxValue,
-            near = distance.HasValue && distance.Value < nearDistance
+            near = spokeNear
         };
         LastSpoken = text;
+
+        // "바로 앞 계단"을 말했으면 계단을 잠시 조용히 둔다 (C-43)
+        if (spokeNear && IsStairs(e.Label))
+        {
+            stairsQuietUntil = Time.time + stairsQuietSeconds;
+            Debug.Log($"[C 음성] 계단 {stairsQuietSeconds:F0}초 조용히 시작 | track {e.TrackId}");
+        }
+    }
+
+    public static bool IsStairs(string label)
+    {
+        return string.Equals(label, DetectionLabels.Stairs, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    // 지금 조용히 둘 계단인지 (C-43)
+    private bool IsQuietStairs(HazardEvent e)
+    {
+        return stairsQuietUntil > 0f && Time.time < stairsQuietUntil && IsStairs(e.Label);
+    }
+
+    // 조용히가 끝나면, 아직 있는 계단을 "말하지 않은 대상"으로 되돌려서 다음 Update에서 한 번 다시 알리게 한다.
+    // 계단이 그대로 1.5m 안이면 다시 "바로 앞 계단" → 또 조용히. 그래서 오르내리는 동안 5초에 한 번 알린다.
+    private void UpdateStairsQuiet()
+    {
+        if (stairsQuietUntil <= 0f || Time.time < stairsQuietUntil) return;
+        stairsQuietUntil = -1f;
+
+        stairsIdsScratch.Clear();
+        foreach (var e in active.Values)
+        {
+            if (IsStairs(e.Label)) stairsIdsScratch.Add(e.TrackId);
+        }
+        foreach (int id in stairsIdsScratch) announced.Remove(id);
+        Debug.Log($"[C 음성] 계단 조용히 끝 | 남은 계단 {stairsIdsScratch.Count}개{(stairsIdsScratch.Count > 0 ? " → 다시 한 번 알림" : "")}");
     }
 
     // 위험이 아니라 안내로 다루는 라벨. 지금은 횡단보도 하나 (C-30).
@@ -528,6 +577,7 @@ public class HazardPresenter : MonoBehaviour
         foreach (var e in active.Values)
         {
             if (e.Evidence == HazardEvidence.Stale) continue;
+            if (IsQuietStairs(e)) continue; // "바로 앞 계단" 뒤 5초는 계단 비프·진동·음성을 내지 않는다 (C-43). 다른 위험은 그대로
             if (!best.HasValue || IsMoreUrgent(e, best.Value)) best = e;
         }
         return best;
@@ -592,7 +642,9 @@ public class HazardPresenter : MonoBehaviour
             case "bicycle": case "bike": return "자전거";
             case "motorcycle": return "오토바이";
             case "bollard": return "볼라드";
-            case "stairs": return "계단";
+            // 11/23: 올라가는 계단과 내려가는 계단을 말로 구분한다. 지금 탐지되는 stairs는 올라가는 계단이라 "위쪽 계단"
+            // ("정면 4미터 위쪽 계단", "바로 앞 위쪽 계단"). 내려가는 계단("아래쪽 계단")은 찬빈이 따로 맡는다
+            case "stairs": return "위쪽 계단";
             case "kickboard": return "킥보드";
             case "pillar": return "기둥";
             case "hole": return "구멍";
