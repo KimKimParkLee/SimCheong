@@ -13,7 +13,8 @@ using UnityEngine.InputSystem;
 ///   - 오른쪽 아래 정확히 3번: 음성 길게 ↔ 짧게 (UserModes.ShortVoice)
 ///   - 오른쪽 위 정확히 5번: 개발자 모드 켜기/끄기. 폰 앱 폴더에 c_dev_unlock 파일이 있을 때만 (에디터는 항상)
 ///   - 왼쪽 아래 정확히 3번: 시연 화면 켜기/끄기 (A-33, DemoSplitView: 위 절반 실제 카메라 + 아래 절반 3D, 시연 영상 찍을 때)
-///   - 그 밖의 횟수(4번, 6번 이상), 다른 모서리를 섞은 터치, 모서리 밖 터치는 무시한다.
+///   - 그 밖의 횟수(4번, 6번 이상), 다른 모서리를 섞은 터치는 무시한다. 모서리 밖 터치는 세지 않고 지나간다(센 횟수는 남는다).
+///   - 모서리 칸은 화면 짧은 변의 30%(Flip5 약 2cm), 탭 사이는 0.7초까지 이어서 센다 (C-40, 찬빈 Flip5 손가락 확인).
 /// 끝난 뒤에 세는 이유: 바로 세면 5번 누르는 도중 3번째에 다른 동작이 먼저 실행된다.
 /// 개발자 모드를 잠금 파일로 막는 이유: 실제 사용자가 실수로 켜면 가짜 위험 버튼이 눌려 가짜 경고가 날 수 있다.
 /// 바뀔 때마다 음성으로 알린다 - 화면을 못 보는 사용자가 무엇이 바뀌었는지 알아야 한다.
@@ -29,8 +30,10 @@ public class DevModeToggle : MonoBehaviour
     [SerializeField] private GameObject[] devOnlyObjects; // 개발자 모드에서만 보일 오브젝트들
     [SerializeField] private int tapsToToggle = 5; // 개발자 모드 (오른쪽 위)
     [SerializeField] private int modeTaps = 3; // 시각장애인·일반 모드 (왼쪽 위), 음성 길이 (오른쪽 아래), 시연 화면 (왼쪽 아래)
-    [SerializeField] private float tapGapSeconds = 0.5f; // 탭 사이가 이보다 길면 한 묶음이 끝난 것으로 보고 횟수를 센다
-    [SerializeField] private float cornerSizeRatio = 0.15f; // 화면 짧은 변 대비 구석 영역 크기
+    [SerializeField] private float tapGapSeconds = 0.7f; // 탭 사이가 이보다 길면 한 묶음이 끝난 것으로 보고 횟수를 센다 (C-40: 손가락은 0.5초면 자주 끊김)
+    // 화면 짧은 변 대비 구석 영역 크기. C-40: 15%(Flip5 약 1cm)는 손가락으로 맞히기 어려워 30%(약 2cm)로.
+    // 예전 이름(cornerSizeRatio)은 씬에 0.15로 저장돼 있어 새 기본값을 덮으므로 이름을 바꿨다 (씬 파일을 고치지 않으려고)
+    [SerializeField] private float cornerAreaRatio = 0.3f;
     [SerializeField] private bool defaultOnInEditor = true;
 
     public const string DevUnlockFileName = "c_dev_unlock"; // 폰 앱 폴더(Application.persistentDataPath)에 이 파일이 있어야 개발자 모드를 켤 수 있다
@@ -69,12 +72,14 @@ public class DevModeToggle : MonoBehaviour
 
         if (!TryGetPressPosition(out Vector2 pos)) return;
         Corner corner = CornerOf(pos);
+        // 모서리 밖 탭은 그냥 무시한다. 센 횟수도, 마지막 탭 시각도 그대로 (C-40: 손가락이 칸 밖에 한 번 닿아도 이어서 센다)
+        if (corner == Corner.None) return;
         if (tapCount > 0 && corner != tapCorner)
         {
-            // 다른 곳을 누르면 그 묶음은 버린다 (모서리를 섞은 터치는 무시)
+            // 다른 모서리를 누르면 그 묶음은 버리고 새 모서리부터 다시 센다 (모서리를 섞은 터치는 무시)
+            Debug.Log($"[DevModeToggle] {tapCorner} {tapCount}번 세던 중 {corner}를 눌러서 처음부터 다시 셈");
             tapCount = 0;
         }
-        if (corner == Corner.None) return;
 
         tapCorner = corner;
         tapCount++;
@@ -192,7 +197,7 @@ public class DevModeToggle : MonoBehaviour
     private Corner CornerOf(Vector2 pos)
     {
         Rect safe = Screen.safeArea;
-        float size = Mathf.Min(Screen.width, Screen.height) * cornerSizeRatio;
+        float size = Mathf.Min(Screen.width, Screen.height) * cornerAreaRatio;
         bool left = pos.x <= safe.xMin + size;
         bool right = pos.x >= safe.xMax - size;
         bool top = pos.y >= safe.yMax - size;
