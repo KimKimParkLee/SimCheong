@@ -630,7 +630,7 @@ public class WorldTracker
 
     public const float CloseCarRange = 6f; // 바닥 광선 거리(m)
     public const float CloseCarKeepRadius = 3f;
-    // 기본은 꺼 둔다. 폰에서는 HazardWarningManager가 b_car_keep 스위치 파일이 있으면 켠다(걷기에서 확인용).
+    // 여기 기본은 꺼 둔다(테스트·시뮬레이션 기준). 앱에서는 11/23부터 HazardWarningManager가 기본으로 켜고, b_car_keep_off 파일이 있으면 끈다.
     public static bool KeepCloseCars = false;
 
     private static bool IsUncutBox(Rect box)
