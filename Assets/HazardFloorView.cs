@@ -149,7 +149,6 @@ public class HazardFloorView : MonoBehaviour
     private readonly List<int> toRemove = new List<int>();
     private readonly Dictionary<object, Stack<GameObject>> modelPool = new Dictionary<object, Stack<GameObject>>();
     private readonly Dictionary<object, Vector4> modelFootprints = new Dictionary<object, Vector4>(); // C-37: 모델 종류별 바닥 크기 (한 번만 잰다)
-    private int activeModels;
 
     // A-31: 모형을 투명하게 할 때 잠깐 바꿔 끼우는 재질. 불투명 재질마다 같은 색의 투명 재질을 하나씩 만들어 둔다.
     private const string FadeTemplatePath = "Materials/HazardModelFadeMat";
@@ -731,7 +730,7 @@ public class HazardFloorView : MonoBehaviour
         if (marker.model == null && !marker.modelTried)
         {
             marker.modelTried = true;
-            if (activeModels < maxModels) TakeModel(marker, label);
+            if (HasModelSlot(CountModels(), maxModels)) TakeModel(marker, label);
         }
         if (marker.model == null) return;
 
@@ -943,8 +942,20 @@ public class HazardFloorView : MonoBehaviour
         marker.pose = model.GetComponent<HazardPersonPose>();
         marker.modelHeight = (factory ? HazardModelFactory.HeightOf(label)
                            : entry != null ? entry.height : isPerson ? MannequinHeight : BuiltInBollardHeight) * modelSizeScale; // 라벨이 줄어든 머리 위에 오게
-        activeModels++;
     }
+
+    // 11/23: 지금 모형이 붙어 있는 마커 수. 예전에는 따로 센 수(activeModels)를 썼는데, 11/22 정리(07d5730)에서 빼는 줄이
+    // 윗줄 주석 끝에 붙어 지워졌다. 그래서 모형을 6개 만든 뒤로는 새 위험에 모형 없이 원만 떴다(11/23 Buddy3 걷기 "중반부터 모형이 안 보임").
+    // 따로 세지 않고 마커에서 바로 세면 어긋날 일이 없다. 마커는 많아야 수십 개다.
+    private int CountModels()
+    {
+        int n = 0;
+        foreach (var m in markers.Values) if (m.model != null) n++;
+        return n;
+    }
+
+    /// <summary>모형을 하나 더 세울 수 있는지. 지금 세운 수가 상한보다 적을 때만.</summary>
+    public static bool HasModelSlot(int modelsNow, int maxModels) => modelsNow < maxModels;
 
     private void ReleaseModel(Marker marker)
     {
@@ -961,7 +972,7 @@ public class HazardFloorView : MonoBehaviour
         marker.model = null;
         marker.modelKey = null;
         marker.pose = null;
-        marker.heading = null; // 다시 붙일 때 사용자 쪽부터 새로 시작        activeModels--;
+        marker.heading = null; // 다시 붙일 때 사용자 쪽부터 새로 시작
     }
 
     // 프리팹을 바닥 기준점(pivot) 아래에 놓는다. 모델 바닥 가운데가 pivot에 오고, 높이가 entry.height가 되게 크기를 맞춘다.
