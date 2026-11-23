@@ -29,6 +29,14 @@ public class HazardPresenterSideTests
         Assert.IsFalse(HazardPresenter.IsSideApproach(Make(HazardLevel.Caution, PathSide.Right, evidence: HazardEvidence.Lost), 0.5f), "안 보이면 늦은 안내라 안 말함");
     }
 
+    // C-45: 기준 2.0m/s. 11/23 걷기에서 0.6~1.4m/s 옆 안내는 주차 차 흔들림이었다
+    [Test]
+    public void ParkedCarJitterIsBelowSideThreshold()
+    {
+        Assert.IsFalse(HazardPresenter.IsSideApproach(Make(HazardLevel.Caution, PathSide.Left, closing: 1.4f), 2.0f));
+        Assert.IsTrue(HazardPresenter.IsSideApproach(Make(HazardLevel.Caution, PathSide.Left, closing: 2.3f), 2.0f));
+    }
+
     [Test]
     public void SidePhraseUsesPathSideNotBearing()
     {
