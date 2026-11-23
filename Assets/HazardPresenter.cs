@@ -23,6 +23,8 @@ using UnityEngine;
 ///   - 옆 안내 (C-42, 11/22 깔때기 복도): 깔때기 밖·예전 네모 안이면 B가 '주의' + PathSide(Left/Right, 걷는 방향 기준)로 보낸다.
 ///     그중 움직이며 다가오는 것만 "오른쪽 옆 자동차"처럼 거리 없이 한 번 말한다. 진동은 없고 위험 음성을 끊지 않는다(Info).
 ///     서 있는 차·옆 볼라드는 비프만 낸다(주차 줄을 지날 때 계속 말하지 않게). 같은 쪽·같은 대상은 sideCooldownSeconds 안에 다시 말하지 않는다.
+///     C-45(11/23 걷기: 옆 안내 10번이 거의 다 주차 차): 다가옴 2.0m/s 이상이고, 같은 대상이 sideConfirmSeconds 넘게
+///     새 관측 2번 이상에서 연속으로 만족해야 말한다. 흔들림(0.6~1.4m/s)과 한 번 튄 위치(2~17m/s)를 거른다.
 ///     "옆"을 넣는 이유: 위험 경고도 45°를 넘으면 "오른쪽 자동차"라서 소리만으로 구분이 안 된다.
 ///     좌우를 bearing이 아니라 PathSide로 정하는 이유: bearing은 폰 기준이고, 5~8m 앞 옆 1m는 8~12°라 "정면"이 된다.
 ///     안내끼리 같은 때 기다리면 옆 안내(다가오는 대상)를 횡단보도 안내·RequestInfo보다 먼저 말한다.
@@ -61,7 +63,12 @@ public class HazardPresenter : MonoBehaviour
     [SerializeField] private float guideCooldownSeconds = 30f; // 횡단보도 안내를 말한 뒤 이 시간 안에는 다시 말하지 않는다 (track이 끊겼다 다시 생겨도)
     [SerializeField] private float guideMaxWaitSeconds = 3f; // 다른 음성 때문에 이보다 오래 못 말하면 버린다 (늦은 안내는 위치가 틀린다)
     [SerializeField] private float sideCooldownSeconds = 8f; // 같은 쪽·같은 대상 옆 안내는 이 시간 안에 다시 말하지 않는다 (C-42, 차가 줄지어 올 때)
-    [SerializeField] private float sideMinClosingSpeed = 0.5f; // 이보다 빨리 다가와야 옆 안내 (m/s). 서 있거나 멀어지는 대상은 비프만
+    // 이보다 빨리 다가와야 옆 안내 (m/s). 서 있거나 멀어지는 대상은 비프만.
+    // C-45: 0.5 → 2.0. 11/23 걷기에서 0.6~1.4m/s 옆 안내는 주차 차 위치 흔들림이었다(다가옴은 물체 속도라 사용자 걸음은 안 들어간다)
+    [SerializeField] private float sideMinClosingSpeed = 2.0f;
+    // C-45: 같은 대상이 이 시간 넘게 연속으로(갱신 2번 이상) 옆에서 다가와야 말한다. 11/23 걷기에서 2.3~17m/s로 찍힌 옆 안내도
+    // 주차 차였다(상자가 잘려 트랙 위치가 한 번 튄 값). 한 번 튄 값은 다음 갱신에서 이어지지 않는다
+    [SerializeField] private float sideConfirmSeconds = 0.4f;
     [SerializeField] private float stairsQuietSeconds = 5f; // "바로 앞 계단"을 말한 뒤 계단을 이만큼 조용히 둔다 (C-43, 오르내리는 동안 계속 울리지 않게)
 
     // 트랙별 마지막 안내. 다시 안내할지(시간·거리) 판단하는 데 쓴다.
@@ -91,6 +98,10 @@ public class HazardPresenter : MonoBehaviour
     private readonly Dictionary<string, float> lastSideSpokenTime = new Dictionary<string, float>();
     private int? pendingSideTrackId;
     private float pendingSideSince;
+    // C-45: 옆 안내 조건을 처음 만족한 시각과 그때의 관측 시각. B는 0.2초마다 같은 관측 값을 다시 보내기도 해서,
+    // 시간만 재지 않고 관측 시각(ObservedAtSeconds)이 새로 바뀐 관측(= 다른 탐지)에서도 조건을 만족해야 연속으로 본다
+    private struct SideCandidate { public float since; public double observedAt; }
+    private readonly Dictionary<int, SideCandidate> sideCandidateSince = new Dictionary<int, SideCandidate>();
 
     // 계단 5초 조용히 (C-43). 0보다 크면 이 시각까지 계단은 비프·진동·음성을 내지 않는다
     // C-44: 방향마다 따로 둔다([Unknown, Up, Down]). 위쪽 계단이 조용한 중에 아래쪽 계단을 알려도 위쪽은 계속 조용하다
@@ -158,6 +169,7 @@ public class HazardPresenter : MonoBehaviour
         pendingInfo = null;
         sideAnnounced.Clear();
         lastSideSpokenTime.Clear();
+        sideCandidateSince.Clear();
         pendingSideTrackId = null;
         for (int i = 0; i < stairsQuietUntil.Length; i++) stairsQuietUntil[i] = -1f;
         StopBeeper();
@@ -178,6 +190,7 @@ public class HazardPresenter : MonoBehaviour
             active.Remove(e.TrackId);
             announced.Remove(e.TrackId);
             sideAnnounced.Remove(e.TrackId);
+            sideCandidateSince.Remove(e.TrackId);
             if (pendingSideTrackId == e.TrackId)
             {
                 pendingSideTrackId = null;
@@ -523,10 +536,24 @@ public class HazardPresenter : MonoBehaviour
     }
 
     // 옆 안내 후보를 하나 기다리게 둔다. 한 대상에 한 번. 이미 위험으로 말한 대상은 빼고, 기다리는 것보다 가까우면 바꾼다.
+    // C-45: 같은 대상이 sideConfirmSeconds 넘게 연속으로 조건을 만족해야 후보가 된다. 중간에 한 번이라도 빠지면 처음부터 다시 잰다.
     private void ConsiderSide(HazardEvent e)
     {
-        if (!IsSideApproach(e, sideMinClosingSpeed)) return;
+        if (!IsSideApproach(e, sideMinClosingSpeed))
+        {
+            if (sideCandidateSince.Remove(e.TrackId) && !sideAnnounced.Contains(e.TrackId) && !announced.ContainsKey(e.TrackId)
+                && pendingSideTrackId != e.TrackId) // 이미 기다리는 중이면 TryAnnounceSide가 따로 남긴다
+                Debug.Log($"[C 음성] (안 함) 옆 안내 | track {e.TrackId} | 이유={sideConfirmSeconds:F1}초 연속 안 됨");
+            return;
+        }
         if (sideAnnounced.Contains(e.TrackId) || announced.ContainsKey(e.TrackId)) return;
+        if (!sideCandidateSince.TryGetValue(e.TrackId, out SideCandidate first))
+        {
+            // 처음 본 갱신. 다음 관측까지 이어지는지 본다
+            sideCandidateSince[e.TrackId] = new SideCandidate { since = Time.time, observedAt = e.ObservedAtSeconds };
+            return;
+        }
+        if (Time.time - first.since < sideConfirmSeconds || e.ObservedAtSeconds <= first.observedAt) return;
         if (pendingSideTrackId.HasValue && pendingSideTrackId.Value != e.TrackId
             && active.TryGetValue(pendingSideTrackId.Value, out HazardEvent waiting)
             && (waiting.DistanceMeters ?? float.MaxValue) <= (e.DistanceMeters ?? float.MaxValue)) return;

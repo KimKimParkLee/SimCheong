@@ -146,6 +146,7 @@ public class FakeHazardEventSource : MonoBehaviour, IHazardEventSource
         // 오른쪽 옆에서 다가오는 차 (C-42 옆 안내). 깔때기 밖·네모 안이라 B처럼 '주의' + PathSide.Right로 보낸다.
         // 각도는 10°라 폰 방향 기준이면 "정면"이 되지만, PathSide로 "오른쪽 옆 자동차"라고 한 번만 말해야 한다. 진동은 없다.
         // 8초 안에 다시 누르면 같은 옆 안내라 "(안 함)" 로그만 남는다.
+        // C-45: 2.5m/s로 다가와 기준(2.0m/s)을 넘고, 0.4초 넘게 연속이어야 해서 누르고 약 0.4초 뒤에 말한다.
         Add(new FakeHazard
         {
             label = DetectionLabels.Car, bearing = 10f, distance = 9f, closingSpeed = 2.5f, minDistance = 4f,
