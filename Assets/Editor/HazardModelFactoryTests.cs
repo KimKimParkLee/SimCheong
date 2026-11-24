@@ -152,6 +152,51 @@ public class HazardModelFactoryTests
         }
     }
 
+    // 11/23: 모형을 돌려주면(ReleaseModel) 상한 자리가 다시 비어야 한다. 11/22 정리 때 세는 수를 빼는 줄이 주석에 붙어 지워져서,
+    // 모형 6개를 만든 뒤로는 새 위험에 원만 떴다(Buddy3 걷기 "중반부터 모형이 안 보임").
+    [Test]
+    public void ReleasedModels_FreeTheirSlots()
+    {
+        var go = new GameObject("floor");
+        var models = new System.Collections.Generic.List<GameObject>();
+        try
+        {
+            var view = go.AddComponent<HazardFloorView>();
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var markers = (System.Collections.IDictionary)typeof(HazardFloorView).GetField("markers", flags).GetValue(view);
+            System.Type markerType = typeof(HazardFloorView).GetNestedType("Marker", System.Reflection.BindingFlags.NonPublic);
+            var release = typeof(HazardFloorView).GetMethod("ReleaseModel", flags);
+            var count = typeof(HazardFloorView).GetMethod("CountModels", flags);
+
+            const int max = 6;
+            var all = new System.Collections.Generic.List<object>();
+            for (int i = 0; i < max; i++)
+            {
+                object marker = System.Activator.CreateInstance(markerType);
+                var model = new GameObject("model" + i);
+                models.Add(model);
+                markerType.GetField("model").SetValue(marker, model);
+                markerType.GetField("modelKey").SetValue(marker, "factory_car");
+                markers[i] = marker;
+                all.Add(marker);
+            }
+            Assert.That((int)count.Invoke(view, null), Is.EqualTo(max));
+            Assert.That(HazardFloorView.HasModelSlot((int)count.Invoke(view, null), max), Is.False, "6개면 꽉 참");
+
+            for (int round = 0; round < 3; round++) // 여러 번 돌려줘도 계속 빈다
+            {
+                release.Invoke(view, new[] { all[round] });
+                Assert.That((int)count.Invoke(view, null), Is.EqualTo(max - 1 - round));
+                Assert.That(HazardFloorView.HasModelSlot((int)count.Invoke(view, null), max), Is.True, "돌려준 만큼 다시 세울 수 있다");
+            }
+        }
+        finally
+        {
+            foreach (var m in models) if (m != null) Object.DestroyImmediate(m);
+            Object.DestroyImmediate(go);
+        }
+    }
+
     [Test]
     public void LabelScale_GrowsWithDistance_WithinLimits()
     {
