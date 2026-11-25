@@ -7,9 +7,9 @@ public class SignalApiTests
 {
     private const string Date = "Wed, 25 Nov 2026 13:53:08 GMT"; // 한국 시간 22:53:08
 
-    private static SignalFeed.Intersection At(string state, string remaining, string totDt = "20261125225308", string drct = "nt")
+    private static SignalFeed.Intersection At(string state, string remaining, string totDt = "20261125225308", string drct = "nt", string region = "5211000000")
     {
-        string json = "{\"body\":{\"items\":{\"item\":[{\"crsrdId\":\"10\",\"lclgvNm\":\"시험시\",\"totDt\":\"" + totDt + "\",\"" + drct + "PdsgSttsNm\":\"" + state + "\",\"" + drct + "PdsgRmndCs\":\"" + remaining + "\"}]}}}";
+        string json = "{\"body\":{\"items\":{\"item\":[{\"stdgCd\":\"" + region + "\",\"crsrdId\":\"10\",\"lclgvNm\":\"시험시\",\"totDt\":\"" + totDt + "\",\"" + drct + "PdsgSttsNm\":\"" + state + "\",\"" + drct + "PdsgRmndCs\":\"" + remaining + "\"}]}}}";
         return SignalFeed.Parse(json)[0];
     }
 
@@ -64,6 +64,25 @@ public class SignalApiTests
         Assert.That(SignalApi.Extract(At("protected-Movement-Allowed", "20000"), "et", Date).State, Is.EqualTo(unknown), "다른 방향");
         Assert.That(SignalApi.Extract(null, "nt", Date).State, Is.EqualTo(unknown));
         Assert.That(SignalApi.Extract(At("stop-And-Remain", ""), "nt", Date).State, Is.EqualTo(VirtualSignal.PedState.Red), "빨간불은 남은 시간을 몰라도 말한다");
+    }
+
+    // 11/25 23:36:02 서울 교차로 2691 실제 응답(줄임): 서울은 1/10초이고 36001은 "모름"이다
+    [Test]
+    public void Seoul_UsesTenths_And36001IsUnknown()
+    {
+        const string seoul = "1100000000";
+        Assert.That(SignalFeed.SecondsOf("283", seoul), Is.EqualTo(28.3f).Within(1e-4f), "1/10초");
+        Assert.That(SignalFeed.SecondsOf("36001", seoul), Is.EqualTo(-1f), "J2735 TimeMark 모름");
+        Assert.That(SignalFeed.SecondsOf("37000", "3100000000"), Is.EqualTo(37f).Within(1e-4f), "울산은 1/1000초");
+        Assert.That(SignalFeed.SecondsOf("37000", "2800000000"), Is.EqualTo(-1f), "단위를 모르는 지자체는 남은 시간을 쓰지 않는다");
+        Assert.That(SignalFeed.SecondsOf("37000", null), Is.EqualTo(-1f));
+
+        var green = At("permissive-Movement-Allowed", "36001", drct: "wt", region: seoul);
+        Assert.That(SignalApi.Extract(green, "wt", Date).State, Is.EqualTo(VirtualSignal.PedState.Unknown), "남은 시간을 모르는 초록불을 36초라고 읽지 않는다");
+        var red = At("stop-And-Remain", "283", drct: "et", region: seoul);
+        Assert.That(SignalApi.Extract(red, "et", Date).RemainingSeconds, Is.EqualTo(28.3f).Within(0.01f));
+        var other = At("protected-Movement-Allowed", "20000", region: "2800000000");
+        Assert.That(SignalApi.Extract(other, "nt", Date).State, Is.EqualTo(VirtualSignal.PedState.Unknown), "단위를 모르는 지자체의 초록불은 말하지 않는다");
     }
 
     [Test]
