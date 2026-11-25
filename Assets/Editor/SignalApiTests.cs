@@ -46,7 +46,9 @@ public class SignalApiTests
     {
         var s = SignalApi.Extract(At("protected-Movement-Allowed", "20000", "20261125225306"), "nt", Date);
         Assert.That(s.State, Is.EqualTo(VirtualSignal.PedState.Green));
-        Assert.That(s.RemainingSeconds, Is.EqualTo(18f).Within(0.01f), "2초 전에 모은 값이면 2초 뺀다");
+        Assert.That(s.RemainingSeconds, Is.EqualTo(17f).Within(0.01f), "2초 전에 모은 값이면 2초, 시각 반올림만큼 1초 더 뺀다");
+        var red = SignalApi.Extract(At("stop-And-Remain", "20000", "20261125225306"), "nt", Date);
+        Assert.That(red.RemainingSeconds, Is.EqualTo(18f).Within(0.01f), "빨간불은 2초만 뺀다(더 빼면 초록불이 일찍 온다고 말한다)");
     }
 
     [Test]
@@ -66,12 +68,12 @@ public class SignalApiTests
         Assert.That(SignalApi.Extract(At("stop-And-Remain", ""), "nt", Date).State, Is.EqualTo(VirtualSignal.PedState.Red), "빨간불은 남은 시간을 몰라도 말한다");
     }
 
-    // 11/25 23:36:02 서울 교차로 2691 실제 응답(줄임): 서울은 1/10초이고 36001은 "모름"이다
+    // 11/25 23:36:02 서울 교차로 2691 실제 응답(줄임). 남은 시간인지 끝나는 시각인지 확인 전이라 남은 시간을 쓰지 않는다
     [Test]
-    public void Seoul_UsesTenths_And36001IsUnknown()
+    public void Seoul_RemainingTimeIsUnknown_UntilVerified()
     {
         const string seoul = "1100000000";
-        Assert.That(SignalFeed.SecondsOf("283", seoul), Is.EqualTo(28.3f).Within(1e-4f), "1/10초");
+        Assert.That(SignalFeed.SecondsOf("283", seoul), Is.EqualTo(-1f), "확인 전에는 모름");
         Assert.That(SignalFeed.SecondsOf("36001", seoul), Is.EqualTo(-1f), "J2735 TimeMark 모름");
         Assert.That(SignalFeed.SecondsOf("37000", "3100000000"), Is.EqualTo(37f).Within(1e-4f), "울산은 1/1000초");
         Assert.That(SignalFeed.SecondsOf("37000", "2800000000"), Is.EqualTo(-1f), "단위를 모르는 지자체는 남은 시간을 쓰지 않는다");
@@ -80,7 +82,10 @@ public class SignalApiTests
         var green = At("permissive-Movement-Allowed", "36001", drct: "wt", region: seoul);
         Assert.That(SignalApi.Extract(green, "wt", Date).State, Is.EqualTo(VirtualSignal.PedState.Unknown), "남은 시간을 모르는 초록불을 36초라고 읽지 않는다");
         var red = At("stop-And-Remain", "283", drct: "et", region: seoul);
-        Assert.That(SignalApi.Extract(red, "et", Date).RemainingSeconds, Is.EqualTo(28.3f).Within(0.01f));
+        Assert.That(SignalApi.Extract(red, "et", Date).State, Is.EqualTo(VirtualSignal.PedState.Red), "빨간불은 색만 말한다");
+        Assert.That(SignalApi.Extract(red, "et", Date).RemainingSeconds, Is.LessThan(0f));
+        var seoulGreen = At("permissive-Movement-Allowed", "283", drct: "wt", region: seoul);
+        Assert.That(SignalApi.Extract(seoulGreen, "wt", Date).State, Is.EqualTo(VirtualSignal.PedState.Unknown), "서울 초록불은 확인 전에는 말하지 않는다");
         var other = At("protected-Movement-Allowed", "20000", region: "2800000000");
         Assert.That(SignalApi.Extract(other, "nt", Date).State, Is.EqualTo(VirtualSignal.PedState.Unknown), "단위를 모르는 지자체의 초록불은 말하지 않는다");
     }

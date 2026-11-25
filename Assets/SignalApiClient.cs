@@ -25,6 +25,7 @@ public class SignalApiClient : MonoBehaviour
     private int failures;
     private bool busy;
     private int rowIndex = -1; // 이 교차로가 몇 번째 줄인지(0부터). 모르면 -1
+    private int rescans; // 줄이 밀려 이어서 다시 찾은 횟수. 하루 호출 수를 넘지 않게 간격을 늘린다
     private SignalApi.Reading reading;
     private string lastProblem;
 
@@ -61,6 +62,7 @@ public class SignalApiClient : MonoBehaviour
             if (!sameRow) rowIndex = -1;
             nextPoll = 0f;
             failures = 0;
+            rescans = 0;
         }
         lastWatch = now;
         return SignalApi.SignalAt(reading, now);
@@ -68,7 +70,8 @@ public class SignalApiClient : MonoBehaviour
 
     void OnDisable()
     {
-        busy = false; // 끄면 코루틴이 멈춘다
+        StopAllCoroutines(); // 컴포넌트만 끄면 코루틴은 저절로 멈추지 않는다
+        busy = false;
         reading = default;
     }
 
@@ -87,6 +90,7 @@ public class SignalApiClient : MonoBehaviour
         SignalFeed.Intersection found = null;
         string dateHeader = null, problem = null;
         float askedAt = 0f;
+        bool rowMoved = false;
 
         if (rowIndex >= 0)
         {
@@ -100,7 +104,7 @@ public class SignalApiClient : MonoBehaviour
                 {
                     List<SignalFeed.Intersection> list = SignalFeed.Parse(req.downloadHandler.text);
                     if (list.Count == 1 && list[0].Id == wantedId) { found = list[0]; dateHeader = req.GetResponseHeader("Date"); }
-                    else rowIndex = -1;
+                    else { rowIndex = -1; rowMoved = true; }
                 }
             }
         }
@@ -134,11 +138,12 @@ public class SignalApiClient : MonoBehaviour
             if (problem == null)
             {
                 failures = 0;
-                nextPoll = now + config.pollSeconds;
+                rescans = rowMoved ? rescans + 1 : 0;
+                nextPoll = now + Mathf.Max(config.pollSeconds, SignalApi.BackoffSeconds(rescans));
                 // 보낸 때를 받은 때로 친다. 오가는 시간만큼 초록불 남은 초를 적게 잡아서 안전하다
                 reading = new SignalApi.Reading { Signal = SignalApi.Extract(found, wantedDirection, dateHeader), ReceivedAt = askedAt };
                 // 남은 시간이 다 되면 다음 색을 짐작하지 않고 바로 다시 묻는다
-                if (reading.Signal.State != VirtualSignal.PedState.Unknown && reading.Signal.RemainingSeconds >= 0f)
+                if (rescans == 0 && reading.Signal.State != VirtualSignal.PedState.Unknown && reading.Signal.RemainingSeconds >= 0f)
                     nextPoll = Mathf.Min(nextPoll, Mathf.Max(now + 0.5f, askedAt + reading.Signal.RemainingSeconds + 0.3f));
                 if (reading.Signal.State == VirtualSignal.PedState.Unknown) problem = $"교차로 {wantedId} {wantedDirection} 방향 보행 신호를 쓸 수 없음(없음·오래됨·남은 시간 모름)";
             }

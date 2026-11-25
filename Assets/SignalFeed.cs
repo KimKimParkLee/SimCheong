@@ -87,18 +87,14 @@ public static class SignalFeed
 
     /// <summary>
     /// A-36: 지자체마다 남은 시간 단위가 다르다(11/25 실제 응답).
-    ///   - 서울(11…): 1/10초. SAE J2735 TimeMark라서 36000 이상(36001)은 "모름"이다.
+    ///   - 서울(11…): 모름으로 둔다. 1/10초로 보이지만(36001 = J2735 TimeMark 모름) 1초에 10씩 줄어드는 것을 아직 확인하지 못했다.
+    ///     TimeMark는 원래 "그 시간 안에서 끝나는 시각"이라, 그것이면 3초 남은 초록불을 30초라고 말할 수 있다(찬빈 리뷰, #285).
     ///   - 울산(31…), 우리 가상 서버(전주 52…): 1/1000초. 255초 이상은 "모름"이다.
     ///   - 그 밖: 단위를 모르므로 남은 시간을 모르는 것으로 본다(-1). 36001을 36초로 읽으면 모르는 초록불을 "36초 남음"이라고 말하게 된다.
     /// </summary>
     public static float SecondsOf(string raw, string region)
     {
         if (string.IsNullOrEmpty(region)) return -1f;
-        if (region.StartsWith("11", StringComparison.Ordinal))
-        {
-            if (!float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float t)) return -1f;
-            return t < 0f || t >= 36000f ? -1f : t / 10f;
-        }
         if (region.StartsWith("31", StringComparison.Ordinal) || region.StartsWith("52", StringComparison.Ordinal)) return SecondsOf(raw);
         return -1f;
     }

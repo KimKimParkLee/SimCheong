@@ -59,6 +59,8 @@ public static class SignalApi
 {
     /// <summary>모은 지 이보다 오래된 값은 버린다(서버 시각 기준).</summary>
     public const float MaxAgeSeconds = 5f;
+    /// <summary>totDt와 Date가 1초 단위라 나이를 최대 1초 적게 셀 수 있다. 초록불·깜빡임 남은 시간에서 이만큼 더 뺀다.</summary>
+    public const float RoundingSeconds = 1f;
     /// <summary>받은 뒤 이보다 오래 다음 응답이 없으면 버린다.</summary>
     public const float MaxHoldSeconds = 5f;
     /// <summary>교차로를 처음 찾을 때 한 번에 받는 줄 수(한 줄 약 2KB).</summary>
@@ -125,6 +127,7 @@ public static class SignalApi
         if (s.RemainingSeconds < 0f)
             return s.State == VirtualSignal.PedState.Red ? s : unknown; // 빨간불은 남은 시간을 몰라도 "빨간불"이라고 말할 수 있다
         s.RemainingSeconds -= Mathf.Max(0f, (float)age);
+        if (s.State != VirtualSignal.PedState.Red) s.RemainingSeconds -= RoundingSeconds;
         return s.RemainingSeconds > 0f ? s : unknown;
     }
 
