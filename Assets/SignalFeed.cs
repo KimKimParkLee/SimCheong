@@ -40,6 +40,8 @@ public static class SignalFeed
     {
         public string Id;
         public string Region;
+        /// <summary>신호를 모은 시각(totDt, 한국 시간 "yyyyMMddHHmmss"). 없으면 빈 문자열.</summary>
+        public string CollectedAt;
         public readonly Dictionary<string, VirtualSignal.PedSignal> Pedestrian = new Dictionary<string, VirtualSignal.PedSignal>();
     }
 
@@ -54,7 +56,7 @@ public static class SignalFeed
         foreach (Item it in r.body.items.item)
         {
             if (it == null) continue;
-            var x = new Intersection { Id = it.crsrdId, Region = it.lclgvNm };
+            var x = new Intersection { Id = it.crsrdId, Region = it.lclgvNm, CollectedAt = it.totDt };
             Add(x, "nt", it.ntPdsgSttsNm, it.ntPdsgRmndCs);
             Add(x, "et", it.etPdsgSttsNm, it.etPdsgRmndCs);
             Add(x, "st", it.stPdsgSttsNm, it.stPdsgRmndCs);
