@@ -52,6 +52,11 @@ public static class VirtualSignal
         public float greenSec;       // 초록불 고정(초)
         public float flashSec;       // 초록불 깜빡임(초)
         public string greenStartKst; // 초록불이 켜진 한 시각, "yyyy-MM-dd HH:mm:ss" (한국 시간)
+
+        // A-36: 실시간 신호 API에서 받는 횡단보도
+        public string source;        // "api"면 주기로 계산하지 않고 SignalApiClient가 받은 값을 쓴다. 비면 주기로 계산(A-32)
+        public bool verified;        // source=api일 때: API의 이 방향(drct)이 이 횡단보도가 맞는지 현장에서 확인했는지. false면 색을 말하지 않는다
+        public string stdgCd;        // source=api일 때: 지자체 코드. 비면 Plan.stdgCd
     }
 
     private static readonly TimeSpan Kst = TimeSpan.FromHours(9);
@@ -83,6 +88,23 @@ public static class VirtualSignal
             && c.greenSec + c.flashSec < c.cycleSec && TryGreenStartUtc(c, out _);
     }
 
+    public const string ApiSource = "api";
+
+    /// <summary>A-36: 실시간 신호 API에서 받는 횡단보도인지.</summary>
+    public static bool IsApi(Crossing c) => c != null && c.source == ApiSource;
+
+    /// <summary>
+    /// 신호 색을 말해도 되는 횡단보도인지. 주기로 계산하는 것은 현장에서 잰 값(measured)이어야 하고,
+    /// API에서 받는 것은 API의 방향이 이 횡단보도가 맞는지 현장에서 확인한 것(verified)이어야 한다.
+    /// 방향을 잘못 알면 옆 횡단보도의 초록불을 말하게 되기 때문이다.
+    /// </summary>
+    public static bool IsUsable(Crossing c)
+    {
+        if (c == null) return false;
+        if (IsApi(c)) return c.verified && !string.IsNullOrEmpty(c.crsrdId) && System.Array.IndexOf(SignalFeed.Directions, c.drct) >= 0;
+        return c.measured && IsValid(c);
+    }
+
     /// <summary>utcNow 시각의 보행 신호. 값이 틀리면 Unknown.</summary>
     public static PedSignal StateAt(Crossing c, DateTime utcNow)
     {
@@ -97,7 +119,7 @@ public static class VirtualSignal
     }
 
     /// <summary>
-    /// 사용자 근처(maxMeters 안)에서 보는 방향 ±halfAngle 안에 있거나, 아주 가까운(nearMeters 안) 측정된 횡단보도 중 가장 가까운 것.
+    /// 사용자 근처(maxMeters 안)에서 보는 방향 ±halfAngle 안에 있거나, 아주 가까운(nearMeters 안) 쓸 수 있는(IsUsable) 횡단보도 중 가장 가까운 것.
     /// GPS가 6~12m 틀릴 수 있어서 아주 가까우면 방향은 안 본다.
     /// </summary>
     public static Crossing FindNearest(Plan plan, double lat, double lon, float heading, float maxMeters, float nearMeters, float halfAngle)
@@ -107,7 +129,7 @@ public static class VirtualSignal
         float bestMeters = float.MaxValue;
         foreach (Crossing c in plan.crossings)
         {
-            if (c == null || !c.measured || !IsValid(c)) continue;
+            if (!IsUsable(c)) continue;
             CrosswalkMap.Offset(lat, lon, c.lat, c.lon, out float meters, out float bearing);
             if (meters > maxMeters) continue;
             if (meters > nearMeters && Mathf.Abs(Mathf.DeltaAngle(heading, bearing)) > halfAngle) continue;
@@ -183,5 +205,16 @@ public static class VirtualSignal
         if (secondsSinceSpoken < 0f || secondsSinceSpoken > maxSinceSpoken) return false;
         if (previous != PedState.Red) return false;
         return GreenStartedPhrase(now, brief: true) != null;
+    }
+
+    /// <summary>
+    /// A-36: "바로 전 신호"로 기억할 값. API에서 받을 때는 빨간불이 0초가 된 뒤 다음 응답이 올 때까지 잠깐 Unknown이 된다.
+    /// 그 사이 빨간불이었다는 것을 잊으면 초록불로 바뀐 것을 알리지 못하므로, holdSeconds 안의 Unknown은 앞의 값을 그대로 둔다.
+    /// 다른 횡단보도로 바뀌면 바로 새 값을 쓴다.
+    /// </summary>
+    public static PedState NextPrevious(string previousId, PedState previous, string currentId, PedState current, float unknownSeconds, float holdSeconds)
+    {
+        if (currentId == previousId && current == PedState.Unknown && unknownSeconds <= holdSeconds) return previous;
+        return current;
     }
 }

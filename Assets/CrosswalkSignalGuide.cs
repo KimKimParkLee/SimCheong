@@ -36,7 +36,13 @@ public class CrosswalkSignalGuide : MonoBehaviour
     private string lastLogKey;
     private string previousId;
     private VirtualSignal.PedState previousState;
+    private float unknownSince = -1f;
+    private SignalApiClient api;
     private HazardPresenter presenter;
+    // A-36: API 응답을 기다리는 잠깐(Unknown) 동안 앞의 빨간불을 기억하는 시간
+    private const float UnknownHoldSeconds = 5f;
+    // A-36: 앱 폴더에 이 파일이 있으면 앱에 든 계획 대신 쓴다. 현장에서 잰 값을 다시 빌드하지 않고 넣어 볼 때, 시험할 때 쓴다.
+    public const string PlanOverrideFileName = "a_signals.json";
 
     /// <summary>
     /// 횡단보도 안내에 붙일 신호 말. 받은 횡단보도를 기억해 두었다가, 초록불로 바뀌면 한 번 더 알린다.
@@ -54,12 +60,33 @@ public class CrosswalkSignalGuide : MonoBehaviour
 
     void Start()
     {
+        plan = LoadPlan();
+        int measured = 0, viaApi = 0;
+        foreach (var c in plan.crossings)
+        {
+            if (!VirtualSignal.IsUsable(c)) continue;
+            if (VirtualSignal.IsApi(c)) viaApi++; else measured++;
+        }
+        Debug.Log($"[A 신호] 가상 신호 횡단보도 {plan.crossings.Length}개 읽음, 측정값 {measured}개, 실시간 API {viaApi}개");
+        if (viaApi > 0) api = SignalApiClient.Create(gameObject);
+        if (measured == 0 && viaApi == 0) enabled = false; // 쓸 수 있는 횡단보도가 없으면 아무 말도 붙이지 않는다
+    }
+
+    private static VirtualSignal.Plan LoadPlan()
+    {
+        try
+        {
+            string path = System.IO.Path.Combine(Application.persistentDataPath, PlanOverrideFileName);
+            if (System.IO.File.Exists(path))
+            {
+                VirtualSignal.Plan own = VirtualSignal.Parse(System.IO.File.ReadAllText(path));
+                Debug.Log($"[A 신호] 앱 폴더의 {PlanOverrideFileName}을 씀 (앱에 든 계획 대신)");
+                return own;
+            }
+        }
+        catch (System.Exception e) { Debug.LogWarning($"[A 신호] {PlanOverrideFileName} 읽기 실패: {e.Message}"); }
         var asset = Resources.Load<TextAsset>(ResourcePath);
-        plan = VirtualSignal.Parse(asset != null ? asset.text : null);
-        int measured = 0;
-        foreach (var c in plan.crossings) if (c != null && c.measured && VirtualSignal.IsValid(c)) measured++;
-        Debug.Log($"[A 신호] 가상 신호 횡단보도 {plan.crossings.Length}개 읽음, 측정값 {measured}개");
-        if (measured == 0) enabled = false; // 잰 횡단보도가 없으면 아무 말도 붙이지 않는다
+        return VirtualSignal.Parse(asset != null ? asset.text : null);
     }
 
     void OnDisable()
@@ -81,7 +108,14 @@ public class CrosswalkSignalGuide : MonoBehaviour
         VirtualSignal.Crossing c = VirtualSignal.FindNearest(plan, lat, lon, CrosswalkMapProbe.UserHeading, MaxMeters, NearMeters, HalfAngle);
         if (c == null) { Set(null, 0f, default); return; }
         CrosswalkMap.Offset(lat, lon, c.lat, c.lon, out float meters, out _);
-        VirtualSignal.PedSignal s = VirtualSignal.StateAt(c, System.DateTime.UtcNow);
+        VirtualSignal.PedSignal s;
+        if (VirtualSignal.IsApi(c))
+        {
+            // A-36: API에서 받는 횡단보도는 받은 값만 쓴다. 못 받으면 Unknown(말하지 않음)이고 주기 계산으로 대신하지 않는다.
+            string region = string.IsNullOrEmpty(c.stdgCd) ? plan.stdgCd : c.stdgCd;
+            s = api != null ? api.Watch(region, c.crsrdId, c.drct, now) : new VirtualSignal.PedSignal { State = VirtualSignal.PedState.Unknown, RemainingSeconds = -1f };
+        }
+        else s = VirtualSignal.StateAt(c, System.DateTime.UtcNow);
         Set(c, meters, s);
     }
 
@@ -90,8 +124,12 @@ public class CrosswalkSignalGuide : MonoBehaviour
         string id = c?.crsrdId;
         if (VirtualSignal.ShouldAnnounceGreen(previousId, previousState, id, s, spokenId, Time.realtimeSinceStartup - spokenTime, GreenAlertWindowSeconds))
             AnnounceGreen(c, s);
+        VirtualSignal.PedState state = c == null ? VirtualSignal.PedState.Unknown : s.State;
+        if (state != VirtualSignal.PedState.Unknown) unknownSince = -1f;
+        else if (unknownSince < 0f) unknownSince = Time.realtimeSinceStartup;
+        float unknownSeconds = unknownSince < 0f ? 0f : Time.realtimeSinceStartup - unknownSince;
+        previousState = VirtualSignal.NextPrevious(previousId, previousState, id, state, unknownSeconds, UnknownHoldSeconds);
         previousId = id;
-        previousState = c == null ? VirtualSignal.PedState.Unknown : s.State;
 
         currentId = id;
         CurrentPhrase = c == null ? null : VirtualSignal.Phrase(s);
@@ -101,7 +139,7 @@ public class CrosswalkSignalGuide : MonoBehaviour
         if (key == lastLogKey) return;
         lastLogKey = key;
         if (c == null) return;
-        Debug.Log($"[A 신호] {c.name} 앞 {meters:F0}m {CurrentPhrase ?? s.State.ToString()} (가상, 측정값)");
+        Debug.Log($"[A 신호] {c.name} 앞 {meters:F0}m {CurrentPhrase ?? s.State.ToString()} ({(VirtualSignal.IsApi(c) ? "실시간 API" : "가상, 측정값")})");
     }
 
     private void AnnounceGreen(VirtualSignal.Crossing c, VirtualSignal.PedSignal s)

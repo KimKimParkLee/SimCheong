@@ -7,9 +7,9 @@ using UnityEngine;
 /// 가상 신호 서버(tools/signal/virtual_signal_server.py)도 같은 모양으로 준다.
 ///
 /// - 값은 모두 문자열이고 빈 문자열("")이면 그 방향에 신호가 없다.
-/// - 남은 시간: 명세에는 "센티초"라고 쓰여 있지만, 11/21 울산 실제 응답을 6초 간격으로 두 번 받아 보니
+/// - 남은 시간 단위는 지자체마다 다르다(SecondsOf(raw, region)). 울산: 명세에는 "센티초"라고 쓰여 있지만, 11/21 울산 실제 응답을 6초 간격으로 두 번 받아 보니
 ///   1초에 1000씩 줄었다(8000 → 2000). 그래서 1/1000초로 읽는다.
-/// - 255초 이상(255000, 명세 예시의 36001 등)은 "모름"으로 본다. 11/21 울산 교차로 10이 잠깐 모든 방향 255000이었다
+/// - 울산은 255초 이상(255000)을 "모름"으로 본다. 11/21 울산 교차로 10이 잠깐 모든 방향 255000이었다
 ///   (1바이트 최댓값 255를 "모름"으로 쓰는 것으로 보인다).
 /// - 상태 이름은 SAE J2735: "...Movement-Allowed"는 초록, "stop-..."는 빨강, "...clearance"는 깜빡임.
 /// </summary>
@@ -40,6 +40,8 @@ public static class SignalFeed
     {
         public string Id;
         public string Region;
+        /// <summary>신호를 모은 시각(totDt, 한국 시간 "yyyyMMddHHmmss"). 없으면 빈 문자열.</summary>
+        public string CollectedAt;
         public readonly Dictionary<string, VirtualSignal.PedSignal> Pedestrian = new Dictionary<string, VirtualSignal.PedSignal>();
     }
 
@@ -54,24 +56,24 @@ public static class SignalFeed
         foreach (Item it in r.body.items.item)
         {
             if (it == null) continue;
-            var x = new Intersection { Id = it.crsrdId, Region = it.lclgvNm };
-            Add(x, "nt", it.ntPdsgSttsNm, it.ntPdsgRmndCs);
-            Add(x, "et", it.etPdsgSttsNm, it.etPdsgRmndCs);
-            Add(x, "st", it.stPdsgSttsNm, it.stPdsgRmndCs);
-            Add(x, "wt", it.wtPdsgSttsNm, it.wtPdsgRmndCs);
-            Add(x, "ne", it.nePdsgSttsNm, it.nePdsgRmndCs);
-            Add(x, "se", it.sePdsgSttsNm, it.sePdsgRmndCs);
-            Add(x, "sw", it.swPdsgSttsNm, it.swPdsgRmndCs);
-            Add(x, "nw", it.nwPdsgSttsNm, it.nwPdsgRmndCs);
+            var x = new Intersection { Id = it.crsrdId, Region = it.lclgvNm, CollectedAt = it.totDt };
+            Add(x, "nt", it.ntPdsgSttsNm, it.ntPdsgRmndCs, it.stdgCd);
+            Add(x, "et", it.etPdsgSttsNm, it.etPdsgRmndCs, it.stdgCd);
+            Add(x, "st", it.stPdsgSttsNm, it.stPdsgRmndCs, it.stdgCd);
+            Add(x, "wt", it.wtPdsgSttsNm, it.wtPdsgRmndCs, it.stdgCd);
+            Add(x, "ne", it.nePdsgSttsNm, it.nePdsgRmndCs, it.stdgCd);
+            Add(x, "se", it.sePdsgSttsNm, it.sePdsgRmndCs, it.stdgCd);
+            Add(x, "sw", it.swPdsgSttsNm, it.swPdsgRmndCs, it.stdgCd);
+            Add(x, "nw", it.nwPdsgSttsNm, it.nwPdsgRmndCs, it.stdgCd);
             list.Add(x);
         }
         return list;
     }
 
-    private static void Add(Intersection x, string drct, string state, string remaining)
+    private static void Add(Intersection x, string drct, string state, string remaining, string region)
     {
         if (string.IsNullOrEmpty(state)) return;
-        x.Pedestrian[drct] = new VirtualSignal.PedSignal { State = StateOf(state), RemainingSeconds = SecondsOf(remaining) };
+        x.Pedestrian[drct] = new VirtualSignal.PedSignal { State = StateOf(state), RemainingSeconds = SecondsOf(remaining, region) };
     }
 
     public static VirtualSignal.PedState StateOf(string name)
@@ -81,6 +83,20 @@ public static class SignalFeed
         if (name.IndexOf("Movement-Allowed", StringComparison.OrdinalIgnoreCase) >= 0) return VirtualSignal.PedState.Green;
         if (name.StartsWith("stop", StringComparison.OrdinalIgnoreCase)) return VirtualSignal.PedState.Red;
         return VirtualSignal.PedState.Unknown;
+    }
+
+    /// <summary>
+    /// A-36: 지자체마다 남은 시간 단위가 다르다(11/25 실제 응답).
+    ///   - 서울(11…): 모름으로 둔다. 1/10초로 보이지만(36001 = J2735 TimeMark 모름) 1초에 10씩 줄어드는 것을 아직 확인하지 못했다.
+    ///     TimeMark는 원래 "그 시간 안에서 끝나는 시각"이라, 그것이면 3초 남은 초록불을 30초라고 말할 수 있다(찬빈 리뷰, #285).
+    ///   - 울산(31…), 우리 가상 서버(전주 52…): 1/1000초. 255초 이상은 "모름"이다.
+    ///   - 그 밖: 단위를 모르므로 남은 시간을 모르는 것으로 본다(-1). 36001을 36초로 읽으면 모르는 초록불을 "36초 남음"이라고 말하게 된다.
+    /// </summary>
+    public static float SecondsOf(string raw, string region)
+    {
+        if (string.IsNullOrEmpty(region)) return -1f;
+        if (region.StartsWith("31", StringComparison.Ordinal) || region.StartsWith("52", StringComparison.Ordinal)) return SecondsOf(raw);
+        return -1f;
     }
 
     /// <summary>남은 시간 문자열(1/1000초)을 초로. 비었거나 255초 이상이면 -1(모름).</summary>
