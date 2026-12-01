@@ -14,10 +14,12 @@ using System.Collections.Generic;
 /// 그 이후로는 AR 카메라의 실시간 이동(Delta)을 그 기준점 기준 위경도 이동으로 변환해
 /// GeoPlayer(ArcGISLocationComponent)를 계속 갱신하는 컨트롤러.
 ///
-/// 핵심 원칙: GPS/나침반은 "최초 1회, 최대한 정확하게" 정렬하는 데만 쓰고,
-/// 그 이후의 이동/회전은 전적으로 AR 센서(arTracker)에 맡긴다. GPS를 매 프레임
-/// 신뢰하지 않는 이유는, 도심 환경에서 GPS/나침반이 AR 센서보다 훨씬 불안정하기 때문.
-/// (gps는 보정이 후에 꼭 필요합니다. google VPS등 활용 권장.)
+/// 핵심 원칙: GPS/나침반은 "최초 1회, 최대한 정확하게" 정렬하는 데 쓰고,
+/// 그 이후의 이동/회전은 AR 센서(arTracker)에 맡긴다. GPS를 매 프레임
+/// 그대로 믿지 않는 이유는, 도심 환경에서 GPS/나침반이 AR 센서보다 훨씬 불안정하기 때문.
+/// 11/24: 대신 걷는 동안 1초마다 GPS로 위치 오차를 천천히 고친다(GpsFollow).
+/// 11/25: 좋은 GPS가 연달아 25m 넘게 같은 쪽으로 어긋나면 기준점을 한 번에 옮기고(GpsFollow Snapped),
+/// 걸은 길의 GPS 방향과 AR 방향이 크게 다르면 방향도 고친다(HeadingFollow). 11/24 걷기에서 나침반이 약 170° 틀려 보정이 0번이었다.
 /// </summary>
 public class GeoAnchorController : MonoBehaviour
 {
@@ -87,10 +89,45 @@ public class GeoAnchorController : MonoBehaviour
     private double extentCenterEast;  // 시작점 기준 범위 중심(m, 동쪽 +)
     private double extentCenterNorth; // 시작점 기준 범위 중심(m, 북쪽 +)
     private Vector3 arStartPosition; // tracking 기준 좌표(외부 트래커는 기존 world 좌표). 기준점과 현재 위치의 좌표계를 통일한다.
+    // 11/25: 걷는 동안 방향을 고칠 때(RotateHeading) 그 순간 위치(시작점 기준 동·북 m)를 여기 두고 arStartPosition을 그 순간 AR 위치로 옮긴다.
+    // 그래서 방향을 고쳐도 지금 위치는 그대로고, 그 뒤 이동만 새 방향으로 간다.
+    private Vector2 mappedBase;
     private double startLon, startLat;
     private float yawOffsetDegrees; // AR 좌표계 yaw와 실제 나침반 방향 사이의 고정 오프셋
     private bool anchored = false;
     private (double lon, double lat, double heading)? gpsFix; // 비어 있으면 아직 GPS를 못 잡았다
+
+    // 11/24: 걷는 동안 1초마다 GPS로 기준점 오차를 조금씩 고친다(GpsFollow). 이 파일이 있으면 예전처럼 시작 때 한 번만 쓴다.
+    public const string GpsFollowOffSwitchFileName = "b_gps_follow_off";
+    public const float GpsFollowIntervalSeconds = 1f;
+    private const float GpsFollowLogIntervalSeconds = 5f;
+    private readonly GpsFollow gpsFollow = new GpsFollow();
+    private bool followGps = true;
+    private float nextGpsFollowTime;
+    private float nextGpsFollowLogTime;
+    private double lastGpsFixTimestamp = double.NaN;
+    private int gpsApplied, gpsDeadband, gpsStale, gpsTooFar, gpsInaccurate, gpsSnapped;
+    private float inaccurateMin = float.PositiveInfinity, inaccurateMax; // 5초간 버린 GPS의 정확도 범위(m)
+    private int headingRejected;
+    private Vector2 lastGpsError;
+    private float lastGpsAccuracy;
+    private readonly HeadingFollow headingFollow = new HeadingFollow();
+
+    /// <summary>
+    /// 11/24: GPS 보정으로 사용자를 월드에서 delta(수평 m)만큼 옮겼다. 추적 중인 물체·걷는 방향 기록도 같이 옮겨야
+    /// 사용자와 물체 사이 거리·속도가 그대로다(OnDeviceDetector → WorldTracker.Shift, HazardWarningManager → WalkingDirection.Shift).
+    /// </summary>
+    public event System.Action<Vector3> WorldShifted;
+
+    /// <summary>
+    /// 11/25: 방향을 고쳐 사용자 위치(pivot, 월드)를 중심으로 세상을 degrees만큼(위에서 봐서 시계 방향 +) 돌렸다.
+    /// 추적 중인 물체·걷는 방향 기록도 같이 돌려야 사용자 기준 거리·방향이 그대로다
+    /// (OnDeviceDetector → WorldTracker.Rotate, HazardWarningManager → WalkingDirection.Rotate).
+    /// </summary>
+    public event System.Action<Vector3, float> WorldRotated;
+
+    /// <summary>지금 GPS 보정량(동·북 m). 로그·테스트용.</summary>
+    public Vector2 GpsOffset => gpsFollow.Offset;
 
     public bool IsAnchored => anchored;
     public Transform PlayerTransform => playerLocation.transform;
@@ -144,6 +181,12 @@ public class GeoAnchorController : MonoBehaviour
         yield return new WaitUntil(() => PermissionGate.IsGranted);
 
         preAnchorPhase = AppPhase.LocatingGps;
+
+        try { followGps = !System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, GpsFollowOffSwitchFileName)); }
+        catch (System.Exception) { followGps = true; }
+        Debug.Log(followGps
+            ? $"[B GPS] 걷는 동안 {GpsFollowIntervalSeconds:F0}초마다 GPS로 기준점 보정(최대 {GpsFollow.MaxRate:F1}m/s)"
+            : $"[B GPS] 보정 꺼짐(스위치 {GpsFollowOffSwitchFileName}): 시작 때 한 번만 GPS 사용");
 
         // 실제 사용자에게는 저장된 좌표로 안내하지 않는다 (C-1 Q8). 사용자는 다른 곳 기준으로 경고가 나오는 걸 알 수 없다.
         // GPS를 잡을 때까지 다시 시도하고, 그동안 AnchorPhase로 실패를 알린다.
@@ -346,10 +389,11 @@ public class GeoAnchorController : MonoBehaviour
         if (headingRecalculated) return;
 
         // 사용자가 안 걷는 경우를 대비한 안전장치: 일정 시간 지나면 포기하고 나침반 값으로 진행
+        // 11/25: 안내는 시작하되, 걷는 동안 HeadingFollow가 걸은 길의 GPS 방향으로 다시 확인한다.
         if (Time.time - headingWaitStartTime > headingWaitMaxSeconds)
         {
             headingRecalculated = true;
-            Debug.LogWarning("[GeoAnchor] 방향 재확정 타임아웃 - 나침반 값으로 진행");
+            Debug.LogWarning("[GeoAnchor] 방향 재확정 타임아웃 - 나침반 값으로 진행(걷는 동안 GPS로 다시 확인)");
             return;
         }
 
@@ -396,7 +440,7 @@ public class GeoAnchorController : MonoBehaviour
         float gpsHeadingDeg = Mathf.Atan2(gpsMovedVec.x, gpsMovedVec.y) * Mathf.Rad2Deg;
         float correction = Mathf.DeltaAngle(arHeadingDeg, gpsHeadingDeg);
 
-        yawOffsetDegrees += correction;
+        RotateHeading(correction);
         headingRecalculated = true;
 
         Debug.Log($"[GeoAnchor] 이동 기반 방향 재확정 완료: 보정량={correction:F1}도, 새 yawOffset={yawOffsetDegrees:F1}");
@@ -418,16 +462,21 @@ public class GeoAnchorController : MonoBehaviour
         double metersPerDegreeLon = MetersPerDegreeLat * System.Math.Cos(startLat * System.Math.PI / 180.0);
         if (System.Math.Abs(metersPerDegreeLon) < 0.0001) return;
 
-        double newLon = startLon + (worldDelta.x / metersPerDegreeLon);
-        double newLat = startLat + (worldDelta.z / MetersPerDegreeLat);
+        FollowGps(worldDelta, metersPerDegreeLon);
+
+        // 시작점 기준 사용자 위치(m) = AR 이동 + GPS 보정
+        double east = worldDelta.x + gpsFollow.Offset.x;
+        double north = worldDelta.z + gpsFollow.Offset.y;
+        double newLon = startLon + (east / metersPerDegreeLon);
+        double newLat = startLat + (north / MetersPerDegreeLat);
         if (double.IsNaN(newLon) || double.IsNaN(newLat)) return;
 
         playerLocation.Position = new ArcGISPoint(newLon, newLat, StepEyeHeight(Time.unscaledDeltaTime), ArcGISSpatialReference.WGS84());
 
-        if (ShouldRecenterExtent(worldDelta.x - extentCenterEast, worldDelta.z - extentCenterNorth, extentRadiusMeters))
+        if (ShouldRecenterExtent(east - extentCenterEast, north - extentCenterNorth, extentRadiusMeters))
         {
-            SetExtentCenter(newLon, newLat, worldDelta.x, worldDelta.z);
-            Debug.Log($"[GeoAnchor] 지도 범위 중심을 사용자 위치로 옮김: 시작점에서 동 {worldDelta.x:F0}m·북 {worldDelta.z:F0}m (반경 {extentRadiusMeters:F0}m)");
+            SetExtentCenter(newLon, newLat, east, north);
+            Debug.Log($"[GeoAnchor] 지도 범위 중심을 사용자 위치로 옮김: 시작점에서 동 {east:F0}m·북 {north:F0}m (반경 {extentRadiusMeters:F0}m)");
         }
 
         // ArcGIS의 pitch 표현 방식(0=바닥, 90=수평)에 맞추기 위해 변환
@@ -435,6 +484,102 @@ public class GeoAnchorController : MonoBehaviour
         float rawPitch = currentRotation.eulerAngles.x;
         float signedPitch = rawPitch > 180f ? rawPitch - 360f : rawPitch;
         playerLocation.Rotation = new ArcGISRotation(currentRotation.eulerAngles.y, 90f - signedPitch, 0);
+    }
+
+    // 11/24: AR 위치를 기록하고, 1초마다 GPS를 하나 반영하고, 보정을 한 프레임만큼 옮긴다(GpsFollow).
+    // 방향 재확정(TryRecalculateHeadingFromMovement)은 시작점 GPS와 AR 이동을 비교하므로 끝난 뒤에만 고친다.
+    private void FollowGps(Vector3 worldDelta, double metersPerDegreeLon)
+    {
+        double unixNow = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+        gpsFollow.RecordPosition(unixNow, new Vector2(worldDelta.x, worldDelta.z));
+        if (!followGps || !useGps || IsUsingFallbackLocation || !headingRecalculated) return;
+
+        float now = Time.realtimeSinceStartup;
+        if (now >= nextGpsFollowTime)
+        {
+            nextGpsFollowTime = now + GpsFollowIntervalSeconds;
+            ReadGpsForFollow(unixNow, metersPerDegreeLon);
+        }
+
+        Vector2 moved = gpsFollow.Step(Time.unscaledDeltaTime);
+        if (moved != Vector2.zero) WorldShifted?.Invoke(new Vector3(moved.x, 0f, moved.y));
+
+        if (now >= nextGpsFollowLogTime)
+        {
+            nextGpsFollowLogTime = now + GpsFollowLogIntervalSeconds;
+            string inaccurateRange = gpsInaccurate > 0 ? $"({inaccurateMin:F0}~{inaccurateMax:F0}m)" : "";
+            string heading = headingFollow.LastEstimate.HasValue ? $"{headingFollow.LastEstimate.Value:F0}°" : "없음";
+            Debug.Log($"[B GPS] 보정 동 {gpsFollow.Offset.x:F1}·북 {gpsFollow.Offset.y:F1}m(목표 동 {gpsFollow.Target.x:F1}·북 {gpsFollow.Target.y:F1}m) | " +
+                      $"마지막 차이 {lastGpsError.magnitude:F1}m(동 {lastGpsError.x:F1}·북 {lastGpsError.y:F1}) 정확도 {lastGpsAccuracy:F1}m | " +
+                      $"5초간 반영 {gpsApplied}·작음 {gpsDeadband}·늦음 {gpsStale}·튐 {gpsTooFar}·옮김 {gpsSnapped}·부정확 {gpsInaccurate}{inaccurateRange} | " +
+                      $"방향 추정 {headingFollow.EstimateCount}개 최근 {heading}·버림 {headingRejected} yaw {yawOffsetDegrees:F1}");
+            gpsApplied = gpsDeadband = gpsStale = gpsTooFar = gpsInaccurate = gpsSnapped = headingRejected = 0;
+            inaccurateMin = float.PositiveInfinity;
+            inaccurateMax = 0f;
+        }
+    }
+
+    // 11/25: 방향(yaw)을 degrees만큼 고친다. 지금 위치(mappedBase)는 그대로 두고 그 뒤 이동만 새 방향으로 가게,
+    // 이 순간의 AR 위치를 새 기준(arStartPosition)으로 잡는다. 트랙·걷는 방향 기록은 사용자 위치 중심으로 같이 돌린다(WorldRotated).
+    private void RotateHeading(float degrees)
+    {
+        if (Mathf.Approximately(degrees, 0f)) return;
+        Vector3 here = GetMappedArDisplacement();
+        mappedBase = new Vector2(here.x, here.z);
+        arStartPosition = GetArTrackingPosition();
+        yawOffsetDegrees += degrees;
+        if (playerLocation != null) WorldRotated?.Invoke(playerLocation.transform.position, degrees);
+    }
+
+    private void ReadGpsForFollow(double unixNow, double metersPerDegreeLon)
+    {
+        if (Input.location.status != LocationServiceStatus.Running) return;
+#if !UNITY_EDITOR
+        if (ARSession.state != ARSessionState.SessionTracking) return; // AR 위치가 튀는 중에는 비교하지 않는다
+#endif
+        LocationInfo data = Input.location.lastData;
+        if (data.timestamp == lastGpsFixTimestamp) return; // 새 GPS가 아직 안 왔다
+        lastGpsFixTimestamp = data.timestamp;
+        if (data.horizontalAccuracy <= 0f || data.horizontalAccuracy > maxAcceptableHorizontalAccuracy)
+        {
+            gpsInaccurate++;
+            if (data.horizontalAccuracy > 0f)
+            {
+                inaccurateMin = Mathf.Min(inaccurateMin, data.horizontalAccuracy);
+                inaccurateMax = Mathf.Max(inaccurateMax, data.horizontalAccuracy);
+            }
+            return;
+        }
+
+        Vector2 gps = new Vector2(
+            (float)((data.longitude - startLon) * metersPerDegreeLon),
+            (float)((data.latitude - startLat) * MetersPerDegreeLat));
+        lastGpsAccuracy = data.horizontalAccuracy;
+        switch (gpsFollow.AddReading(unixNow, data.timestamp, gps, data.horizontalAccuracy, out lastGpsError))
+        {
+            case GpsFollow.Result.Applied: gpsApplied++; break;
+            case GpsFollow.Result.InDeadband: gpsDeadband++; break;
+            case GpsFollow.Result.Stale: gpsStale++; break;
+            case GpsFollow.Result.TooFar: gpsTooFar++; break;
+            case GpsFollow.Result.Snapped:
+                gpsSnapped++;
+                Debug.LogWarning($"[B GPS] 기준점을 GPS로 옮김: 동 {lastGpsError.x:F1}·북 {lastGpsError.y:F1}m 정확도 {data.horizontalAccuracy:F1}m " +
+                                 $"(GPS가 연달아 {GpsFollow.MaxErrorMeters:F0}m 넘게 같은 쪽으로 어긋남)");
+                break;
+        }
+
+        // 걸은 길의 GPS 방향과 AR 방향 비교(HeadingFollow). AR 위치는 보정 전 값이라 위의 보정·옮김과 상관없다.
+        if (!gpsFollow.TryGetPositionAt(data.timestamp, out Vector2 arAtFix)) return;
+        switch (headingFollow.AddFix(data.timestamp, gps, arAtFix, data.horizontalAccuracy, out float correction))
+        {
+            case HeadingFollow.Result.Rejected: headingRejected++; break;
+            case HeadingFollow.Result.Apply:
+                float before = yawOffsetDegrees;
+                RotateHeading(correction);
+                Debug.LogWarning($"[B GPS 방향] 걸은 길의 GPS 방향과 AR 방향이 {correction:F0}° 달라 방향을 고침: yaw {before:F1} → {yawOffsetDegrees:F1} " +
+                                 $"(GPS {HeadingFollow.MinGpsBaseline:F0}m 넘게 걸은 구간 {HeadingFollow.RequiredEstimates}개가 {HeadingFollow.AgreeDegrees:F0}° 안에서 같음)");
+                break;
+        }
     }
 
     // GeoPlayer 높이를 한 프레임만큼 폰 높이 쪽으로 옮기고 돌려준다(#180).
@@ -505,7 +650,7 @@ public class GeoAnchorController : MonoBehaviour
 
     private Vector3 GetMappedArDisplacement()
     {
-        return Quaternion.Euler(0f, yawOffsetDegrees, 0f) * (GetArTrackingPosition() - arStartPosition);
+        return new Vector3(mappedBase.x, 0f, mappedBase.y) + Quaternion.Euler(0f, yawOffsetDegrees, 0f) * (GetArTrackingPosition() - arStartPosition);
     }
 
     private Quaternion GetMappedArRotation()

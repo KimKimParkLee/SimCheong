@@ -141,6 +141,75 @@ public class WorldTracker
     // 관측 위치가 미세하게 흔들려도 같은 물체로 계속 인식되어야 해서 더 넓게 잡는다.
     private const float staticGating = 1.5f;
 
+    /// <summary>
+    /// 11/24: 모든 트랙과 그 기록, 화면 오브젝트를 수평으로 delta만큼 옮긴다. GPS 보정으로 사용자를 옮길 때 같이 불러서
+    /// 사용자와 물체 사이 거리·속도를 그대로 둔다(GeoAnchorController.WorldShifted). 속도는 차이라 바꾸지 않는다.
+    /// </summary>
+    public void Shift(Vector3 delta)
+    {
+        delta.y = 0f;
+        if (delta == Vector3.zero) return;
+        foreach (WorldTrack t in tracks)
+        {
+            t.position += delta;
+            t.lastMeasuredPosition += delta;
+            t.contradictedAt += delta;
+            t.stillAnchor += delta;
+            if (t.parkedSpot.HasValue) t.parkedSpot = t.parkedSpot.Value + delta;
+            ShiftAll(t.recentPositions, delta);
+            ShiftAll(t.positionHistory, delta);
+            ShiftAll(t.measuredHistory, delta);
+            if (t.instance != null) t.instance.transform.position += delta;
+            if (t.labelObj != null) t.labelObj.transform.position += delta;
+        }
+    }
+
+    private static void ShiftAll(List<Vector3> list, Vector3 delta)
+    {
+        for (int i = 0; i < list.Count; i++) list[i] += delta;
+    }
+
+    /// <summary>
+    /// 11/25: 모든 트랙과 그 기록, 화면 오브젝트를 pivot(사용자 위치)을 중심으로 수평으로 degrees만큼(위에서 봐서 시계 방향 +) 돌린다.
+    /// 걷는 동안 방향(yaw)을 고칠 때 같이 불러서 사용자 기준 물체의 거리·방향·속도를 그대로 둔다(GeoAnchorController.WorldRotated).
+    /// 속도는 방향이 있으므로 같이 돌린다. 높이는 그대로다.
+    /// </summary>
+    public void Rotate(Vector3 pivot, float degrees)
+    {
+        if (Mathf.Approximately(degrees, 0f)) return;
+        Quaternion turn = Quaternion.Euler(0f, degrees, 0f);
+        pivot.y = 0f;
+        Vector3 Point(Vector3 p) => RotatePoint(p, pivot, turn);
+        foreach (WorldTrack t in tracks)
+        {
+            t.position = Point(t.position);
+            t.lastMeasuredPosition = Point(t.lastMeasuredPosition);
+            t.contradictedAt = Point(t.contradictedAt);
+            t.stillAnchor = Point(t.stillAnchor);
+            if (t.parkedSpot.HasValue) t.parkedSpot = Point(t.parkedSpot.Value);
+            RotateAll(t.recentPositions, pivot, turn);
+            RotateAll(t.positionHistory, pivot, turn);
+            RotateAll(t.measuredHistory, pivot, turn);
+            t.velocity = turn * t.velocity;
+            t.lastRawVelocity = turn * t.lastRawVelocity;
+            t.previousRawVelocity = turn * t.previousRawVelocity;
+            if (t.instance != null) t.instance.transform.position = Point(t.instance.transform.position);
+            if (t.labelObj != null) t.labelObj.transform.position = Point(t.labelObj.transform.position);
+        }
+    }
+
+    // 높이(y)는 그대로 두고 수평 위치만 pivot(y 0) 중심으로 돌린다.
+    private static Vector3 RotatePoint(Vector3 p, Vector3 pivot, Quaternion turn)
+    {
+        Vector3 flat = turn * new Vector3(p.x - pivot.x, 0f, p.z - pivot.z);
+        return new Vector3(pivot.x + flat.x, p.y, pivot.z + flat.z);
+    }
+
+    private static void RotateAll(List<Vector3> list, Vector3 pivot, Quaternion turn)
+    {
+        for (int i = 0; i < list.Count; i++) list[i] = RotatePoint(list[i], pivot, turn);
+    }
+
     /// <summary>11/23: 아직 임시(Tentative)인 트랙을 바로 확정한다. 발밑 아래쪽 계단처럼 한 번 보고 바로 알려야 하는 관측에만 쓴다(DetectionFrameProcessor).</summary>
     public void ConfirmNow(WorldTrack track)
     {
