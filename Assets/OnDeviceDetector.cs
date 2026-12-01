@@ -163,9 +163,23 @@ public class OnDeviceDetector : MonoBehaviour
         }
     }
 
+    /// <summary>11/24: 위치 정렬 컨트롤러. HazardWarningManager가 GPS 보정(WorldShifted)을 받을 때 쓴다.</summary>
+    public GeoAnchorController GeoAnchor => geoAnchorController;
+
+    // 11/24: GPS 보정으로 사용자를 옮긴 만큼 트랙도 옮긴다(GeoAnchorController.WorldShifted).
+    private void ShiftTracks(Vector3 delta) => worldTracker.Shift(delta);
+
+    // 11/25: 걷는 동안 방향을 고치면 사용자 위치 중심으로 트랙도 같이 돌린다(GeoAnchorController.WorldRotated).
+    private void RotateTracks(Vector3 pivot, float degrees) => worldTracker.Rotate(pivot, degrees);
+
     void OnEnable()
     {
         if (detector != null) detector.OnFrame += HandleFrame;
+        if (geoAnchorController != null)
+        {
+            geoAnchorController.WorldShifted += ShiftTracks;
+            geoAnchorController.WorldRotated += RotateTracks;
+        }
 
         // 화면이 자동으로 꺼지면 앱이 일시정지되어 카메라·탐지·경고가 모두 멈춘다(#135).
         // 사용자는 화면을 보지 않으므로 꺼진 줄 모르고 걷게 된다. 탐지가 도는 동안은 화면을 켜 둔다.
@@ -175,6 +189,11 @@ public class OnDeviceDetector : MonoBehaviour
     void OnDisable()
     {
         if (detector != null) detector.OnFrame -= HandleFrame;
+        if (geoAnchorController != null)
+        {
+            geoAnchorController.WorldShifted -= ShiftTracks;
+            geoAnchorController.WorldRotated -= RotateTracks;
+        }
         Screen.sleepTimeout = SleepTimeout.SystemSetting;
     }
 

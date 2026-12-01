@@ -27,6 +27,33 @@ public class WalkingDirection
     /// <summary>마지막 Update의 걷는 방향과 폰 방향의 차이(도, 오른쪽 +). 걷고 있지 않으면 null.</summary>
     public float? PhoneAngle { get; private set; }
 
+    /// <summary>11/24: 기록한 위치를 수평으로 delta만큼 옮긴다. GPS 보정으로 사용자를 옮겨도 걷는 방향이 틀어지지 않게 한다.</summary>
+    public void Shift(Vector3 delta)
+    {
+        delta.y = 0f;
+        if (delta == Vector3.zero || samples.Count == 0) return;
+        var shifted = samples.ToArray();
+        samples.Clear();
+        foreach (var (time, position) in shifted) samples.Enqueue((time, position + delta));
+    }
+
+    /// <summary>
+    /// 11/25: 기록한 위치를 pivot(사용자 위치)을 중심으로 수평으로 degrees만큼(시계 방향 +) 돌린다.
+    /// 걷는 동안 방향(yaw)을 고치면 폰 방향도 같이 돌므로, 기록도 같이 돌려야 걷는 방향과 폰 방향이 어긋나지 않는다.
+    /// </summary>
+    public void Rotate(Vector3 pivot, float degrees)
+    {
+        if (Mathf.Approximately(degrees, 0f) || samples.Count == 0) return;
+        Quaternion turn = Quaternion.Euler(0f, degrees, 0f);
+        var rotated = samples.ToArray();
+        samples.Clear();
+        foreach (var (time, position) in rotated)
+        {
+            Vector3 flat = turn * new Vector3(position.x - pivot.x, 0f, position.z - pivot.z);
+            samples.Enqueue((time, new Vector3(pivot.x + flat.x, 0f, pivot.z + flat.z)));
+        }
+    }
+
     public void Reset()
     {
         samples.Clear();

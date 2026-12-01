@@ -36,6 +36,7 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     // HazardPresenter가 이 컴포넌트의 Awake보다 먼저 구독할 수 있어서 처음부터 만들어 둔다.
     private readonly HazardEventPublisher publisher = new HazardEventPublisher();
     private WorldTracker worldTracker;
+    private GeoAnchorController geoAnchor;
 
     public event Action<HazardEvent> HazardChanged
     {
@@ -62,6 +63,14 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     {
         worldTracker = onDeviceDetector.GetWorldTracker();
         publisher.HazardChanged += LogHazardStart;
+        // 11/24: GPS 보정으로 사용자를 옮긴 만큼 걷는 방향 기록도 옮긴다. 안 옮기면 옮긴 양이 걸음으로 잡혀 복도 방향이 틀어진다.
+        // 11/25: 방향을 고치면 걷는 방향 기록도 사용자 위치 중심으로 같이 돌린다(폰 방향도 같이 돌기 때문).
+        geoAnchor = onDeviceDetector.GeoAnchor;
+        if (geoAnchor != null)
+        {
+            geoAnchor.WorldShifted += publisher.Walking.Shift;
+            geoAnchor.WorldRotated += publisher.Walking.Rotate;
+        }
         try
         {
             if (System.IO.File.Exists(System.IO.Path.Combine(Application.persistentDataPath, PhoneHallwaySwitchFileName)))
@@ -126,6 +135,11 @@ public class HazardWarningManager : MonoBehaviour, IHazardEventSource
     void OnDestroy()
     {
         publisher.HazardChanged -= LogHazardStart;
+        if (geoAnchor != null)
+        {
+            geoAnchor.WorldShifted -= publisher.Walking.Shift;
+            geoAnchor.WorldRotated -= publisher.Walking.Rotate;
+        }
     }
 
     // #145: 위험이 시작되는 순간마다 근거를 한 줄 남긴다. 5초마다 남기는 진단 줄은 배치된 트랙 3개만 보여서
